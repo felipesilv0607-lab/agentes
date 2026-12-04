@@ -14,12 +14,21 @@ export interface VersionTracker {
   register(event: unknown): RegisterResult;
 }
 
-/** Cópia profunda de dados JSON (objetos simples, listas e primitivos). */
+/**
+ * Cópia profunda de dados JSON (objetos simples, listas e primitivos).
+ *
+ * As chaves são definidas com `Object.defineProperty`, nunca por atribuição:
+ * `copy["__proto__"] = x` trocaria o protótipo da cópia em vez de criar a chave,
+ * e o dado gravado deixaria de ser igual ao validado (revisão R-04: a chave
+ * sumia do evento gravado e uma reentrega idêntica virava "conflito").
+ */
 export function cloneJson<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => cloneJson(item)) as T;
   if (value !== null && typeof value === "object") {
     const copy: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) copy[key] = cloneJson(item);
+    for (const [key, item] of Object.entries(value)) {
+      Object.defineProperty(copy, key, { value: cloneJson(item), enumerable: true, writable: true, configurable: true });
+    }
     return copy as T;
   }
   return value;
