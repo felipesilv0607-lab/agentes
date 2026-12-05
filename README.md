@@ -2,9 +2,9 @@
 
 Agente.s é a base de uma fábrica de software assistida por IA: uma equipe de agentes especializados que trabalha com instruções, limites claros e evidências de execução.
 
-## Estado atual (F0 e migração para runtime próprio — Blocos 1 e 2 consolidados)
+## Estado atual (migração para runtime próprio — Blocos 1 a 4)
 
-A direção aprovada é migrar gradualmente do Codex para um runtime próprio (`docs/architecture/adr-0001-runtime-proprio.md`; mapa em `docs/project-map.md`). **Nenhum agente autônomo executa**: o runtime ainda não chama modelos, não executa ferramentas e não escreve arquivos.
+A direção aprovada é migrar gradualmente do Codex para um runtime próprio (`docs/architecture/adr-0001-runtime-proprio.md`; observabilidade e publicação em `docs/architecture/adr-0002-observabilidade-e-publicacao.md`; mapa em `docs/project-map.md`; estado consolidado em `docs/roadmap.md`). **Nenhum agente autônomo executa**: o runtime não executa ferramentas, não escreve arquivos e nenhum agente chama modelos. O Model Gateway existe, mas está desativado por padrão, não tem rota HTTP e não tem chamador.
 
 Legenda: **Implementado e testado** (código com testes automatizados executados localmente e no CI do GitHub; primeira execução remota: run [`45249410602`](https://github.com/felipesilv0607-lab/agentes/actions/runs/45249410602), 2026-11-23, com sucesso); **Parcial** (existe, mas sem a integração que o torna efetivo); **Planejado** (decisão aprovada, sem código); **Pendente de validação independente** (sem revisão independente de código e de segurança).
 
@@ -16,10 +16,13 @@ Legenda: **Implementado e testado** (código com testes automatizados executados
 | Runtime (`apps/runtime`): API REST + SSE somente leitura em loopback, token local, Event Store em memória | Implementado e testado (uso local) |
 | Permission Engine (negação por padrão) | **Parcial**: decide e é testado, mas nenhum executor o consulta ainda; não é barreira comprovada para execução real. Listas de governança e de leitura com lacunas conhecidas (A-M3), **adiadas por decisão humana e não corrigidas** |
 | CI (`.github/workflows/deploy.yml`): testes, paridade, typecheck, auditoria e testes do runtime; executa em `push` na `main`, `pull_request` para a `main` (sem publicar) e `workflow_dispatch` | Implementado e validado localmente e no GitHub Actions: run [`45249410602`](https://github.com/felipesilv0607-lab/agentes/actions/runs/45249410602) (PR #1, evento `pull_request`, commit `47838f9`, 2026-11-23 19:29 UTC), `verify-and-build` e `scope-checker-tests` com sucesso e `deploy` ignorado (ver "Caminho de validação do CI") |
-| Dashboard (`apps/dashboard`): dados **sintéticos (DEMO)**, escritório virtual 3D, seletor com os nove agentes | Implementado; a cena 3D exibe somente quatro agentes (ver "Limitação da cena 3D") |
+| Dashboard (`apps/dashboard`): escritório virtual 3D e seletor com os nove agentes; três fontes de dados identificadas (DEMO, LOCAL, PUBLICADO) | Implementado; a cena 3D exibe somente quatro agentes (ver "Limitação da cena 3D"). O site publicado continua em DEMO |
+| Model Gateway (Bloco 3, `apps/runtime/src/models`): Ollama, OpenAI e Anthropic, interface comum, desativado por padrão, sem rota HTTP e sem chamador | Implementado e testado **localmente** com provedores simulados; nenhuma chamada real feita; CI remoto ainda não executado (`docs/model-gateway.md`) |
+| Observabilidade: `GET /api/status`, `RuntimeAgentProvider` (REST + SSE com reconexão), painel de saúde, eventos reais (Bloco 4) | Implementado e testado **localmente** (inclui integração com o runtime real); CI remoto ainda não executado |
+| Publisher (`apps/publisher`): snapshot público por lista de permissão, em modo de ensaio; cópia para o repositório de dados só com confirmação humana; sem git e sem credencial | Implementado e testado **localmente**; repositório de dados ainda não criado; **nada publicado** (`docs/public-snapshots.md`) |
 | Regras (`AGENTS.md`) e padrões (`standards/`) | Documentados; os testes verificam o texto, não a aplicação técnica |
-| Model Gateway (Bloco 3), integração do dashboard com o runtime (Bloco 4), execução de tarefas e ferramentas (Bloco 5), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | Planejado; **não implementado** |
-| Blocos 1 e 2 como um todo | **Pendente de validação independente** |
+| Execução de tarefas e ferramentas (Bloco 5), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | Planejado; **não implementado**. Docker desativado. O Bloco 5 está bloqueado por A-M3 e pelos achados R-01, R-02 e R-03 da auditoria humana |
+| Blocos 1 a 4 como um todo | **Pendente de revisão humana**; Blocos 3 e 4 também pendentes de CI remoto |
 
 ## Agentes
 
@@ -149,12 +152,55 @@ npm start                                    # http://127.0.0.1:8787
 | `GET /health` | não | `{"status":"ok"}` |
 | `GET /api/agents`, `GET /api/agents/:id` | Bearer | Metadados do catálogo (sem instruções) |
 | `GET /api/state` | Bearer | Estado dos agentes (`AgentsSnapshotDto`; todos em repouso) |
+| `GET /api/status` | Bearer | Saúde, capacidade e postura de segurança (`RuntimeStatusDto`; sem caminhos, hostname, PID, token ou chaves) |
 | `GET /api/events?after=&limit=` | Bearer | Eventos do Event Store em memória |
 | `GET /api/events/stream` | Bearer | SSE: `agents.snapshot` e `heartbeat` |
 
 Controles implementados e testados (`apps/runtime/test/`): escuta só em loopback; token obrigatório (32+ caracteres, comparação em tempo constante, nunca registrado); `Host` validado contra DNS rebinding; `Origin` e CORS só para origens de loopback configuradas (`AGENTES_RUNTIME_ALLOWED_ORIGINS`); somente `GET`; corpo, consulta não documentada e caminhos não canônicos recusados; limites de streams SSE, de buffer por stream (cliente que não lê é desconectado) e de conexões; erros sem detalhes internos. Permission Engine (decisões testadas, **não** aplicadas): ele decide, com negação por padrão, negar publicação, escrita no repositório original, execução de comandos, rede e modelos, e decide negar escrita em workspace isolado enquanto o isolamento (Arquitetura B) estiver desativado, o que não é configurável por ambiente. O Permission Engine decide negar operações não permitidas, mas ainda não existe executor que aplique essas decisões. Até a implementação e validação dessa integração, a execução de agentes escritores permanece desabilitada.
 
-Limitações: o Event Store é em memória (perde dados ao encerrar; cada evento limitado a 64 KiB e o total à capacidade configurada) e ainda não tem produtor real; nenhum executor consulta o Permission Engine ainda, portanto ele **não é barreira comprovada** para execução real; sem TLS nem usuários (uso local apenas); o dashboard ainda não consome o runtime (Bloco 4).
+Limitações: o Event Store é em memória (perde dados ao encerrar; cada evento limitado a 64 KiB e o total à capacidade configurada) e ainda não tem produtor real; nenhum executor consulta o Permission Engine ainda, portanto ele **não é barreira comprovada** para execução real; sem TLS nem usuários (uso local apenas).
+
+## Arquitetura (resumo)
+
+```text
+Runtime local (127.0.0.1:8787, token)  ──GET──►  Vite dev (proxy injeta o token)  ──►  Dashboard LOCAL
+        │ GET (token)
+        ▼
+Publisher (ensaio → confirmação humana) ──► cópia de trabalho do repositório PÚBLICO DE DADOS
+                                             (commit/push manuais) ──► GitHub Pages ──GET──► Dashboard PUBLICADO
+```
+
+Nenhuma porta do computador é aberta para a internet; o site público só lê arquivos estáticos e não tem nenhuma ação. Detalhes, alternativas e riscos: ADR 0002.
+
+## Executar no Windows (PowerShell)
+
+Pré-requisitos: Node 24; `npm ci` em `apps/dashboard` e `npm ci --ignore-scripts` em `apps/runtime`.
+
+1. Gere um token e inicie o runtime (terminal 1):
+
+   ```text
+   $env:AGENTES_RUNTIME_TOKEN = node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+   cd apps/runtime
+   npm start
+   ```
+
+2. Inicie o dashboard com a fonte LOCAL (terminal 2, **mesmo** token; a variável não tem prefixo `VITE_` e só o proxy do Vite a lê):
+
+   ```text
+   $env:AGENTES_RUNTIME_TOKEN = "<mesmo token>"
+   cd apps/dashboard
+   npm run dev:local                            # http://127.0.0.1:5173/agentes/
+   ```
+
+   O navegador chama `/runtime-api/*` na mesma origem, sem token; o proxy acrescenta o token. Uma guarda antes do proxy recusa (403) pedidos que não sejam GET de mesma origem com o cabeçalho próprio do dashboard, para que outras páginas abertas no navegador não usem o token. O painel "Saúde do runtime" mostra conexão, versão, tempo ativo, agentes, eventos, streams, conexões, Model Gateway e a postura de segurança efetivamente configurada. Se o runtime cair, o dashboard mostra "offline", mantém o último estado conhecido rotulado como tal e reconecta sozinho.
+
+3. Sem runtime: `npm run dev` mostra a fonte DEMO (dados sintéticos rotulados).
+
+Model Gateway (opcional, desativado por padrão): `docs/model-gateway.md`.
+
+## Demonstração pública
+
+O dashboard público lê o último snapshot validado de um repositório **separado**, só de dados, publicado no GitHub Pages. Gerar, inspecionar e publicar: `docs/public-snapshots.md`. Estado: Publisher pronto em modo de ensaio; repositório de dados ainda não criado; **nenhum snapshot publicado**; o site atual do Pages continua em DEMO.
 
 ## Verificações
 
@@ -162,7 +208,7 @@ Na raiz do repositório:
 
 ```text
 node --test scripts/contract.test.mjs scripts/security-baseline.test.mjs scripts/encoding.test.mjs
-node --test scripts/agent-adapters.test.mjs scripts/contracts-package.test.mjs scripts/agent-catalog.test.mjs
+node --test scripts/agent-adapters.test.mjs scripts/contracts-package.test.mjs scripts/agent-catalog.test.mjs scripts/observability-contracts.test.mjs
 node --test scripts/agent-scope-check.test.mjs   # auxiliar; fora do requisito de publicação
 node scripts/generate-agent-adapters.mjs --check
 node apps/dashboard/node_modules/typescript/bin/tsc -p packages/contracts/tsconfig.json
@@ -180,13 +226,23 @@ npm run typecheck
 npm test
 ```
 
-Em `apps/dashboard`:
+Em `apps/dashboard` (`typecheck:test` e `test` usam o `@types/node` do runtime; rode `npm ci --ignore-scripts` em `apps/runtime` antes):
 
 ```text
 npm ci
 npm audit --audit-level=high
 npm run typecheck
+npm run typecheck:test
+npm test
 npm run build
+node scripts/check-bundle.mjs --mode demo
+```
+
+Em `apps/publisher` (sem dependências próprias):
+
+```text
+npm run typecheck
+npm test
 ```
 
 O workflow de deploy executa essas verificações no job `verify-and-build` (exceto `agent-scope-check.test.mjs`, que roda no job separado `scope-checker-tests`) e só publica, a partir da `main`, se todas passarem.
@@ -215,6 +271,6 @@ Hoje: uso legado no Codex (ver "Uso legado com o Codex") e o runtime próprio so
 
 ## Próxima etapa
 
-Bloco 3 da migração (ADR 0001): Model Gateway com Ollama (local), OpenAI e Anthropic atrás de uma interface comum, com chaves somente no ambiente do runtime, sem rota HTTP que acione modelos e com a capacidade `model` liberada no Permission Engine somente por decisão explícita.
+Revisão humana dos Blocos 3 e 4 e execução do CI remoto (por PR) com os novos testes. Depois, por decisão humana: criar o repositório público de dados, fazer a primeira publicação manual e passar o site do Pages para o modo PUBLICADO (`docs/public-snapshots.md`). O Bloco 5 continua bloqueado por A-M3 (adiado por decisão humana) e pelos achados R-01, R-02 e R-03; a capacidade `model` só pode ser liberada no Permission Engine por decisão explícita.
 
-Pendências que continuam abertas: revisão independente dos Blocos 1 e 2 (aceite humano), teste ponta a ponta do sandbox dos revisores no Codex (F0) e proteção da `main`.
+Pendências que continuam abertas: revisão independente dos Blocos 1 e 2 (aceite humano), teste ponta a ponta do sandbox dos revisores no Codex (F0), proteção da `main` e inspeção humana da interface em navegador comum (a inspeção automatizada feita pelo implementador em Edge headless está registrada no ADR 0002).

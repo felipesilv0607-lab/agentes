@@ -1,6 +1,6 @@
 # ADR 0001 — Runtime próprio e migração gradual a partir do Codex
 
-**Status:** aceito (direção aprovada pelo responsável humano em 2026-11-23); Blocos 1 e 2 implementados e consolidados; **pendentes de validação independente**.
+**Status:** aceito (direção aprovada pelo responsável humano em 2026-11-23); Blocos 1 e 2 implementados e consolidados; **pendentes de validação independente**. Blocos 3 e 4 (e a observabilidade, ADR 0002) implementados e testados localmente em 2026-11-24, pendentes de revisão humana e de CI remoto.
 **Escopo:** arquitetura de execução dos agentes do Agente.s.
 
 ## Contexto
@@ -44,8 +44,8 @@ Regras permanentes:
 | 1 | Catálogo neutro, instruções, metadados, adaptadores e contratos | **Implementado e testado**; consolidado (instruções neutras × legadas) |
 | 2 | Runtime: REST, SSE, autenticação local, armazenamento em memória, Permission Engine | **Implementado e testado** como infraestrutura; Permission Engine **parcial** (nenhum executor o consulta); nenhum agente executa |
 | Consolidação | Instruções neutras, CI integrado, revisão técnica e de segurança | **Concluída** em 2026-11-23; revisão independente pendente |
-| 3 | Model Gateway: Ollama, OpenAI, Anthropic | Não iniciado |
-| 4 | `RuntimeAgentProvider` e integração do dashboard | Não iniciado |
+| 3 | Model Gateway: Ollama, OpenAI, Anthropic | **Implementado e testado localmente** (provedores simulados) em 2026-11-24; desativado por padrão, sem rota HTTP e sem chamador; não lê arquivos (ver "Blocos 3 e 4") |
+| 4 | `RuntimeAgentProvider` e integração do dashboard | **Implementado e testado localmente** em 2026-11-24, depois do Bloco 3; inclui `GET /api/status` e a publicação de snapshots (ADR 0002) |
 | 5 | Ciclo de execução de tarefas, ferramentas, orquestração e resultados | Não iniciado |
 | 6 | Docker, isolamento, coleta, validação e aprovação humana | Não iniciado; Docker desativado até aprovação específica dos testes de isolamento |
 | 7 | PostgreSQL, revisão independente, preparação para VPS | Não iniciado |
@@ -169,6 +169,27 @@ Dois revisores somente leitura, em contextos isolados sem o histórico da implem
 - **Impacto da correção:** completar a governança restringe a escrita (em workspace isolado) de `developer` e `coordinator` e pode conflitar com `devops-engineer` (`.github/workflows/**` é o seu único escopo); trocar a leitura para lista de permissão restringe a leitura de todos os papéis.
 - **Efeito hoje:** nenhum operacional, porque o isolamento está desativado e nenhum executor consulta o motor; as lacunas passam a importar quando houver executor (Blocos 5 e 6).
 - **Antes de qualquer mudança:** revisão específica de segurança e análise de impacto nos nove agentes, com aprovação humana. Pré-requisito para habilitar qualquer executor.
+
+## Blocos 3 e 4 (2026-11-24)
+
+Sequência mantida: Bloco 3 antes do Bloco 4. Detalhes de observabilidade e publicação em `docs/architecture/adr-0002-observabilidade-e-publicacao.md`; gateway em `docs/model-gateway.md`; estado consolidado em `docs/roadmap.md`.
+
+- **Bloco 3 — Model Gateway** (`apps/runtime/src/models/`): adaptadores Ollama, OpenAI e Anthropic atrás de interface comum, configuração por ambiente (`AGENTES_*`, desativado por padrão), tempo-limite, limites locais, classificação de erros, registro de uso somente com metadados e guarda de conteúdo de saída. HTTP direto, sem SDK, para manter o runtime sem dependências de produção. Restrições desta etapa: nenhuma rota HTTP aciona modelos, nenhum agente chama o gateway, o gateway não lê arquivos, e o Permission Engine continua decidindo negar a capacidade `model` (inalterado). Nenhuma chamada real a provedores foi feita.
+- **Bloco 4 — dashboard conectado**: `RuntimeAgentProvider` (REST + SSE por `fetch`, reconexão com espera exponencial, estado de conexão) via proxy do Vite que injeta o token no lado servidor; `PublishedSnapshotProvider` para a demonstração pública; painel "Saúde do runtime"; eventos reais com estado vazio explícito; fonte DEMO/LOCAL/PUBLICADO sempre visível; cena 3D preservada.
+- **Observabilidade**: `GET /api/status` (contrato `RuntimeStatusDto` 1.0) e Publisher separado (`apps/publisher`) em modo de ensaio, sem git e sem credencial.
+
+### Auditoria humana dos Blocos 1 e 2 (R-01 a R-06) e efeito dos Blocos 3 e 4
+
+| Achado | Gravidade | Situação nesta entrega |
+|---|---|---|
+| R-01 — lista de governança incompleta para escrita (mesma lacuna registrada como A-M3, mais `.claude/**`, `.env`, `.npmrc`, `package.json`) | Médio hoje; alto com executor | Aberto. Listas do Permission Engine inalteradas; sem executor |
+| R-02 — leitura permitida por padrão com lista de bloqueio incompleta | Médio hoje; alto com gateway ou executor | Aberto. O gateway não lê arquivos e não tem chamador; nenhum conteúdo do repositório chega a provedores |
+| R-03 — validação de caminho só léxica (links, hardlinks, TOCTOU) | Limitação; bloqueia executor | Aberto; nenhum executor foi criado |
+| R-04 — `cloneJson` descartava a chave `__proto__` (evento gravado ≠ validado) | Baixo | **Corrigido** com teste de regressão (`docs/observability-contracts.md`) |
+| R-05 — conexões ociosas ocupam vagas por ~30 s | Baixo | Avaliado, sem mudança: o runtime segue só em loopback; o dashboard usa 1 stream e o Publisher faz poucas requisições sequenciais |
+| R-06 — corrida e hardlinks no carregador do catálogo | Baixo | Avaliado, sem mudança: a nova arquitetura não altera quem pode escrever no catálogo |
+
+A pendência A-M3 continua adiada por decisão humana e não corrigida; ela, R-01, R-02 e R-03 continuam sendo pré-requisitos para habilitar qualquer executor e para enviar conteúdo do repositório a provedores.
 
 ## Critérios para retirar os TOMLs (Bloco 5 ou posterior)
 
