@@ -1,0 +1,130 @@
+/**
+ * Gravação local do ensaio, com o mesmo layout do repositório público de dados:
+ *
+ *   latest.json                       último snapshot válido
+ *   index.json                        histórico (mais recente primeiro, até 200 entradas)
+ *   snapshots/AAAA/MM/<instante>.json cada snapshot publicado
+ *
+ * Falha fechada: tudo é validado ANTES de qualquer escrita; cada arquivo é
+ * gravado em arquivo temporário e renomeado. Um índice existente inválido
+ * interrompe a operação sem tocar em nada (o último snapshot válido permanece).
+ * Links simbólicos e junctions no destino são recusados.
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import {
+  AGENT_STATUSES,
+  MAX_PUBLIC_INDEX_BYTES,
+  MAX_PUBLIC_INDEX_ENTRIES,
+  MAX_PUBLIC_SNAPSHOT_BYTES,
+  PUBLIC_INDEX_KIND,
+  PUBLIC_SNAPSHOT_SCHEMA_VERSION,
+  parsePublicSnapshot,
+  parsePublicSnapshotIndex,
+  publicSnapshotPathFor,
+} from "../../../packages/contracts/src/index.ts";
+import type { AgentStatus, PublicSnapshotDto, PublicSnapshotIndexDto } from "../../../packages/contracts/src/index.ts";
+import { PublisherError } from "./config.ts";
+
+export const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+const samePath = (a: string, b: string): boolean => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/** Recusa diretório que seja (ou passe por) link simbólico/junction. Cria se não existir. */
+export function ensureRealDirectory(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  const stats = lstatSync(dir);
+  if (!stats.isDirectory() || stats.isSymbolicLink() || !samePath(realpathSync(dir), path.resolve(dir))) {
+    throw new PublisherError("diretório de destino é link simbólico, junction ou não é diretório");
+  }
+}
+
+/** Lê um arquivo regular (nunca link) com limite de tamanho. `null` se não existe. */
+export function readRegular(file: string, maxBytes: number): string | null {
+  if (!existsSync(file)) return null;
+  const stats = lstatSync(file);
+  if (!stats.isFile() || stats.isSymbolicLink()) throw new PublisherError(`não é arquivo regular: ${path.basename(file)}`);
+  if (stats.size > maxBytes) throw new PublisherError(`arquivo grande demais: ${path.basename(file)}`);
+  return readFileSync(file, "utf8");
+}
+
+function writeAtomic(root: string, relative: string, content: string): void {
+  const target = path.join(root, ...relative.split("/"));
+  const dir = path.dirname(target);
+  mkdirSync(dir, { recursive: true });
+  if (!samePath(realpathSync(dir), path.resolve(dir))) throw new PublisherError(`diretório com link simbólico ou junction: ${relative}`);
+  if (existsSync(target) && (lstatSync(target).isSymbolicLink() || !lstatSync(target).isFile())) throw new PublisherError(`destino não é arquivo regular: ${relative}`);
+  const temp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temp, content, { encoding: "utf8", flag: "wx" });
+    renameSync(temp, target);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function statusCounts(snapshot: PublicSnapshotDto): Record<AgentStatus, number> {
+  const counts = Object.fromEntries(AGENT_STATUSES.map((status) => [status, 0])) as Record<AgentStatus, number>;
+  for (const agent of snapshot.agents) counts[agent.status] += 1;
+  return counts;
+}
+
+/** Lê e valida o índice existente; `null` se não existir. Inválido → erro (nada é sobrescrito). */
+export function readIndex(root: string): PublicSnapshotIndexDto | null {
+  const text = readRegular(path.join(root, "index.json"), MAX_PUBLIC_INDEX_BYTES);
+  if (text === null) return null;
+  try {
+    return parsePublicSnapshotIndex(JSON.parse(text));
+  } catch (error) {
+    throw new PublisherError(`index.json existente é inválido; nada foi gravado (${error instanceof Error ? error.message : "erro"})`);
+  }
+}
+
+export interface StoreResult {
+  snapshotPath: string;
+  sha256: string;
+  index: PublicSnapshotIndexDto;
+}
+
+/**
+ * Grava o snapshot (já validado) e atualiza o índice. Revalida o snapshot com
+ * o parser estrito antes de escrever (defesa contra uso indevido da função).
+ */
+export function storeSnapshot(root: string, serialized: string, catalogIds: readonly string[]): StoreResult {
+  if (Buffer.byteLength(serialized, "utf8") > MAX_PUBLIC_SNAPSHOT_BYTES) throw new PublisherError("snapshot maior que o limite");
+  let snapshot: PublicSnapshotDto;
+  try {
+    snapshot = parsePublicSnapshot(JSON.parse(serialized), catalogIds);
+  } catch (error) {
+    throw new PublisherError(`snapshot inválido; nada foi gravado (${error instanceof Error ? error.message : "erro"})`);
+  }
+  ensureRealDirectory(root);
+  const previous = readIndex(root);
+  const relative = publicSnapshotPathFor(snapshot.publishedAt);
+  const hash = sha256(serialized);
+  const entry = { publishedAt: snapshot.publishedAt, path: relative, sha256: hash, agentsByStatus: statusCounts(snapshot), eventsTotal: snapshot.events.total };
+  if (previous && (previous.entries[0] as { publishedAt: string }).publishedAt > snapshot.publishedAt) {
+    throw new PublisherError("já existe snapshot mais recente no histórico; nada foi gravado (relógio fora de ordem?)");
+  }
+  const entries = [entry, ...(previous?.entries ?? []).filter((item) => item.path !== relative)].slice(0, MAX_PUBLIC_INDEX_ENTRIES);
+  let index: PublicSnapshotIndexDto;
+  try {
+    index = parsePublicSnapshotIndex({ schemaVersion: PUBLIC_SNAPSHOT_SCHEMA_VERSION, kind: PUBLIC_INDEX_KIND, updatedAt: snapshot.publishedAt, latest: relative, entries });
+  } catch (error) {
+    throw new PublisherError(`índice resultante inválido; nada foi gravado (${error instanceof Error ? error.message : "erro"})`);
+  }
+  const indexText = `${JSON.stringify(index, null, 2)}\n`;
+  if (Buffer.byteLength(indexText, "utf8") > MAX_PUBLIC_INDEX_BYTES) throw new PublisherError("índice maior que o limite");
+
+  // Ordem: arquivo histórico → latest → índice. Uma falha no meio deixa o
+  // estado anterior consistente (o índice antigo continua apontando para
+  // arquivos que existem).
+  writeAtomic(root, relative, serialized);
+  writeAtomic(root, "latest.json", serialized);
+  writeAtomic(root, "index.json", indexText);
+  return { snapshotPath: relative, sha256: hash, index };
+}

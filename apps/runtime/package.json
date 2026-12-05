@@ -1,6 +1,6 @@
 {
   "name": "@agentes/runtime",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Runtime proprio do Agente.s: API REST + SSE local, Event Store em memoria, Permission Engine e Model Gateway (desativado por padrao). Nao executa agentes nesta etapa.",

@@ -27,3 +27,7 @@ agentes-dashboard-inicial.zip
 # Scripts auxiliares locais de aplicação de patches (não publicar).
 # Padrão específico: não afeta outros scripts .ps1 legítimos do projeto.
 Apply-Agentes-*.ps1
+
+# Saída local do Publisher (modo de ensaio). Os snapshots públicos vivem
+# no repositório de dados separado, nunca no repositório de código.
+apps/publisher/out/
