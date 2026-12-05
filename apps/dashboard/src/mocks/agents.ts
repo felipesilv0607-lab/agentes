@@ -1,4 +1,4 @@
-import { agentCatalog } from "../data/agentCatalog";
+import { agentCatalog } from "../data/agentCatalog.ts";
 import type { CatalogAgentId } from "../data/agentCatalog";
 import type { Agent, AgentRuntimeState } from "../types/agent";
 

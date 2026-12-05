@@ -120,6 +120,20 @@ test("o que é gravado é exatamente o que foi validado: toJSON, getters e valor
   assert.equal((r3.stored.event.payload as Record<string, unknown>).score, null);
 });
 
+test("R-04: chave '__proto__' no payload é gravada como dado e a reentrega idêntica é duplicata", () => {
+  const store = createInMemoryEventStore({ maxEvents: 10 });
+  const raw = JSON.stringify(validEvent({ payload: { state: "planned" } })).replace('"payload":{', '"payload":{"__proto__":{"injected":true},');
+  const first = store.append(JSON.parse(raw));
+  assert.ok(first.ok && first.result === "accepted");
+  const stored = store.list()[0]!;
+  assert.ok(Object.hasOwn(stored.event.payload, "__proto__"));
+  assert.equal(Object.getPrototypeOf(stored.event.payload), Object.prototype);
+  assert.equal((stored.event.payload as Record<string, unknown>).injected, undefined);
+  assert.equal(JSON.stringify(stored.event), JSON.stringify(JSON.parse(raw)));
+  const again = store.append(JSON.parse(raw));
+  assert.ok(again.ok && again.result === "duplicate");
+});
+
 test("erros internos não vazam para o chamador (revisão B6)", () => {
   const store = createInMemoryEventStore({ maxEvents: 10 });
   let deep: Record<string, unknown> = {};

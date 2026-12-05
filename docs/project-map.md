@@ -1,6 +1,6 @@
 # Mapa do projeto
 
-Estado em 2026-11-23: Blocos 1 e 2 da migração para runtime próprio implementados e consolidados, pendentes de validação independente (ver `docs/architecture/adr-0001-runtime-proprio.md`). Nenhum agente autônomo executa: o Permission Engine só decide, ainda não existe executor e a execução de agentes escritores permanece desabilitada. Não implementados: Model Gateway, executor de tarefas, isolamento Docker (Arquitetura B; Docker desativado) e PostgreSQL.
+Estado em 2026-11-24: Blocos 1 e 2 implementados e consolidados, pendentes de validação independente (ver `docs/architecture/adr-0001-runtime-proprio.md`); Blocos 3 e 4 e a observabilidade (ADR 0002) implementados e testados localmente, pendentes de revisão humana e de CI remoto (`docs/roadmap.md`). Nenhum agente autônomo executa: o Permission Engine só decide, ainda não existe executor e a execução de agentes escritores permanece desabilitada. O Model Gateway existe, desativado por padrão, sem rota HTTP e sem chamador. Não implementados: executor de tarefas, isolamento Docker (Arquitetura B; Docker desativado) e PostgreSQL. A-M3 continua adiado.
 
 | Caminho | O que é | Situação |
 |---|---|---|
@@ -11,13 +11,22 @@ Estado em 2026-11-23: Blocos 1 e 2 da migração para runtime próprio implement
 | `packages/agent-catalog/adapters/codex/instruction-differences.json` | 14 diferenças aprovadas entre legado e neutro (parágrafo, SHA-256, justificativa) | Governança; temporário |
 | `packages/agent-catalog/adapters/codex/layout.json` | Cabeçalhos e final de arquivo dos TOMLs antigos, usados só pelo adaptador Codex | Temporário |
 | `packages/agent-catalog/src/` | Tipos, validação do catálogo e renderização dos adaptadores (puro, sem Node) | Implementado |
-| `packages/contracts/src/` | Contrato de eventos (envelope, hierarquia, versões) e contrato da API REST/SSE | Implementado; ainda sem produtor real de eventos |
+| `packages/contracts/src/` | Contrato de eventos (envelope, hierarquia, versões), contrato da API REST/SSE, status do runtime (`status.ts`) e snapshot público e índice (`publicSnapshot.ts`) | Implementado; ainda sem produtor real de eventos |
 | `.gitattributes` | Força LF no catálogo neutro e nos adaptadores gerados (paridade byte a byte em clones Windows) | Implementado |
 | `scripts/generate-agent-adapters.mjs` | Gera/confere os adaptadores (`--check` / `--write`) | Implementado |
 | `.codex/agents/*.toml` | Adaptador **temporário** do Codex, gerado pelo catálogo | Gerado; não editar à mão |
 | `apps/dashboard/src/data/agentCatalog.ts` | Cópia do catálogo para o dashboard, sem instruções | Gerado; não editar à mão |
-| `apps/dashboard/` | Dashboard React + Vite + Three.js com dados DEMO; publicado no GitHub Pages | Mantido |
-| `apps/dashboard/src/services/agents/` | `AgentProvider` e `DemoAgentProvider` | Mantido; `RuntimeAgentProvider` no Bloco 4 |
+| `apps/dashboard/` | Dashboard React + Vite + Three.js; fontes DEMO (padrão do build e do Pages), LOCAL (`npm run dev:local`) e PUBLICADO (`npm run build:published`) | Mantido; Bloco 4 implementado |
+| `apps/dashboard/src/services/agents/` | `AgentProvider` e `DemoAgentProvider` | Mantido |
+| `apps/dashboard/src/services/observability/` | `RuntimeAgentProvider` (REST + SSE por fetch, reconexão), `PublishedSnapshotProvider`, `DemoDataProvider`, leitor SSE, rótulos e escolha da fonte | Implementado e testado localmente |
+| `apps/dashboard/src/features/observability/` | Painel "Saúde do runtime" e painel de eventos reais | Implementado |
+| `apps/dashboard/vite.config.ts` | Proxy local `/runtime-api` (token injetado no servidor, só em `dev:local`), CSP por modo, `fs.allow` para os contratos | Configuração de build |
+| `apps/dashboard/scripts/check-bundle.mjs` | Verificação do bundle: sem proxy local, loopback ou token; `connect-src` conforme o modo | Implementado; no CI |
+| `apps/publisher/` | Publisher: coleta do runtime, lista de permissão, parser estrito, varredura, ensaio em `out/` (ignorado), cópia com confirmação; sem git e sem credencial | Implementado e testado localmente |
+| `apps/runtime/src/models/` | Model Gateway (Ollama, OpenAI, Anthropic), configuração `AGENTES_*`, guarda de saída, registro de uso | Implementado; desativado por padrão; sem rota HTTP e sem chamador |
+| `apps/runtime/src/version.ts` | Versão exposta em `/api/status` | Implementado |
+| `docs/architecture/adr-0002-observabilidade-e-publicacao.md` | Decisão de observabilidade e publicação pública | Aceito; pendente de revisão humana |
+| `docs/observability-contracts.md`, `docs/model-gateway.md`, `docs/public-snapshots.md`, `docs/roadmap.md` | Contratos, configuração de provedores, procedimento de snapshots, estado consolidado | Documentação |
 | `apps/runtime/src/config.ts` | Configuração por ambiente: token, loopback, origens; isolamento fixo em desativado | Implementado; governança |
 | `apps/runtime/src/catalog.ts` | Carrega `packages/agent-catalog` (sem links, falha fechada) | Implementado |
 | `apps/runtime/src/permissions/` | Permission Engine (negação por padrão) e validação de caminhos/globs | Parcial: decide e é testado, mas nenhum executor aplica as decisões; listas de governança e de leitura com lacunas conhecidas (A-M3, adiado; ver ADR); governança |
@@ -41,7 +50,11 @@ Estado em 2026-11-23: Blocos 1 e 2 da migração para runtime próprio implement
 | `scripts/agent-adapters.test.mjs` | Catálogo neutro, equivalência legado × neutro, paridade byte a byte dos adaptadores, gerador e links (symlinks de arquivo só em Linux) | Sim |
 | `scripts/contracts-package.test.mjs` | Pacote de contratos e contrato da API | Sim |
 | `scripts/agent-scope-check.test.mjs` | Verificador de escopo (auxiliar) | Sim, em job separado que não bloqueia a publicação |
-| `apps/runtime/test/*.test.ts` | Configuração, catálogo, Permission Engine, Event Store, API e SSE (segurança e integração) | Sim |
+| `apps/runtime/test/*.test.ts` | Configuração, catálogo, Permission Engine, Event Store, API, SSE, `/api/status` e Model Gateway (provedores simulados) | Sim |
+| `scripts/observability-contracts.test.mjs` | Contratos de status, página de eventos, snapshot público e índice; regressão R-04 | Sim (workflow atualizado; CI remoto pendente) |
+| `apps/publisher/test/*.test.ts` | Lista de permissão, conteúdo venenoso, falha fechada, histórico, cópia com confirmação, integração com o runtime real | Sim (workflow atualizado; CI remoto pendente) |
+| `apps/dashboard/test/*.test.ts` | Provedores DEMO/LOCAL/PUBLICADO, SSE, reconexão, offline, fonte, integração com o runtime real | Sim (workflow atualizado; CI remoto pendente) |
+| `apps/dashboard/scripts/check-bundle.mjs` | Bundles DEMO e PUBLICADO sem proxy local, loopback ou token; CSP | Sim (workflow atualizado; CI remoto pendente) |
 | `node scripts/generate-agent-adapters.mjs --check` | Paridade dos adaptadores e diferenças aprovadas | Sim |
 
 Verificação de tipos dos pacotes (usa o TypeScript já instalado no dashboard):
