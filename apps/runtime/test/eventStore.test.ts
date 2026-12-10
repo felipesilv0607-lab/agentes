@@ -50,6 +50,109 @@ test("capacidade atingida recusa novos eventos (sem descarte silencioso)", () =>
   assert.equal(store.size(), 2);
 });
 
+/** Evento de tarefa independente (agregado próprio, versão 1). */
+const taskEvent = (id: string, overrides: Record<string, unknown> = {}) =>
+  validEvent({ event_id: id, task_id: id, root_task_id: id, aggregate: { type: "task", id, version: 1 }, ...overrides });
+
+/** Event Store com `maxEvents: 2` já cheio com os eventos "a" e "b"; conta notificações a partir daqui. */
+function fullStore() {
+  const store = createInMemoryEventStore({ maxEvents: 2 });
+  assert.ok(store.append(taskEvent("a")).ok);
+  assert.ok(store.append(taskEvent("b")).ok);
+  const notified: number[] = [];
+  store.subscribe((stored) => notified.push(stored.sequence));
+  return { store, notified };
+}
+
+test("A-B6: com o armazenamento cheio, reentrega idêntica do primeiro e do último evento é duplicata", () => {
+  const { store, notified } = fullStore();
+  for (const id of ["a", "b"]) {
+    const again = store.append(taskEvent(id));
+    assert.ok(again.ok && again.result === "duplicate" && again.stored === null, id);
+  }
+  assert.equal(store.size(), 2);
+  assert.deepEqual(store.list().map((e) => [e.sequence, e.event.event_id]), [[1, "a"], [2, "b"]]);
+  assert.deepEqual(notified, [], "duplicata não notifica assinantes");
+});
+
+test("A-B6: com o armazenamento cheio, reentrega de evento pendente é duplicata", () => {
+  const store = createInMemoryEventStore({ maxEvents: 2 });
+  assert.ok(store.append(taskEvent("a")).ok);
+  const pendingEvent = taskEvent("a-v3", { task_id: "a", root_task_id: "a", aggregate: { type: "task", id: "a", version: 3 } });
+  const first = store.append(pendingEvent);
+  assert.ok(first.ok && first.result === "pending");
+  const notified: number[] = [];
+  store.subscribe((stored) => notified.push(stored.sequence));
+  const again = store.append(pendingEvent);
+  assert.ok(again.ok && again.result === "duplicate" && again.stored === null);
+  assert.equal(store.size(), 2);
+  assert.deepEqual(notified, []);
+});
+
+test("A-B6: com o armazenamento cheio, mesmo (source, event_id) com conteúdo diferente é erro de integridade", () => {
+  const { store, notified } = fullStore();
+  const changed = store.append(taskEvent("a", { payload: { state: "queued" } }));
+  assert.ok(!changed.ok && /conteúdo diferente/.test(changed.error));
+  assert.equal(store.size(), 2);
+  // O original continua reconhecido como tal.
+  const again = store.append(taskEvent("a"));
+  assert.ok(again.ok && again.result === "duplicate");
+  assert.deepEqual(notified, []);
+});
+
+test("A-B6: com o armazenamento cheio, outro event_id com versão de agregado conflitante é recusado por capacidade", () => {
+  // Mesmo agregado ("a", versão 1, já gravada), outro event_id: no fluxo normal seria conflito de versão.
+  const conflicting = taskEvent("a-bis", { task_id: "a", root_task_id: "a", aggregate: { type: "task", id: "a", version: 1 } });
+  const withRoom = createInMemoryEventStore({ maxEvents: 10 });
+  assert.ok(withRoom.append(taskEvent("a")).ok);
+  const normal = withRoom.append(conflicting);
+  assert.ok(!normal.ok && /Conflito/.test(normal.error), "controle: com espaço, é conflito de versão");
+
+  const { store, notified } = fullStore();
+  const before = store.list();
+  const result = store.append(conflicting);
+  assert.ok(!result.ok && /capacidade/.test(result.error));
+  assert.equal(store.size(), 2);
+  assert.deepEqual(store.list(), before);
+  assert.deepEqual(notified, [], "recusa não notifica assinantes");
+});
+
+test("A-B6: com o armazenamento cheio, evento novo é recusado por capacidade e nunca passa a ser duplicata", () => {
+  const { store, notified } = fullStore();
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const result = store.append(taskEvent("c"));
+    assert.ok(!result.ok && /capacidade/.test(result.error), `tentativa ${attempt}`);
+  }
+  assert.equal(store.size(), 2);
+  assert.deepEqual(notified, []);
+});
+
+test("A-B6: com o armazenamento cheio, mesmo event_id de outra fonte é evento novo (recusado por capacidade)", () => {
+  const { store } = fullStore();
+  const otherSource = store.append(taskEvent("a", { source: "urn:agentes:outra-fonte" }));
+  assert.ok(!otherSource.ok && /capacidade/.test(otherSource.error));
+  assert.equal(store.size(), 2);
+});
+
+test("A-B6: com o armazenamento cheio, evento inválido é recusado pela validação, não pela capacidade", () => {
+  const { store } = fullStore();
+  for (const bad of [null, "x", taskEvent("a", { schema_version: "9" }), taskEvent("d", { event_type: "shell" })]) {
+    const result = store.append(bad);
+    assert.ok(!result.ok, JSON.stringify(bad));
+    assert.doesNotMatch(result.error, /capacidade/, JSON.stringify(bad));
+  }
+  assert.equal(store.size(), 2);
+});
+
+test("A-B6: maxEvents 0 recusa todo evento válido por capacidade, inclusive reentregas", () => {
+  const store = createInMemoryEventStore({ maxEvents: 0 });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const result = store.append(taskEvent("z"));
+    assert.ok(!result.ok && /capacidade/.test(result.error), `tentativa ${attempt}`);
+  }
+  assert.equal(store.size(), 0);
+});
+
 test("listagem paginada com limites e cópias isoladas", () => {
   const store = createInMemoryEventStore({ maxEvents: 1000 });
   for (let i = 1; i <= 5; i++) store.append(validEvent({ event_id: `e${i}`, task_id: `t${i}`, root_task_id: `t${i}`, aggregate: { type: "task", id: `t${i}`, version: 1 } }));

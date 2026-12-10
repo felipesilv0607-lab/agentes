@@ -4,11 +4,12 @@
  * Cada evento é validado pelo contrato (`packages/contracts`) antes de ser
  * aceito; reentregas idênticas são ignoradas e conflitos são rejeitados sem
  * alterar o estado. Há limite de capacidade: ao atingi-lo, novos eventos são
- * recusados (falha fechada), nunca descartados em silêncio. A interface é a
+ * recusados (falha fechada), nunca descartados em silêncio; uma reentrega
+ * idêntica continua sendo respondida como `duplicate`. A interface é a
  * mesma que uma futura implementação em PostgreSQL deverá cumprir.
  */
 
-import { cloneJson, ContractError, createVersionTracker } from "../../../../packages/contracts/src/index.ts";
+import { cloneJson, ContractError, createVersionTracker, jsonEqual, validateEventEnvelope } from "../../../../packages/contracts/src/index.ts";
 import type { EventEnvelope, RegisterResult } from "../../../../packages/contracts/src/index.ts";
 
 export interface StoredEvent {
@@ -46,9 +47,29 @@ export function createInMemoryEventStore(options: { maxEvents: number; now?: () 
   const listeners = new Set<(stored: StoredEvent) => void>();
   const now = options.now ?? (() => new Date());
 
+  /**
+   * Armazenamento cheio (revisão A-B6): valida o envelope e procura, em `events`,
+   * o mesmo `(source, event_id)`. Igual → `duplicate`; diferente → erro de
+   * integridade; ausente → capacidade. NÃO chama `tracker.register`, que
+   * memoriza o evento: um evento recusado por capacidade nunca pode passar a
+   * constar como já recebido. `events` contém exatamente os eventos que o
+   * tracker conhece (aceitos e pendentes são gravados; duplicatas, nunca).
+   */
+  function appendWhenFull(parsed: unknown): AppendResult {
+    try {
+      validateEventEnvelope(parsed);
+      const event = parsed as EventEnvelope;
+      const existing = events.find((stored) => stored.event.source === event.source && stored.event.event_id === event.event_id);
+      if (!existing) return { ok: false, error: "capacidade do Event Store atingida" };
+      if (!jsonEqual(existing.event, event)) return { ok: false, error: "Mesmo event_id recebido com conteúdo diferente" };
+      return { ok: true, result: "duplicate", stored: null };
+    } catch (error) {
+      return { ok: false, error: error instanceof ContractError ? error.message : "evento inválido" };
+    }
+  }
+
   return Object.freeze({
     append(candidate: unknown): AppendResult {
-      if (events.length >= options.maxEvents) return { ok: false, error: "capacidade do Event Store atingida" };
       // O objeto recebido é lido UMA vez (JSON.stringify); tudo o mais usa a cópia
       // reconstruída: o que é medido, validado, deduplicado e gravado é o mesmo dado.
       // Getters, toJSON, NaN/Infinity e objetos não JSON não conseguem divergir.
@@ -62,6 +83,7 @@ export function createInMemoryEventStore(options: { maxEvents: number; now?: () 
       } catch {
         return { ok: false, error: "evento não serializável como JSON" };
       }
+      if (events.length >= options.maxEvents) return appendWhenFull(parsed);
       // Preparar tudo o que pode falhar ANTES de registrar no tracker (que memoriza o evento).
       let stored: StoredEvent;
       try {
