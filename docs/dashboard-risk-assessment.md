@@ -228,3 +228,21 @@ Pendências após o primeiro deploy real (run `44734910260`):
 - concluir a revisão independente de segurança completa.
 
 Nenhum commit, push ou deploy deve ser realizado sem autorização explícita.
+
+## 9. Atualização de 2026-11-24: fontes de dados reais (Bloco 4 e ADR 0002)
+
+A seção 1 descreve a fase F0. Desde 2026-11-24 o dashboard tem três fontes, sempre identificadas na interface: **DEMO** (padrão do build e do site atual do Pages), **LOCAL** (somente `npm run dev:local`, via proxy do Vite em 127.0.0.1) e **PUBLICADO** (build com `--mode published`, lendo o repositório público de dados). Avaliação completa, alternativas e riscos residuais: `docs/architecture/adr-0002-observabilidade-e-publicacao.md`.
+
+Mudanças nas fronteiras de confiança:
+
+- **Navegador → proxy do Vite → runtime local** (somente desenvolvimento): o token fica no processo do Vite (variável sem prefixo `VITE_`); o navegador nunca o recebe. O Vite valida `Host` (DNS rebinding) e restringe CORS a origens de loopback; o runtime mantém todas as suas verificações.
+- **Navegador → repositório público de dados** (modo PUBLICADO): somente GET de arquivos estáticos, sem credenciais (`credentials: "omit"`); todo arquivo é validado pelo parser estrito do contrato e tem limite de tamanho.
+- **Publisher → runtime** (local) e **Publisher → cópia de trabalho do repositório de dados** (local, com confirmação humana). O Publisher não executa git nem tem credencial de publicação.
+
+Controles novos verificados:
+
+- CSP do build: `connect-src 'self'` (DEMO) ou `'self'` + origem dos dados (PUBLICADO); nunca loopback. Verificado por `apps/dashboard/scripts/check-bundle.mjs`, que também confirma a ausência do caminho do proxy local, do runtime em loopback e do nome/valor do token no bundle (incluído no CI; **CI remoto ainda não executado**).
+- O build recusa o modo `runtime` (fonte LOCAL) e o modo PUBLICADO sem URL https.
+- A ameaça "Confusão DEMO/real" da seção 5 passa a ter controle técnico: rótulo da fonte em todas as telas, painéis sem fonte real mantidos como DEMO, e ausência de dados nunca preenchida com simulação (testes em `apps/dashboard/test/`).
+
+Riscos que continuam: clickjacking no Pages (seção 8.6; o site segue sem ações); proteção da `main` (seção 8.7); repositório de dados e sua credencial ainda não existem; inspeção visual feita só pelo implementador, em Edge headless (ADR 0002, "Inspeção visual"); inspeção humana pendente.

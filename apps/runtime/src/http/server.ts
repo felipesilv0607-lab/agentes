@@ -14,6 +14,7 @@
  *   GET /api/agents                 metadados públicos do catálogo (sem instruções)
  *   GET /api/agents/:id             idem, um agente
  *   GET /api/state                  AgentsSnapshotDto (packages/contracts)
+ *   GET /api/status                 RuntimeStatusDto: saúde, capacidade e postura de segurança
  *   GET /api/events?after=&limit=   eventos gravados no Event Store
  *   GET /api/events/stream          SSE: `agents.snapshot` e `heartbeat`
  */
@@ -23,18 +24,38 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { SSE_EVENT_NAMES } from "../../../../packages/contracts/src/index.ts";
+import {
+  AGENT_STATUSES,
+  API_SCHEMA_VERSION,
+  SCHEMA_VERSION,
+  SECURITY_POSTURE,
+  SSE_EVENT_NAMES,
+  STATUS_SCHEMA_VERSION,
+  parseRuntimeStatus,
+} from "../../../../packages/contracts/src/index.ts";
+import type { AgentStatus, ModelGatewayStatusDto, RuntimeStatusDto } from "../../../../packages/contracts/src/index.ts";
 import type { RuntimeCatalog } from "../catalog.ts";
 import type { RuntimeConfig } from "../config.ts";
 import type { EventStore } from "../events/eventStore.ts";
-import { MAX_LIST_LIMIT } from "../events/eventStore.ts";
+import { MAX_EVENT_BYTES, MAX_LIST_LIMIT } from "../events/eventStore.ts";
 import type { AgentStateStore } from "../state/agentState.ts";
+import { RUNTIME_VERSION } from "../version.ts";
 
 export interface HttpDependencies {
   config: RuntimeConfig;
   catalog: RuntimeCatalog;
   events: EventStore;
   state: AgentStateStore;
+  /** Momento em que o runtime iniciou (para `startedAt` e `uptimeSeconds`). */
+  startedAt: Date;
+  /** Estado do Model Gateway (sem credenciais). */
+  modelGateway: { status(): ModelGatewayStatusDto };
+  now?: () => Date;
+}
+
+/** Timestamp UTC sem frações de segundo (formato exigido pelo contrato de status). */
+export function isoSeconds(date: Date): string {
+  return new Date(Math.floor(date.getTime() / 1000) * 1000).toISOString().replace(".000Z", "Z");
 }
 
 export interface RuntimeHttpServer {
@@ -95,7 +116,10 @@ function parseEventQuery(search: URLSearchParams): { after: number; limit: numbe
 }
 
 export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServer {
-  const { config, catalog, events, state } = deps;
+  const { config, catalog, events, state, startedAt, modelGateway } = deps;
+  const now = deps.now ?? (() => new Date());
+  /** Recusas desde o início (somente para /api/status local; nunca publicadas). */
+  const rejected = { unauthorized: 0, hostNotAllowed: 0, originNotAllowed: 0, tooManyStreams: 0 };
   const tokenDigest = createHash("sha256").update(config.token, "utf8").digest();
   const streams = new Set<() => void>();
   const server = createServer({ maxHeaderSize: 8192, requestTimeout: 15_000, headersTimeout: 10_000 });
@@ -119,7 +143,10 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
   }
 
   function openStream(req: IncomingMessage, res: ServerResponse): void {
-    if (streams.size >= config.maxSseClients) return sendError(res, 503, "too-many-streams", { "Retry-After": "5" });
+    if (streams.size >= config.maxSseClients) {
+      rejected.tooManyStreams += 1;
+      return sendError(res, 503, "too-many-streams", { "Retry-After": "5" });
+    }
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       Connection: "keep-alive",
@@ -153,6 +180,47 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     res.on("error", () => close(true));
   }
 
+  function buildStatus(openConnections: number): RuntimeStatusDto {
+    const current = now();
+    const snapshot = state.snapshot();
+    const byStatus = Object.fromEntries(AGENT_STATUSES.map((status) => [status, 0])) as Record<AgentStatus, number>;
+    for (const agent of snapshot.agents) byStatus[agent.status] += 1;
+    // O runtime nunca emite um status que o próprio contrato rejeitaria (por
+    // exemplo, uma postura de segurança diferente da que a versão 1.0 admite).
+    return parseRuntimeStatus({
+      schemaVersion: STATUS_SCHEMA_VERSION,
+      runtime: {
+        version: RUNTIME_VERSION,
+        apiSchemaVersion: API_SCHEMA_VERSION,
+        eventSchemaVersion: SCHEMA_VERSION,
+        startedAt: isoSeconds(startedAt),
+        now: isoSeconds(current),
+        uptimeSeconds: Math.max(0, Math.floor((current.getTime() - startedAt.getTime()) / 1000)),
+      },
+      agents: { total: snapshot.agents.length, byStatus },
+      events: { stored: events.size(), capacity: config.maxEvents, maxEventBytes: MAX_EVENT_BYTES },
+      streams: { active: streams.size, max: config.maxSseClients },
+      connections: { open: openConnections, max: config.maxConnections },
+      rejected: { ...rejected },
+      security: { ...SECURITY_POSTURE, isolation: config.isolationEnabled ? "enabled" : "disabled" },
+      modelGateway: modelGateway.status(),
+    });
+  }
+
+  function sendStatus(res: ServerResponse): void {
+    server.getConnections((error, open) => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        if (error) throw error;
+        sendJson(res, 200, buildStatus(open));
+      } catch {
+        // Sem detalhes na resposta.
+        if (!res.headersSent) sendError(res, 500, "internal-error");
+        else res.destroy();
+      }
+    });
+  }
+
   function route(req: IncomingMessage, res: ServerResponse): void {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
 
@@ -167,11 +235,17 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     }
 
     const host = req.headers.host?.toLowerCase();
-    if (!host || !allowedHosts().has(host)) return sendError(res, 403, "host-not-allowed");
+    if (!host || !allowedHosts().has(host)) {
+      rejected.hostNotAllowed += 1;
+      return sendError(res, 403, "host-not-allowed");
+    }
 
     const origin = req.headers.origin;
     if (origin !== undefined) {
-      if (!config.allowedOrigins.includes(origin)) return sendError(res, 403, "origin-not-allowed");
+      if (!config.allowedOrigins.includes(origin)) {
+        rejected.originNotAllowed += 1;
+        return sendError(res, 403, "origin-not-allowed");
+      }
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
     }
@@ -214,6 +288,7 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     }
 
     if (!isAuthorized(req.headers.authorization)) {
+      rejected.unauthorized += 1;
       return sendError(res, 401, "unauthorized", { "WWW-Authenticate": 'Bearer realm="agentes-runtime"' });
     }
 
@@ -226,6 +301,7 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
 
     if (path === "/api/agents") return sendJson(res, 200, { agents: catalog.agents.map(publicAgent) });
     if (path === "/api/state") return sendJson(res, 200, state.snapshot());
+    if (path === "/api/status") return sendStatus(res);
     if (path === "/api/events/stream") return openStream(req, res);
 
     const agentMatch = AGENT_ROUTE.exec(path);

@@ -79,7 +79,7 @@ export interface AgentDefinition {
   description: string;
 }
 
-/** Estado de execução (DEMO ou futuro runtime) de um agente do catálogo. */
+/** Estado de execução (DEMO, runtime local ou snapshot publicado) de um agente do catálogo. */
 export interface AgentRuntimeState {
   status: AgentStatus;
   currentTask: string | null;
@@ -97,7 +97,13 @@ export interface Agent {
   lastActivity: string;
 }
 
-export type AgentDataSource = "demo" | "runtime";
+/**
+ * Origem dos dados exibidos:
+ * - `demo`: fixture sintética (rótulo DEMO);
+ * - `runtime`: runtime local em execução (rótulo LOCAL);
+ * - `published`: último snapshot público validado (rótulo PUBLICADO; último estado conhecido).
+ */
+export type AgentDataSource = "demo" | "runtime" | "published";
 
 export interface AgentSnapshot {
   source: AgentDataSource;

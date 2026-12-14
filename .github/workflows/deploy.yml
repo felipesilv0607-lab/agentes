@@ -63,6 +63,7 @@ jobs:
           scripts/agent-catalog.test.mjs
           scripts/agent-adapters.test.mjs
           scripts/contracts-package.test.mjs
+          scripts/observability-contracts.test.mjs
 
       - name: Agent adapters parity
         # Os adaptadores (.codex/agents e o catálogo do dashboard) precisam ser
@@ -106,6 +107,24 @@ jobs:
         working-directory: apps/runtime
         run: npm test
 
+      - name: Publisher typecheck and tests
+        # Sem dependências próprias: usa o TypeScript do dashboard e o @types/node
+        # do runtime. Os testes usam diretórios temporários e o runtime em processo;
+        # nada é publicado e nenhum comando git é executado.
+        working-directory: apps/publisher
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Dashboard observability tests
+        # Provedores DEMO/LOCAL/PUBLICADO, leitor SSE, reconexão, estado offline e
+        # integração com o runtime real (em processo). Typecheck dos testes com o
+        # @types/node do runtime.
+        working-directory: apps/dashboard
+        run: |
+          npm run typecheck:test
+          npm test
+
       - name: Build dashboard
         working-directory: apps/dashboard
         run: npm run build
@@ -121,6 +140,21 @@ jobs:
             echo "CSP contém unsafe-inline ou unsafe-eval" >&2
             exit 1
           fi
+
+      - name: Verify bundle (DEMO, the published artifact)
+        # Sem proxy local, loopback ou nome/valor de token no bundle; connect-src 'self'.
+        working-directory: apps/dashboard
+        run: node scripts/check-bundle.mjs --dist dist --mode demo
+
+      - name: Verify published-mode build (verification only, never uploaded)
+        # Confere que o modo PUBLICADO compila e que a CSP só libera a origem dos
+        # dados. URL fictícia (.invalid); saída fora de dist/, que não é enviada ao Pages.
+        working-directory: apps/dashboard
+        env:
+          VITE_AGENTES_PUBLIC_DATA_URL: https://example.invalid/agentes-data
+        run: |
+          npx vite build --mode published --outDir "$RUNNER_TEMP/dist-published" --emptyOutDir
+          node scripts/check-bundle.mjs --dist "$RUNNER_TEMP/dist-published" --mode published --data-origin https://example.invalid
 
       - name: Upload Pages artifact
         # Não envia o artefato em pull_request: o PR só verifica e nunca publica.

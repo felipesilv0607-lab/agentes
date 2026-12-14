@@ -12,7 +12,9 @@
  * a resposta do runtime é tratada como entrada não confiável.
  */
 
-import { ensure, isObject, isRfc3339Timestamp } from "./events.ts";
+import { ensure, isObject, isRfc3339Timestamp, validateEventEnvelope } from "./events.ts";
+import type { EventEnvelope } from "./events.ts";
+import { cloneJson } from "./versionTracker.ts";
 
 export const API_SCHEMA_VERSION = "1.0";
 
@@ -88,4 +90,45 @@ export function parseAgentsSnapshot(value: unknown, knownAgentIds: readonly stri
   });
 
   return { schemaVersion: API_SCHEMA_VERSION, source: "runtime", updatedAt: value.updatedAt, agents };
+}
+
+/** Evento gravado pelo runtime, como `GET /api/events` o devolve. */
+export interface StoredEventDto {
+  sequence: number;
+  recordedAt: string;
+  status: "accepted" | "pending";
+  event: EventEnvelope;
+}
+
+export interface EventsPageDto {
+  total: number;
+  events: StoredEventDto[];
+}
+
+/** Limite de itens por página de `GET /api/events` (igual ao do Event Store). */
+export const MAX_EVENTS_PAGE = 500;
+
+/**
+ * Valida uma página de `GET /api/events`. Cada envelope passa pelo validador
+ * do contrato de eventos; sequências precisam ser crescentes e únicas.
+ */
+export function parseEventsPage(value: unknown): EventsPageDto {
+  ensure(isObject(value), "eventos: resposta precisa ser objeto");
+  rejectUnknownKeys(value, ["total", "events"], "eventos");
+  const total = value.total;
+  ensure(typeof total === "number" && Number.isSafeInteger(total) && total >= 0, "eventos: total inválido");
+  ensure(Array.isArray(value.events) && value.events.length <= MAX_EVENTS_PAGE, "eventos: lista inválida ou grande demais");
+  let previous = 0;
+  const events = value.events.map((raw: unknown, index: number): StoredEventDto => {
+    ensure(isObject(raw), `eventos[${index}] precisa ser objeto`);
+    rejectUnknownKeys(raw, ["sequence", "recordedAt", "status", "event"], `eventos[${index}]`);
+    const sequence = raw.sequence;
+    ensure(typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > previous && sequence <= total, `eventos[${index}].sequence inválida`);
+    previous = sequence;
+    ensure(isRfc3339Timestamp(raw.recordedAt), `eventos[${index}].recordedAt inválido`);
+    ensure(raw.status === "accepted" || raw.status === "pending", `eventos[${index}].status inválido`);
+    validateEventEnvelope(raw.event);
+    return { sequence, recordedAt: raw.recordedAt, status: raw.status, event: cloneJson(raw.event as EventEnvelope) };
+  });
+  return { total, events };
 }
