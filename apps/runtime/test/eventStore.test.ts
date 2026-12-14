@@ -134,14 +134,43 @@ test("A-B6: com o armazenamento cheio, mesmo event_id de outra fonte é evento n
   assert.equal(store.size(), 2);
 });
 
-test("A-B6: com o armazenamento cheio, evento inválido é recusado pela validação, não pela capacidade", () => {
-  const { store } = fullStore();
-  for (const bad of [null, "x", taskEvent("a", { schema_version: "9" }), taskEvent("d", { event_type: "shell" })]) {
+test("A-B6: com o armazenamento cheio, reentrega idêntica com chaves em outra ordem é duplicata", () => {
+  const { store, notified } = fullStore();
+  const original = taskEvent("a");
+  // Mesmo conteúdo, ordem das chaves invertida no envelope e no agregado.
+  const reordered = Object.fromEntries(
+    Object.entries(original)
+      .reverse()
+      .map(([key, value]) => [key, key === "aggregate" ? { version: 1, id: "a", type: "task" } : value]),
+  );
+  assert.deepEqual(reordered, original, "controle: semanticamente iguais");
+  assert.notEqual(JSON.stringify(reordered), JSON.stringify(original), "controle: textualmente diferentes");
+  const again = store.append(reordered);
+  assert.ok(again.ok && again.result === "duplicate" && again.stored === null, again.ok ? again.result : again.error);
+  assert.equal(store.size(), 2);
+  assert.deepEqual(notified, []);
+});
+
+test("A-B6: com o armazenamento cheio, evento inválido é recusado pela validação do contrato, não pela capacidade", () => {
+  const cases: Array<[unknown, RegExp]> = [
+    [null, /Evento precisa ser um objeto/],
+    ["x", /Evento precisa ser um objeto/],
+    // Mesmo (source, event_id) de um evento gravado: sem validação, seria erro de integridade.
+    [taskEvent("a", { schema_version: "9" }), /schema_version nao suportada/],
+    // event_id novo: sem validação, seria erro de capacidade.
+    [taskEvent("d", { event_type: "shell" }), /Tipo de evento desconhecido: shell/],
+    [taskEvent("e", { occurred_at: "2026-02-30T00:00:00Z" }), /occurred_at precisa seguir RFC 3339/],
+  ];
+  const { store, notified } = fullStore();
+  for (const [bad, expected] of cases) {
+    const withRoom = createInMemoryEventStore({ maxEvents: 10 }).append(bad);
     const result = store.append(bad);
-    assert.ok(!result.ok, JSON.stringify(bad));
-    assert.doesNotMatch(result.error, /capacidade/, JSON.stringify(bad));
+    assert.ok(!result.ok && !withRoom.ok, JSON.stringify(bad));
+    assert.match(result.error, expected, JSON.stringify(bad));
+    assert.equal(result.error, withRoom.error, `mesma mensagem do caminho com espaço: ${JSON.stringify(bad)}`);
   }
   assert.equal(store.size(), 2);
+  assert.deepEqual(notified, []);
 });
 
 test("A-B6: maxEvents 0 recusa todo evento válido por capacidade, inclusive reentregas", () => {
