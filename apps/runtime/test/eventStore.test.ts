@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createInMemoryEventStore, MAX_EVENT_BYTES, MAX_LIST_LIMIT } from "../src/events/eventStore.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { createEventStoreObservingRegister, createInMemoryEventStore, MAX_EVENT_BYTES, MAX_LIST_LIMIT } from "../src/events/eventStore.ts";
 import type { StoredEvent } from "../src/events/eventStore.ts";
 import { createAgentStateStore } from "../src/state/agentState.ts";
 import { validEvent } from "./helpers.ts";
@@ -171,6 +174,129 @@ test("A-B6: com o armazenamento cheio, evento inválido é recusado pela valida�
   }
   assert.equal(store.size(), 2);
   assert.deepEqual(notified, []);
+});
+
+/** Event Store cheio ("a" e "b", `maxEvents: 2`) com observador de `tracker.register` (C2: o tracker é sempre o real). */
+function fullStoreObserved() {
+  let registerCalls = 0;
+  const store = createEventStoreObservingRegister({ maxEvents: 2 }, () => {
+    registerCalls++;
+  });
+  assert.ok(store.append(taskEvent("a")).ok);
+  assert.ok(store.append(taskEvent("b")).ok);
+  assert.equal(registerCalls, 2, "controle: com espaço, o tracker é chamado uma vez por append");
+  const notified: number[] = [];
+  store.subscribe((stored) => notified.push(stored.sequence));
+  return { store, notified, registerCalls: () => registerCalls };
+}
+
+test("A-B6 F2: com o armazenamento cheio, nenhuma entrada chega ao tracker", () => {
+  const { store, notified, registerCalls } = fullStoreObserved();
+  const before = store.list();
+
+  const refused = store.append(taskEvent("c"));
+  assert.ok(!refused.ok && /capacidade/.test(refused.error), "evento novo: capacidade");
+  const again = store.append(taskEvent("a"));
+  assert.ok(again.ok && again.result === "duplicate" && again.stored === null, "reentrega idêntica: duplicate");
+  const changed = store.append(taskEvent("b", { payload: { state: "queued" } }));
+  assert.ok(!changed.ok && /conteúdo diferente/.test(changed.error), "conteúdo diferente: integridade");
+  const invalid = store.append(taskEvent("d", { event_type: "shell" }));
+  assert.ok(!invalid.ok && /Tipo de evento desconhecido/.test(invalid.error), "inválido: validação");
+
+  assert.equal(registerCalls(), 2, "nenhuma chamada a tracker.register com o armazenamento cheio");
+  assert.equal(store.size(), 2);
+  assert.deepEqual(store.list(), before);
+  assert.deepEqual(notified, []);
+});
+
+test("A-B6 C2: o observador não interfere no registro, mesmo quando lança erro", () => {
+  const store = createEventStoreObservingRegister({ maxEvents: 10 }, () => {
+    throw new Error("observador com defeito");
+  });
+  const first = store.append(taskEvent("a"));
+  assert.ok(first.ok && first.result === "accepted");
+  const again = store.append(taskEvent("a"));
+  assert.ok(again.ok && again.result === "duplicate");
+  const changed = store.append(taskEvent("a", { payload: { state: "queued" } }));
+  assert.ok(!changed.ok && /conteúdo diferente/.test(changed.error));
+  assert.equal(store.size(), 1);
+});
+
+test("A-B6 C2: append reentrante feito pelo observador é recusado e não ultrapassa a capacidade", () => {
+  const inner: Array<ReturnType<ReturnType<typeof createInMemoryEventStore>["append"]>> = [];
+  let store: ReturnType<typeof createInMemoryEventStore> | undefined;
+  store = createEventStoreObservingRegister({ maxEvents: 1 }, () => {
+    if (store) inner.push(store.append(taskEvent("b")));
+  });
+  const outer = store.append(taskEvent("a"));
+  assert.ok(outer.ok && outer.result === "accepted", "o append externo segue normalmente");
+  assert.equal(inner.length, 1);
+  assert.ok(!inner[0]!.ok && /reentrante/.test(inner[0]!.error), "o append reentrante é recusado");
+  assert.equal(store.size(), 1, "capacidade 1 respeitada");
+  assert.deepEqual(store.list().map((e) => [e.sequence, e.event.event_id]), [[1, "a"]]);
+  // Fora da observação, o store continua funcionando (e agora está cheio).
+  const after = store.append(taskEvent("b"));
+  assert.ok(!after.ok && /capacidade/.test(after.error));
+});
+
+test("A-B6 F2: a fábrica interna com observador não é usada literalmente pelo código de produção", () => {
+  // Detecta usos literais do nome (proteção contra regressão); não é controle de acesso.
+  const srcDir = fileURLToPath(new URL("../src/", import.meta.url));
+  const users = (readdirSync(srcDir, { recursive: true }) as string[])
+    .filter((file) => file.endsWith(".ts"))
+    .filter((file) => readFileSync(`${srcDir}/${file}`, "utf8").includes("createEventStoreObservingRegister"))
+    .map((file) => file.replaceAll("\\", "/"));
+  assert.deepEqual(users, ["events/eventStore.ts"]);
+});
+
+const INVALID_MAX_EVENTS: unknown[] = [
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+  -1,
+  1.5,
+  Number.MAX_SAFE_INTEGER + 1,
+  "10",
+  null,
+  undefined,
+];
+
+test("maxEvents inválido é recusado na criação, nas duas fábricas (revisão de segurança A-B6, F5 e C4)", () => {
+  const factories: Array<[string, (maxEvents: unknown) => unknown]> = [
+    ["createInMemoryEventStore", (maxEvents) => createInMemoryEventStore({ maxEvents: maxEvents as number })],
+    ["createEventStoreObservingRegister", (maxEvents) => createEventStoreObservingRegister({ maxEvents: maxEvents as number }, () => {})],
+  ];
+  for (const [name, create] of factories) {
+    for (const maxEvents of INVALID_MAX_EVENTS) {
+      assert.throws(() => create(maxEvents), { name: "RangeError", message: "maxEvents precisa ser um inteiro maior ou igual a 0" }, `${name}: ${String(maxEvents)}`);
+    }
+    for (const maxEvents of [0, 1, 10_000]) {
+      assert.doesNotThrow(() => create(maxEvents), `${name}: ${maxEvents}`);
+    }
+  }
+});
+
+test("A-B6 C1: maxEvents é lido uma única vez; getter e alteração posterior não mudam o limite", () => {
+  let reads = 0;
+  const withGetter = {
+    get maxEvents() {
+      reads++;
+      return reads === 1 ? 1 : Number.NaN;
+    },
+  };
+  const viaGetter = createInMemoryEventStore(withGetter);
+  assert.ok(viaGetter.append(taskEvent("a")).ok);
+  const refusedByGetter = viaGetter.append(taskEvent("b"));
+  assert.ok(!refusedByGetter.ok && /capacidade/.test(refusedByGetter.error), "getter: o limite 1 continua valendo");
+  assert.equal(reads, 1, "getter lido uma única vez");
+
+  const mutable = { maxEvents: 1 };
+  const viaMutation = createInMemoryEventStore(mutable);
+  mutable.maxEvents = Number.NaN;
+  assert.ok(viaMutation.append(taskEvent("a")).ok);
+  const refusedByMutation = viaMutation.append(taskEvent("b"));
+  assert.ok(!refusedByMutation.ok && /capacidade/.test(refusedByMutation.error), "mutação: o limite 1 continua valendo");
+  assert.equal(viaMutation.size(), 1);
 });
 
 test("A-B6: maxEvents 0 recusa todo evento válido por capacidade, inclusive reentregas", () => {

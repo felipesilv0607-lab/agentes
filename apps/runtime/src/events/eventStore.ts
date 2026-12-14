@@ -10,7 +10,7 @@
  */
 
 import { cloneJson, ContractError, createVersionTracker, jsonEqual, validateEventEnvelope } from "../../../../packages/contracts/src/index.ts";
-import type { EventEnvelope, RegisterResult } from "../../../../packages/contracts/src/index.ts";
+import type { EventEnvelope, RegisterResult, VersionTracker } from "../../../../packages/contracts/src/index.ts";
 
 export interface StoredEvent {
   /** Sequência local (1, 2, 3…), na ordem de gravação. */
@@ -42,7 +42,52 @@ export const MAX_LIST_LIMIT = 500;
 export const MAX_EVENT_BYTES = 64 * 1024;
 
 export function createInMemoryEventStore(options: { maxEvents: number; now?: () => Date }): EventStore {
-  const tracker = createVersionTracker();
+  return createEventStoreObservingRegister(options, () => {});
+}
+
+/**
+ * Envolve um tracker recém-criado: `beforeRegister` roda antes de cada `register`.
+ * Recebe o tracker como argumento para que a fábrica não guarde nenhuma referência
+ * nomeada ao tracker real (só o invólucro é alcançável a partir de `append`).
+ */
+function observeRegister(inner: VersionTracker, beforeRegister: () => void): VersionTracker {
+  return Object.freeze({
+    register(candidate: unknown): RegisterResult {
+      beforeRegister();
+      return inner.register(candidate);
+    },
+  });
+}
+
+/**
+ * @internal Somente para testes (revisão de segurança A-B6, F2 e C2): `onRegister` é
+ * chamado, sem argumentos, imediatamente antes de cada `tracker.register`, que não é
+ * visível pela interface `EventStore`. O tracker é sempre o real, criado aqui. O
+ * observador não recebe o evento nem o tracker, seus erros são ignorados (asserções
+ * não devem ficar dentro dele) e um `append` no mesmo store durante a observação é
+ * recusado (falha fechada contra reentrância). `@internal` é só documentação: a função
+ * continua exportada. Um teste estático detecta usos literais do nome em
+ * `apps/runtime/src` fora deste arquivo (proteção contra regressão, não controle de acesso).
+ */
+export function createEventStoreObservingRegister(options: { maxEvents: number; now?: () => Date }, onRegister: () => void): EventStore {
+  // C1: lido uma única vez e validado; um getter ou uma alteração posterior do objeto
+  // `options` não muda o limite. Falha fechada na criação: com `NaN`,
+  // `events.length >= maxEvents` nunca seria verdadeiro e o limite deixaria de existir.
+  const maxEvents: unknown = options.maxEvents;
+  if (typeof maxEvents !== "number" || !Number.isSafeInteger(maxEvents) || maxEvents < 0) {
+    throw new RangeError("maxEvents precisa ser um inteiro maior ou igual a 0");
+  }
+  let observing = false;
+  const tracker = observeRegister(createVersionTracker(), () => {
+    observing = true;
+    try {
+      onRegister();
+    } catch {
+      // O observador nunca interfere no registro.
+    } finally {
+      observing = false;
+    }
+  });
   const events: StoredEvent[] = [];
   const listeners = new Set<(stored: StoredEvent) => void>();
   const now = options.now ?? (() => new Date());
@@ -70,6 +115,9 @@ export function createInMemoryEventStore(options: { maxEvents: number; now?: () 
 
   return Object.freeze({
     append(candidate: unknown): AppendResult {
+      // Reentrância pelo observador de testes: a capacidade e a sequência do append em
+      // curso já foram calculadas; aceitar outro append agora as invalidaria.
+      if (observing) return { ok: false, error: "append reentrante durante a observação do registro" };
       // O objeto recebido é lido UMA vez (JSON.stringify); tudo o mais usa a cópia
       // reconstruída: o que é medido, validado, deduplicado e gravado é o mesmo dado.
       // Getters, toJSON, NaN/Infinity e objetos não JSON não conseguem divergir.
@@ -83,7 +131,7 @@ export function createInMemoryEventStore(options: { maxEvents: number; now?: () 
       } catch {
         return { ok: false, error: "evento não serializável como JSON" };
       }
-      if (events.length >= options.maxEvents) return appendWhenFull(parsed);
+      if (events.length >= maxEvents) return appendWhenFull(parsed);
       // Preparar tudo o que pode falhar ANTES de registrar no tracker (que memoriza o evento).
       let stored: StoredEvent;
       try {
