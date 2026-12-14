@@ -15,14 +15,14 @@ Legenda: **Implementado e testado** (código com testes automatizados executados
 | Contratos (`packages/contracts`): eventos e API REST/SSE | Implementado e testado; nenhum produtor real de eventos |
 | Runtime (`apps/runtime`): API REST + SSE somente leitura em loopback, token local, Event Store em memória | Implementado e testado (uso local) |
 | Permission Engine (negação por padrão) | **Parcial**: decide e é testado, mas nenhum executor o consulta ainda; não é barreira comprovada para execução real. Listas de governança e de leitura com lacunas conhecidas (A-M3), **adiadas por decisão humana e não corrigidas** |
-| CI (`.github/workflows/deploy.yml`): testes, paridade, typecheck, auditoria e testes do runtime; executa em `push` na `main`, `pull_request` para a `main` (sem publicar) e `workflow_dispatch` | Implementado e validado localmente e no GitHub Actions: run [`45249410602`](https://github.com/felipesilv0607-lab/agentes/actions/runs/45249410602) (PR #1, evento `pull_request`, commit `47838f9`, 2026-11-23 19:29 UTC), `verify-and-build` e `scope-checker-tests` com sucesso e `deploy` ignorado (ver "Caminho de validação do CI") |
-| Dashboard (`apps/dashboard`): escritório virtual 3D e seletor com os nove agentes; três fontes de dados identificadas (DEMO, LOCAL, PUBLICADO) | Implementado; a cena 3D exibe somente quatro agentes (ver "Limitação da cena 3D"). O site publicado continua em DEMO |
-| Model Gateway (Bloco 3, `apps/runtime/src/models`): Ollama, OpenAI e Anthropic, interface comum, desativado por padrão, sem rota HTTP e sem chamador | Implementado e testado **localmente** com provedores simulados; nenhuma chamada real feita; CI remoto ainda não executado (`docs/model-gateway.md`) |
-| Observabilidade: `GET /api/status`, `RuntimeAgentProvider` (REST + SSE com reconexão), painel de saúde, eventos reais (Bloco 4) | Implementado e testado **localmente** (inclui integração com o runtime real); CI remoto ainda não executado |
-| Publisher (`apps/publisher`): snapshot público por lista de permissão, em modo de ensaio; cópia para o repositório de dados só com confirmação humana; sem git e sem credencial | Implementado e testado **localmente**; repositório de dados ainda não criado; **nada publicado** (`docs/public-snapshots.md`) |
+| CI (`.github/workflows/deploy.yml`): testes, paridade, typecheck, auditoria e testes do runtime; executa em `push` na `main`, `pull_request` para a `main` (sem publicar) e `workflow_dispatch` | Implementado e validado localmente e no GitHub Actions: run [`45249410602`](https://github.com/felipesilv0607-lab/agentes/actions/runs/45249410602) (PR #1, evento `pull_request`, commit `47838f9`, 2026-11-23 19:29 UTC), `verify-and-build` e `scope-checker-tests` com sucesso e `deploy` ignorado (ver "Caminho de validação do CI"). Com os Blocos 1–4 integrados: run [`49417035013`](https://github.com/felipesilv0607-lab/agentes/actions/runs/49417035013) (PR #1, commit `94add72`, 2026-12-14), também com sucesso e com os passos do Publisher, dos testes do dashboard e da verificação de bundle |
+| Dashboard (`apps/dashboard`): escritório virtual 3D e seletor com os nove agentes; três fontes de dados identificadas (DEMO, LOCAL, PUBLICADO) | Implementado; a cena 3D tem uma estação para cada um dos nove agentes (teste `officeLayout.test.ts`; inspeção humana pendente). O site publicado continua em DEMO |
+| Model Gateway (Bloco 3, `apps/runtime/src/models`): Ollama, OpenAI e Anthropic, interface comum, desativado por padrão, sem rota HTTP e sem chamador | Implementado e testado **localmente** com provedores simulados; nenhuma chamada real feita; testado também no CI remoto (run `49417035013`) (`docs/model-gateway.md`) |
+| Observabilidade: `GET /api/status`, `RuntimeAgentProvider` (REST + SSE com reconexão), painel de saúde, eventos reais (Bloco 4) | Implementado e testado **localmente** (inclui integração com o runtime real) e no CI remoto (run `49417035013`) |
+| Publisher (`apps/publisher`): snapshot público por lista de permissão, em modo de ensaio; cópia para o repositório de dados só com confirmação humana; sem git e sem credencial | Implementado e testado **localmente** e no CI remoto (run `49417035013`); repositório de dados ainda não criado; **nada publicado** (`docs/public-snapshots.md`) |
 | Regras (`AGENTS.md`) e padrões (`standards/`) | Documentados; os testes verificam o texto, não a aplicação técnica |
-| Execução de tarefas e ferramentas (Bloco 5), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | Planejado; **não implementado**. Docker desativado. O Bloco 5 está bloqueado por A-M3 e pelos achados R-01, R-02 e R-03 da auditoria humana |
-| Blocos 1 a 4 como um todo | **Pendente de revisão humana**; Blocos 3 e 4 também pendentes de CI remoto |
+| Bloco 5A (chat, planejamento e orquestração determinística, sem execução), execução de tarefas e ferramentas (Bloco 5B), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | **Não implementados**. A 5A está especificada na ADR 0003 (proposta; pendências humanas H1–H6). A 5B está bloqueada por A-M3 e pelos achados R-01, R-02 e R-03 da auditoria humana. Docker desativado |
+| Blocos 1 a 4 como um todo | Integrados em `feat/runtime-blocks-1-2` (merge commit `94add72`, PR #2) e validados no CI remoto (run `49417035013`); **pendentes de revisão humana** e de merge na `main` (PR #1) |
 
 ## Agentes
 
@@ -135,7 +135,7 @@ A combinação `--sandbox read-only -c approval_policy="never"` foi aceita pelo 
 
 ## Limitação da cena 3D
 
-O seletor e o inspetor do escritório virtual exibem os nove agentes, mas a cena 3D ainda tem quatro estações fixas e exibe somente os quatro primeiros agentes do catálogo (`coordinator`, `developer`, `code-reviewer`, `security-reviewer`). A cena será adaptada para todos os agentes na etapa E5.
+O seletor, o inspetor e a cena 3D exibem os nove agentes: a cena tem uma estação (mesa e personagem) para cada agente recebido (`apps/dashboard/src/features/virtual-office/officeLayout.ts`; teste `apps/dashboard/test/officeLayout.test.ts`). A verificação visual foi feita pelo implementador em navegador headless; a inspeção humana em navegador comum continua pendente.
 
 ## Runtime local (Bloco 2)
 
@@ -271,6 +271,6 @@ Hoje: uso legado no Codex (ver "Uso legado com o Codex") e o runtime próprio so
 
 ## Próxima etapa
 
-Revisão humana dos Blocos 3 e 4 e execução do CI remoto (por PR) com os novos testes. Depois, por decisão humana: criar o repositório público de dados, fazer a primeira publicação manual e passar o site do Pages para o modo PUBLICADO (`docs/public-snapshots.md`). O Bloco 5 continua bloqueado por A-M3 (adiado por decisão humana) e pelos achados R-01, R-02 e R-03; a capacidade `model` só pode ser liberada no Permission Engine por decisão explícita.
+Revisão humana dos Blocos 1 a 4 (já integrados e com CI remoto verde, run `49417035013`), decisão sobre a proteção da `main` e merge da PR #1 na `main`. Depois, por decisão humana: criar o repositório público de dados, fazer a primeira publicação manual e passar o site do Pages para o modo PUBLICADO (`docs/public-snapshots.md`). O Bloco 5A (sem execução) depende das decisões humanas H1–H6 da ADR 0003; o Bloco 5B continua bloqueado por A-M3 (adiado por decisão humana) e pelos achados R-01, R-02 e R-03, e a capacidade `model` continua negada pelo Permission Engine.
 
 Pendências que continuam abertas: revisão independente dos Blocos 1 e 2 (aceite humano), teste ponta a ponta do sandbox dos revisores no Codex (F0), proteção da `main` e inspeção humana da interface em navegador comum (a inspeção automatizada feita pelo implementador em Edge headless está registrada no ADR 0002).

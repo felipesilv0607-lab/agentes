@@ -1,6 +1,6 @@
 # ADR 0002 — Observabilidade real e publicação pública de snapshots
 
-**Status:** aceito pelo responsável humano (escopo e hospedagem definidos em 2026-11-24); **implementado localmente e testado localmente**; CI remoto ainda não executado para estas mudanças; nada foi publicado; **pendente de revisão humana**.
+**Status:** aceito pelo responsável humano (escopo e hospedagem definidos em 2026-11-24); **implementado e testado localmente e no CI remoto** (run `49417035013`, PR #1, após a integração dos Blocos 1–4 em `94add72`, 2026-12-14); nada foi publicado; **pendente de revisão humana**.
 **Escopo:** como o dashboard 3D exibe dados reais do runtime no computador do desenvolvedor e como uma demonstração pública recebe dados reais sem expor o computador nem conteúdo privado.
 **Relacionado:** ADR 0001 (runtime próprio), `docs/observability-contracts.md`, `docs/public-snapshots.md`, `docs/model-gateway.md`.
 
@@ -103,7 +103,7 @@ Excluídos por construção: `currentTask`, prompts, payloads, IDs de eventos e 
 | DNS rebinding contra o proxy local | Vite 6 valida `Host` (`allowedHosts` padrão; 403 verificado manualmente). Para pedidos que passam pelo proxy, o runtime **não** distingue a origem: ele recebe sempre `Host: 127.0.0.1:8787` e nenhum `Origin` (revisão S-03). A barreira nesse caminho é o Vite (Host) mais a guarda do proxy | verificação manual |
 | Revelar a rotina do desenvolvedor | Horários públicos arredondados; uptime por faixa | testes do Publisher |
 
-Riscos residuais: um processo local do mesmo usuário (ex.: `curl`) pode forjar os cabeçalhos aceitos pela guarda e ler o runtime pelo proxy sem conhecer o token (modelo de máquina de um único usuário; esse processo já poderia ler o ambiente); um processo local sem token ainda pode ocupar conexões do runtime (R-05); a CSP por meta tag no Pages não protege contra clickjacking (o site não tem ações); o repositório de dados e sua credencial ainda não existem; o CI remoto ainda não executou estas mudanças.
+Riscos residuais: um processo local do mesmo usuário (ex.: `curl`) pode forjar os cabeçalhos aceitos pela guarda e ler o runtime pelo proxy sem conhecer o token (modelo de máquina de um único usuário; esse processo já poderia ler o ambiente); um processo local sem token ainda pode ocupar conexões do runtime (R-05); a CSP por meta tag no Pages não protege contra clickjacking (o site não tem ações); o repositório de dados e sua credencial ainda não existem. (O CI remoto passou a executar estas mudanças na run `49417035013`, em 2026-12-14.)
 
 ## Revisões independentes (2026-11-24)
 
@@ -179,4 +179,4 @@ Limitações da inspeção: navegador headless (renderização WebGL por softwar
 
 - O dashboard ganhou `RuntimeAgentProvider`, `PublishedSnapshotProvider` e o painel "Saúde do runtime", preservando a cena 3D, o seletor dos nove agentes e o inspetor.
 - O site publicado continua em DEMO até que o repositório de dados exista e o build do Pages passe a usar `--mode published` com `VITE_AGENTES_PUBLIC_DATA_URL` (decisão e ação humanas).
-- Enquanto nenhum agente executar, os dados reais serão: nove agentes em repouso, zero eventos e a postura de segurança. Eventos de tarefas dependem do Bloco 5, que depende de R-01, R-02, R-03 e A-M3.
+- Enquanto nenhum agente executar, os dados reais serão: nove agentes em repouso, zero eventos e a postura de segurança. Eventos de execução de tarefas dependem do Bloco 5B, que depende de R-01, R-02, R-03 e A-M3. Os eventos de planejamento propostos para o Bloco 5A (ADR 0003, ainda não implementado) não dependem desses achados, mas o Publisher deverá recusá-los (falha fechada; ADR 0003, R13).

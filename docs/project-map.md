@@ -1,6 +1,6 @@
 # Mapa do projeto
 
-Estado em 2026-11-24: Blocos 1 e 2 implementados e consolidados, pendentes de validação independente (ver `docs/architecture/adr-0001-runtime-proprio.md`); Blocos 3 e 4 e a observabilidade (ADR 0002) implementados e testados localmente, pendentes de revisão humana e de CI remoto (`docs/roadmap.md`). Nenhum agente autônomo executa: o Permission Engine só decide, ainda não existe executor e a execução de agentes escritores permanece desabilitada. O Model Gateway existe, desativado por padrão, sem rota HTTP e sem chamador. Não implementados: executor de tarefas, isolamento Docker (Arquitetura B; Docker desativado) e PostgreSQL. A-M3 continua adiado.
+Estado em 2026-12-14: Blocos 1 a 4 e a observabilidade (ADR 0002) implementados, integrados em `feat/runtime-blocks-1-2` (merge commit `94add72`) e testados localmente e no CI remoto (run `49417035013`); pendentes de revisão humana e de merge na `main` (PR #1) (ver `docs/architecture/adr-0001-runtime-proprio.md` e `docs/roadmap.md`). O Bloco 5 está especificado na ADR 0003 (proposta, não aceita) e não foi iniciado. Nenhum agente autônomo executa: o Permission Engine só decide, ainda não existe executor e a execução de agentes escritores permanece desabilitada. O Model Gateway existe, desativado por padrão, sem rota HTTP e sem chamador. Não implementados: executor de tarefas, isolamento Docker (Arquitetura B; Docker desativado) e PostgreSQL. A-M3 continua adiado.
 
 | Caminho | O que é | Situação |
 |---|---|---|
@@ -26,6 +26,8 @@ Estado em 2026-11-24: Blocos 1 e 2 implementados e consolidados, pendentes de va
 | `apps/runtime/src/models/` | Model Gateway (Ollama, OpenAI, Anthropic), configuração `AGENTES_*`, guarda de saída, registro de uso | Implementado; desativado por padrão; sem rota HTTP e sem chamador |
 | `apps/runtime/src/version.ts` | Versão exposta em `/api/status` | Implementado |
 | `docs/architecture/adr-0002-observabilidade-e-publicacao.md` | Decisão de observabilidade e publicação pública | Aceito; pendente de revisão humana |
+| `docs/architecture/adr-0003-bloco-5-chat-orquestrador.md` | Especificação do Bloco 5 (chat, Task Manager, orquestrador; 5A sem execução, 5B bloqueado) | Proposta (rev. 6) com aprovação condicionada; não implementado; pendências H1–H6 |
+| `docs/architecture/adr-0003-revisao-tecnica.md` | Relatório técnico da revisão 6 da ADR 0003 | Registro; não é revisão independente |
 | `docs/observability-contracts.md`, `docs/model-gateway.md`, `docs/public-snapshots.md`, `docs/roadmap.md` | Contratos, configuração de provedores, procedimento de snapshots, estado consolidado | Documentação |
 | `apps/runtime/src/config.ts` | Configuração por ambiente: token, loopback, origens; isolamento fixo em desativado | Implementado; governança |
 | `apps/runtime/src/catalog.ts` | Carrega `packages/agent-catalog` (sem links, falha fechada) | Implementado |
@@ -51,10 +53,10 @@ Estado em 2026-11-24: Blocos 1 e 2 implementados e consolidados, pendentes de va
 | `scripts/contracts-package.test.mjs` | Pacote de contratos e contrato da API | Sim |
 | `scripts/agent-scope-check.test.mjs` | Verificador de escopo (auxiliar) | Sim, em job separado que não bloqueia a publicação |
 | `apps/runtime/test/*.test.ts` | Configuração, catálogo, Permission Engine, Event Store, API, SSE, `/api/status` e Model Gateway (provedores simulados) | Sim |
-| `scripts/observability-contracts.test.mjs` | Contratos de status, página de eventos, snapshot público e índice; regressão R-04 | Sim (workflow atualizado; CI remoto pendente) |
-| `apps/publisher/test/*.test.ts` | Lista de permissão, conteúdo venenoso, falha fechada, histórico, cópia com confirmação, integração com o runtime real | Sim (workflow atualizado; CI remoto pendente) |
-| `apps/dashboard/test/*.test.ts` | Provedores DEMO/LOCAL/PUBLICADO, SSE, reconexão, offline, fonte, integração com o runtime real | Sim (workflow atualizado; CI remoto pendente) |
-| `apps/dashboard/scripts/check-bundle.mjs` | Bundles DEMO e PUBLICADO sem proxy local, loopback ou token; CSP | Sim (workflow atualizado; CI remoto pendente) |
+| `scripts/observability-contracts.test.mjs` | Contratos de status, página de eventos, snapshot público e índice; regressão R-04 | Sim (executado no CI remoto desde a run `49417035013`) |
+| `apps/publisher/test/*.test.ts` | Lista de permissão, conteúdo venenoso, falha fechada, histórico, cópia com confirmação, integração com o runtime real | Sim (executado no CI remoto desde a run `49417035013`) |
+| `apps/dashboard/test/*.test.ts` | Provedores DEMO/LOCAL/PUBLICADO, SSE, reconexão, offline, fonte, integração com o runtime real | Sim (executado no CI remoto desde a run `49417035013`) |
+| `apps/dashboard/scripts/check-bundle.mjs` | Bundles DEMO e PUBLICADO sem proxy local, loopback ou token; CSP | Sim (executado no CI remoto desde a run `49417035013`) |
 | `node scripts/generate-agent-adapters.mjs --check` | Paridade dos adaptadores e diferenças aprovadas | Sim |
 
 Verificação de tipos dos pacotes (usa o TypeScript já instalado no dashboard):
