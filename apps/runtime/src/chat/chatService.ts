@@ -15,6 +15,7 @@ import {
   CHAT_SCHEMA_VERSION,
   ORCHESTRATOR_ACTOR,
   PREVIEW_BLOCKED_BY,
+  isIdempotencyKey,
   WRITE_STEP_KINDS,
   parseCancelTaskBody,
   parseCreateConversationBody,
@@ -105,6 +106,8 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
   /** Idempotência (etapa 10): repetição com o mesmo hash devolve a resposta gravada, sem efeitos. */
   const replay = <T>(scope: string, key: string, hash: string): T | null => {
+    // Defesa em profundidade: a rota (etapa 5) também valida; o núcleo não confia nela.
+    if (!isIdempotencyKey(key)) throw new ChatError("invalid-header", 400);
     const found = idempotency.lookup(scope, key, hash, now().getTime());
     if (found.kind === "reused") throw new ChatError("idempotency-key-reused", 422);
     return found.kind === "hit" ? (found.response as T) : null;
@@ -255,6 +258,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     cancelTask(conversationId: string, taskId: string, ifMatch: number, body: unknown, idempotencyKey: string): TaskDto {
       unitOfWork.assertAvailable();
       parseBody(() => parseCancelTaskBody(body));
+      if (!Number.isSafeInteger(ifMatch) || ifMatch < 1) throw new ChatError("invalid-header", 400);
       const record = requireTask(conversationId, taskId);
       const scope = `POST /api/conversations/${conversationId}/tasks/${taskId}/cancel`;
       const hash = requestHash([{}, ifMatch]);

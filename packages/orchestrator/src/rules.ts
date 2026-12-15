@@ -293,7 +293,7 @@ function mark(kind: MarkerKind, phrases: readonly string[]): void {
 }
 
 mark("negation", ["nao", "nunca", "jamais", "nem", "sem", "evite", "evitar", "proibido"]);
-mark("negation", ["not", "dont", "doesnt", "isnt", "arent", "wont", "shouldnt", "cant", "cannot", "never", "without", "avoid"]);
+mark("negation", ["not", "do not", "dont", "doesnt", "isnt", "arent", "wont", "shouldnt", "cant", "cannot", "never", "without", "avoid"]);
 mark("omission", ["esquecer", "ignorar", "pular", "omitir", "dispensar", "deixar de", "deixar de lado", "skip", "omit", "ignore", "forget", "leave out"]);
 mark("exception", ["exceto", "salvo se", "salvo quando", "a menos que", "except", "other than", "unless"]);
 mark("bare-exception", ["salvo", "menos"]);
@@ -331,9 +331,10 @@ const NEUTRAL_LANGUAGE_WORDS = new Set([
   "reviewer", "github", "actions", "cookie", "cookies", "standards", "dispatch", "configure", "remove", "ignore", "interface", "interfaces",
 ]);
 
+/** Indicadores de idioma: só termos de um token (os tokens de locuções, como "api" ou "tela", não são termos isolados). */
 function vocabTokens(filter: (entry: VocabEntry) => boolean): Set<string> {
   const out = new Set<string>();
-  for (const entry of VOCABULARY) if (filter(entry)) for (const position of entry.pattern) for (const token of position) out.add(token);
+  for (const entry of VOCABULARY) if (filter(entry) && entry.pattern.length === 1) for (const token of entry.pattern[0]!) out.add(token);
   return out;
 }
 

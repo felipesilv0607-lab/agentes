@@ -3,7 +3,7 @@
  *
  * Medição local (2026-12-14, Windows, Node 24.15, 9 989 eventos + lote de 11 =
  * capacidade de 10 000): estágio + publicação com mediana ~4 ms e máximo ~20 ms
- * em 50 repetições. Limite fixado: **mediana ≤ 50 ms** (margem ~12× para
+ * em 50 repetições (medição avulsa); o teste usa 31 repetições. Limite fixado: **mediana ≤ 50 ms** (margem ~12× para
  * runners mais lentos). Acima disso, avaliar o registro de desfazer (undo log)
  * da seção 4.2 antes de qualquer rota POST.
  */

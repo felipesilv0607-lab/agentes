@@ -171,6 +171,21 @@ export const CASES: ReadonlyArray<readonly [string, string, Summary]> = [
   // Termo de interface afirmativo com implementação → accessibility-ux-reviewer obrigatório (7.6, item 4)
   ["A1", "Implemente o botão.", plan("dev qa cr a11y coord")],
   ["A2", "Implemente o filtro sem mexer na tela.", plan("dev qa cr coord", { ex: ["accessibility-ux"] })],
+  // Revisão de código Q4: revisão obrigatória nunca absorvida por passo de análise anterior (garantia f)
+  ["Q4a", "Analise o diff e implemente o filtro.", plan("dev qa cr coord")],
+  ["Q4b", "Avalie a segurança e corrija o login.", plan("dev qa cr sec coord", { n: ["broadFix"] })],
+  ["Q4c", "Analise a acessibilidade e implemente o botão.", plan("dev qa cr a11y coord")],
+  // "do not" é marcador e divide a cláusula como "dont" (T31)
+  ["Q4d", "Fix the bug and do not touch the tests.", E1],
+  // Tokens de locução ("api") não são indicadores de idioma
+  ["Q4e", "Fix the API bug, no tests.", E1],
+];
+
+/** Intenção principal esperada (seção 7.6, item 1). */
+export const PRIMARY: ReadonlyArray<readonly [string, string]> = [
+  ["E1", "implement"], ["E4", "fix"], ["E5", "ci-cd"], ["E7", "implement"], ["E12", "fix"], ["E14", "implement"],
+  ["T01", "fix"], ["T15", "implement"], ["T16", "architecture"], ["T18", "documentation"], ["T19", "ci-cd"], ["T21", "test"],
+  ["T33", "code-review"], ["T37", "fix"], ["X12", "test"], ["K4b5", "coordination"], ["Q4b", "fix"],
 ];
 
 /** Intenções aceitas e pontuações citadas nas seções 4.1 e 7.5 (termos distintos; janela de 6 tokens). */

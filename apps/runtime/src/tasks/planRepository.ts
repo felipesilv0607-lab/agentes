@@ -135,7 +135,11 @@ export function createPlanRepository(): PlanRepository {
       return record && record.conversationId === conversationId ? record : null;
     },
 
-    list: (conversationId) => (state.byConversation.get(conversationId) ?? []).map((id) => state.tasks.get(id)!),
+    // Ordem do contrato (seção 5.4): `createdAt` decrescente, desempate por `id` decrescente.
+    list: (conversationId) =>
+      (state.byConversation.get(conversationId) ?? [])
+        .map((id) => state.tasks.get(id)!)
+        .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.createdAt < b.createdAt ? 1 : -1)),
     rev: () => rev,
   });
 }

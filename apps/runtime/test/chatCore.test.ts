@@ -16,6 +16,7 @@ import type { ChatEvent } from "../src/chat/chatService.ts";
 import { createConversationStore, MAX_CONVERSATIONS, MAX_MESSAGES_PER_CONVERSATION, MAX_TEXT_BYTES_TOTAL } from "../src/chat/conversationStore.ts";
 import type { ConversationStore } from "../src/chat/conversationStore.ts";
 import { createIdempotencyStore, IDEMPOTENCY_TTL_MS, MAX_IDEMPOTENCY_ENTRIES } from "../src/chat/idempotency.ts";
+import type { IdempotencyStore } from "../src/chat/idempotency.ts";
 import { createRateLimiter, RATE_LIMITS, WRITE_CEILING_PER_MINUTE } from "../src/chat/rateLimit.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
 import { createInMemoryEventStore } from "../src/events/eventStore.ts";
@@ -31,7 +32,7 @@ const E1 = "Implemente, mas não altere os testes.";
 const E7 = "Adicione validação de e-mail no cadastro.";
 const key = (n: number): string => `00000000-0000-4000-9000-${n.toString(16).padStart(12, "0")}`;
 
-function makeCore(options: { maxEvents?: number; wrapConversations?: (store: ConversationStore) => ConversationStore } = {}) {
+function makeCore(options: { maxEvents?: number; wrapConversations?: (store: ConversationStore) => ConversationStore; wrapIdempotency?: (store: IdempotencyStore) => IdempotencyStore } = {}) {
   let counter = 0;
   let clock = Date.UTC(2026, 11, 14, 12, 0, 0);
   const diagnostics: string[] = [];
@@ -39,7 +40,8 @@ function makeCore(options: { maxEvents?: number; wrapConversations?: (store: Con
   const baseConversations = createConversationStore();
   const conversations = options.wrapConversations ? options.wrapConversations(baseConversations) : baseConversations;
   const plans = createPlanRepository();
-  const idempotency = createIdempotencyStore();
+  const baseIdempotency = createIdempotencyStore();
+  const idempotency = options.wrapIdempotency ? options.wrapIdempotency(baseIdempotency) : baseIdempotency;
   const unitOfWork = createUnitOfWork({ writeDiagnostic: (line) => diagnostics.push(line) });
   const service = createChatService({
     eventStore,
@@ -65,7 +67,7 @@ function makeCore(options: { maxEvents?: number; wrapConversations?: (store: Con
     eventStore,
     conversations: baseConversations,
     plans,
-    idempotency,
+    idempotency: baseIdempotency,
     unitOfWork,
     diagnostics,
     events,
@@ -184,6 +186,54 @@ describe("núcleo do chat: criação de plano", () => {
     expectChatError(() => core.service.createConversation({ title: "" }, key(3)), "invalid-body", 400);
     expectChatError(() => core.service.cancelTask(conversation.id, "task_x", 1, { a: 1 }, key(4)), "invalid-body", 400);
     assert.deepEqual(snapshot(core), before);
+  });
+});
+
+describe("núcleo do chat: revisão Q4", () => {
+  it("chave de idempotência e If-Match inválidos → invalid-header no próprio núcleo, sem efeitos", () => {
+    const core = makeCore();
+    const conversation = core.service.createConversation({}, key(1));
+    const result = core.service.sendMessage(conversation.id, { text: E1 }, key(2));
+    const before = snapshot(core);
+    for (const bad of ["", "x", key(3).toUpperCase().replace("4000", "1000"), `${key(3)}\u0000`]) {
+      expectChatError(() => core.service.sendMessage(conversation.id, { text: E1 }, bad), "invalid-header", 400);
+      expectChatError(() => core.service.createConversation({}, bad), "invalid-header", 400);
+    }
+    for (const ifMatch of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      expectChatError(() => core.service.cancelTask(conversation.id, result.taskId!, ifMatch, {}, key(4)), "invalid-header", 400);
+    }
+    assert.deepEqual(snapshot(core), before);
+  });
+
+  it("tarefas no mesmo segundo seguem a ordem do contrato (createdAt e id decrescentes), mesmo inseridas fora de ordem", () => {
+    const core = makeCore();
+    const conversation = core.service.createConversation({}, key(1));
+    const template = core.plans; // repositório real
+    const at = "2026-12-14T12:00:00Z";
+    const record = (n: number, createdAt = at) => ({
+      id: `task_00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`,
+      conversationId: conversation.id,
+      state: "planned" as const,
+      version: 1,
+      createdAt,
+      endedAt: null,
+      titleRef: "agentes://x",
+      children: [],
+      assignments: [],
+      plan: { steps: [] } as unknown as import("../../../packages/contracts/src/chat.ts").PlanDto,
+    });
+    for (const [n, when] of [[0x009, at], [0x001, at], [0x005, "2026-12-14T11:59:59Z"], [0x003, at]] as const) template.stagePut(record(n, when)).publish();
+    assert.deepEqual(template.list(conversation.id).map((t) => t.id.slice(-3)), ["009", "003", "001", "005"]);
+  });
+
+  it("Unit of Work: armazenamento cuja publicação falhou não é restaurado", () => {
+    const uow = createUnitOfWork({ writeDiagnostic: () => {} });
+    const calls: string[] = [];
+    const ok = (store: StagedChange["store"]): StagedChange => ({ store, rev: 0, currentRev: () => 0, publish: () => calls.push(`p:${store}`), restore: () => calls.push(`r:${store}`) });
+    const failing: StagedChange = { store: "conversations", rev: 0, currentRev: () => 0, publish: () => { throw new Error("x"); }, restore: () => calls.push("r:conversations") };
+    expectChatError(() => uow.commit([ok("events"), ok("plans"), failing, ok("idempotency")], () => {}, () => calls.push("notify")), "storage-inconsistent", 503);
+    assert.deepEqual(calls, ["p:events", "p:plans", "r:plans", "r:events"]);
+    assert.equal(uow.failClosedReason(), null);
   });
 });
 
@@ -357,23 +407,35 @@ describe("núcleo do chat: atomicidade por etapa (seção 4.2)", () => {
     assert.equal(core.eventStore.size(), 5);
   });
 
-  it("restauração que falha → falha fechada do chat; stderr só com o código; leituras e escritas → 503", () => {
+  it("restauração que falha → demais armazenamentos restaurados, falha fechada; stderr só com o código; tudo → 503", () => {
+    const boom = (): never => {
+      throw new Error("falha simulada");
+    };
+    let armed = false;
     const core = makeCore({
       wrapConversations: (store) => ({
         ...store,
         stageAppend: (...args) => {
           const result = store.stageAppend(...args);
-          const boom = (): never => {
-            throw new Error("falha simulada");
-          };
-          return { ...result, staged: { store: "conversations" as const, rev: result.staged.rev, currentRev: result.staged.currentRev, publish: boom, restore: boom } };
+          return { ...result, staged: { ...result.staged, store: "conversations" as const, rev: result.staged.rev, currentRev: result.staged.currentRev, publish: result.staged.publish, restore: boom } };
+        },
+      }),
+      wrapIdempotency: (store) => ({
+        ...store,
+        stagePut: (...args) => {
+          const staged = store.stagePut(...args);
+          return armed ? { ...staged, store: "idempotency" as const, rev: staged.rev, currentRev: staged.currentRev, restore: staged.restore, publish: boom } : staged;
         },
       }),
     });
     const conversation = core.service.createConversation({}, key(1));
+    armed = true;
     expectChatError(() => core.service.sendMessage(conversation.id, { text: `${E1} segredo-xyz` }, key(2)), "storage-inconsistent", 503);
     assert.equal(core.unitOfWork.failClosedReason(), "restore-failed");
     assert.deepEqual(core.diagnostics, ["agentes-runtime chat fail-closed: restore-failed"]);
+    // A4: a falha de um restore não impede os demais (Event Store e planos voltam ao estado anterior).
+    assert.deepEqual([core.eventStore.size(), core.eventStore.rev(), core.plans.rev()], [0, 0, 0]);
+    assert.equal(core.stored.length, 0);
     const all: Array<() => unknown> = [
       () => core.service.listConversations(),
       () => core.service.createConversation({}, key(3)),

@@ -86,18 +86,25 @@ export function createUnitOfWork(options: UnitOfWorkOptions = {}): UnitOfWork {
       crossValidate();
       if (ordered.some((change) => change.currentRev() !== change.rev)) throw new ChatError("concurrent-change", 409);
       // Fase 3: publicação; em exceção, restauração na ordem inversa.
+      // Só entra na lista o que publicou por completo: `publish` lança antes de alterar o estado,
+      // e restaurar quem não publicou poderia apagar estado mais novo.
       const published: StagedChange[] = [];
       try {
         for (const change of ordered) {
-          published.push(change);
           change.publish();
+          published.push(change);
         }
       } catch {
-        try {
-          for (const change of published.reverse()) change.restore();
-        } catch {
-          failClosed("restore-failed");
+        // Cada restauração é tentada mesmo se outra falhar; qualquer falha → falha fechada.
+        let restoreFailed = false;
+        for (const change of published.reverse()) {
+          try {
+            change.restore();
+          } catch {
+            restoreFailed = true;
+          }
         }
+        if (restoreFailed) failClosed("restore-failed");
         throw new ChatError("storage-inconsistent", 503);
       }
       // Fase 4: notificação; falha de assinante não desfaz a unidade.

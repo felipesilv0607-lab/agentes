@@ -118,14 +118,17 @@ export function buildPlan(analysis: MessageAnalysis): PlanResult {
   const notices: string[] = [];
   const overridden = new Set<IntentId>();
 
-  const addStep = (agentId: string, kind: StepKind, phase: Phase, intent: IntentId, terms: readonly string[], responsibilityIndex: number): void => {
+  const addStep = (agentId: string, kind: StepKind, phase: Phase, intent: IntentId, terms: readonly string[], responsibilityIndex: number, mandatory = false): void => {
     const existing = steps.get(agentId);
     if (!existing) {
       steps.set(agentId, { agentId, kind, phase, responsibilityIndex, intents: new Set([intent]), terms: new Set(terms) });
       return;
     }
     // Deduplicação (item 5): prevalece o tipo de fase menor; a justificativa acumula.
-    if (phase < existing.phase) Object.assign(existing, { kind, phase, responsibilityIndex });
+    // Exceção (garantia f da seção 7.4 e item 4): a revisão obrigatória nunca é absorvida por um
+    // passo anterior à mudança; a análise do mesmo revisor passa a fazer parte da revisão (fase 4).
+    if (mandatory && existing.phase < phase) Object.assign(existing, { kind, phase, responsibilityIndex });
+    else if (!mandatory && phase < existing.phase) Object.assign(existing, { kind, phase, responsibilityIndex });
     existing.intents.add(intent);
     for (const term of terms) existing.terms.add(term);
   };
@@ -150,7 +153,7 @@ export function buildPlan(analysis: MessageAnalysis): PlanResult {
     const review = (intent: IntentId, terms: readonly string[]): void => {
       const rule = INTENT_RULES[intent];
       if (excludedAgents.has(rule.principal)) overridden.add(intent);
-      addStep(rule.principal, "review", 4, intent, terms, rule.responsibilityIndex);
+      addStep(rule.principal, "review", 4, intent, terms, rule.responsibilityIndex, true);
     };
     if (kinds().some((k) => k === "implementation" || k === "test")) review("code-review", []);
     if (acceptedIds.has("security") || analysis.sensitiveTerms.length > 0) review("security", analysis.sensitiveTerms);
