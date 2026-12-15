@@ -49,7 +49,7 @@ Não existe fronteira de API externa nesta etapa. Qualquer integração futura d
 | Action comprometida ou alterada | Comprometimento do pipeline | Actions fixadas por SHA completo, em versões que executam em Node 24 (checkout v7.0.1, setup-node v7.1.0, upload-pages-artifact v5.0.0, deploy-pages v5.0.1); permissões mínimas por job; `persist-credentials: false`; sintaxe validada com actionlint 1.7.12 | Atualizações das actions passam a ser manuais. `upload-pages-artifact` v5.0.0 fixa `actions/upload-artifact` v7 por SHA. A combinação `upload-pages-artifact` v5 + `deploy-pages` v5 não aparece em exemplo oficial, mas publicou com sucesso em execução real (§8.4). O cache do npm (`cache: npm`) é um risco residual baixo. |
 | Regressão publicada | Interface quebrada em público | Job `verify-and-build` obrigatório antes do deploy; job `deploy` restrito a `refs/heads/main` no workflow e pela regra do environment `github-pages`; publicação somente se o commit for o HEAD atual da `main` (§8.2) | Não há testes de interface automatizados no CI |
 | Publicação fora de ordem | Commit antigo sobrescreve versão mais nova | Passo "Check commit is current main HEAD" dentro do grupo de concorrência do deploy (§8.2) | Ver §8.2, riscos residuais |
-| Regressão chega à `main` sem verificação | Código não verificado na branch principal | **Nenhum controle ativo:** a `main` não tem proteção de branch e não há verificação em Pull Requests | Ver §8.7 |
+| Regressão chega à `main` sem verificação | Código não verificado na branch principal | Desde 2026-12-14: proteção de branch na `main` (PR, 1 aprovação, checks `verify-and-build` e `scope-checker-tests`, sem force-push, sem exclusão, sem bypass de administrador); o CI roda em Pull Requests para a `main` | Ver §8.7 |
 | Confusão DEMO/real | Decisão operacional incorreta | Rótulos DEMO e avisos na interface | Revisar antes de conectar fontes reais |
 | Exposição em logs | Vazamento de dados | Sem telemetria ou persistência de eventos | Política de logs necessária na futura API |
 
@@ -70,7 +70,7 @@ Não existe fronteira de API externa nesta etapa. Qualquer integração futura d
 13. **Backup e continuidade:** código versionado no Git; rollback possível por novo deploy de um commit anterior.
 14. **Segurança de IA:** nenhum agente conectado ao dashboard. Os revisores dependem do sandbox da sessão pai do Codex (ver README, "Revisões somente leitura").
 15. **CI/CD:** verificação obrigatória antes do deploy, deploy somente a partir da `main` e somente do HEAD atual, permissões mínimas por job, actions fixadas por SHA em versões Node 24 e sintaxe validada com actionlint. Não há verificação em Pull Requests.
-16. **Governança:** padrões em `standards/`. A `main` não está protegida (§8.7). A revisão independente de segurança completa permanece pendente.
+16. **Governança:** padrões em `standards/`. A `main` está protegida desde 2026-12-14 (§8.7). A revisão independente de segurança completa permanece pendente.
 
 ## 7. Critérios de aceitação
 
@@ -174,7 +174,9 @@ Separada por nível de comprovação (Edge headless, `vite preview`, 19/11/2026)
 - **Fora do escopo desta etapa:** autenticação, autorização, API, banco de dados, auditoria persistente, Bridge e integração com o Codex.
 - Esta avaliação não comprova conformidade integral, certificação, segurança absoluta ou ausência de vulnerabilidades.
 
-### 8.7 Governança do repositório (pendente; exige decisão e configuração no GitHub)
+### 8.7 Governança do repositório
+
+**Atualização de 2026-12-14 (estado atual):** a `main` está protegida por **proteção de branch** (não por ruleset), configurada pela API do GitHub conforme a Política A decidida pelo responsável humano: PR obrigatória; 1 aprovação; aprovações descartadas em novo commit; conversas resolvidas; checks obrigatórios `verify-and-build` e `scope-checker-tests` (jobs do `deploy.yml`, que roda em `pull_request` para a `main` desde a PR #1; o workflow separado sugerido abaixo não foi necessário); force-push e exclusão bloqueados; regras valendo para administradores. Limites: o GitHub não distingue pessoa de IA, então "revisão por IA não conta como humana" é regra de processo; um administrador pode desligar a proteção nas configurações; com um único colaborador, nenhuma PR pode ser integrada até existir um revisor humano com acesso de escrita. O texto a seguir é o registro original de 19/11/2026.
 
 Verificado via API em 19/11/2026: a branch `main` **não tem proteção**, e o workflow só roda em `push` na `main` e em `workflow_dispatch`. Consequência: uma alteração pode chegar à `main` sem passar pelas verificações. Ela não é publicada, porque o deploy depende do job `verify-and-build`, mas permanece na branch principal.
 
