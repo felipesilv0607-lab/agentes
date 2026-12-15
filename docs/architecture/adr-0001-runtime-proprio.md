@@ -46,7 +46,7 @@ Regras permanentes:
 | Consolidação | Instruções neutras, CI integrado, revisão técnica e de segurança | **Concluída** em 2026-11-23; revisão independente pendente |
 | 3 | Model Gateway: Ollama, OpenAI, Anthropic | **Implementado e testado localmente** (provedores simulados) em 2026-11-24 e no CI remoto após a integração (run `49417035013`, 2026-12-14); desativado por padrão, sem rota HTTP e sem chamador; não lê arquivos (ver "Blocos 3 e 4") |
 | 4 | `RuntimeAgentProvider` e integração do dashboard | **Implementado e testado localmente** em 2026-11-24, depois do Bloco 3, e no CI remoto após a integração (run `49417035013`, 2026-12-14); inclui `GET /api/status` e a publicação de snapshots (ADR 0002) |
-| 5 | 5A: conversas, mensagens, planejamento e orquestração determinística (sem execução); 5B: aprovação e execução de tarefas e ferramentas | Não iniciado. 5A especificado na ADR 0003 (proposta; pendências H1–H6); 5B bloqueado por A-M3, R-01, R-02 e R-03 |
+| 5 | 5A: conversas, mensagens, planejamento e orquestração determinística (sem execução); 5B: aprovação e execução de tarefas e ferramentas | 5A especificado na ADR 0003 (aceita em 2026-12-14; decisões H1–H6) e em implementação (ver `docs/roadmap.md`); 5B bloqueado por A-M3, R-01, R-02 e R-03 |
 | 6 | Docker, isolamento, coleta, validação e aprovação humana | Não iniciado; Docker desativado até aprovação específica dos testes de isolamento |
 | 7 | PostgreSQL, revisão independente, preparação para VPS | Não iniciado |
 

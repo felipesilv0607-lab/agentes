@@ -29,7 +29,7 @@ Legenda: **Implementado e testado** = código com testes automatizados executado
 | R-01, R-02, R-03 — governança, leitura e caminhos | **Abertos**; bloqueiam envio de conteúdo do repositório a provedores e qualquer executor | auditoria humana |
 | R-05 — esgotamento de conexões locais | Aberto (baixo); impacto não aumentado pela nova arquitetura | ADR 0001, seção dos Blocos 3 e 4 |
 | R-06 — TOCTOU/hardlink no carregador do catálogo | Aberto (baixo); impacto não aumentado | idem |
-| Bloco 5A — conversas, mensagens, planejamento e orquestração determinística | **Especificado, não iniciado**: ADR 0003 (rev. 6) é proposta; D1–D8 e Q1–Q4 registradas; pendências humanas H1–H6 | `docs/architecture/adr-0003-bloco-5-chat-orquestrador.md` |
+| Bloco 5A — conversas, mensagens, planejamento e orquestração determinística | **Em implementação** (branch de trabalho `feat/block-5a`, commits locais): ADR 0003 rev. 6 **aceita** em 2026-12-14 (H5); H1, H2 (opção A, M8 aceito com K9–K11), H4 e H6 (chat DEMO só local) decididos (ADR 0003, seção 13.4). Passo 2a (`VersionTracker.fork()`) implementado e testado localmente; demais passos pendentes; portão Q4 antes de qualquer rota de chat | `docs/architecture/adr-0003-bloco-5-chat-orquestrador.md` |
 | Bloco 5B — aprovação e execução de tarefas e ferramentas | **Bloqueado** por A-M3, R-01, R-02, R-03, isolamento e autorização por tarefa; exige ADR própria | ADR 0003, seção 12.4 |
 | Bloco 6 — Docker, isolamento, coleta e aprovação | Não iniciado; Docker desativado | — |
 | Bloco 7 — PostgreSQL, VPS | Não iniciado | — |

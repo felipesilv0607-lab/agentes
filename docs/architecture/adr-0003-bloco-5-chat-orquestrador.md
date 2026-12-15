@@ -1,6 +1,6 @@
 # ADR 0003 — Bloco 5: chat, Task Manager e orquestrador (especificação técnica)
 
-**Status:** proposta, **revisão 6**, com aprovação arquitetural condicionada. **Nada deste documento está implementado.** As decisões humanas estão na seção 13: D1–D8 (13.1) e Q1–Q4 (13.2, aprovadas em 2026-11-26 com condições). O documento **não está aceito definitivamente**: depende da revisão humana das revisões 5 e 6 e das pendências humanas da seção 13.3. O relatório técnico da revisão 6 está em `docs/architecture/adr-0003-revisao-tecnica.md`.
+**Status:** **aceita** pelo responsável humano em 2026-12-14 (decisão H5), **revisão 6**, como arquitetura de referência do Bloco 5, com todas as condições e restrições desta revisão. Aceitar não significa que os componentes estejam implementados ou testados: o estado de cada um está no `docs/roadmap.md`. As decisões humanas estão na seção 13: D1–D8 (13.1), Q1–Q4 (13.2, aprovadas em 2026-11-26 com condições) e H1–H6 (13.4, decididas em 2026-12-14). O relatório técnico da revisão 6 está em `docs/architecture/adr-0003-revisao-tecnica.md`. A base citada abaixo (`d079d09`) é a da redação da revisão 6; a implementação parte da base integrada dos Blocos 1–4.
 **Base:** leitura do repositório na branch `feat/runtime-blocks-1-2`, HEAD `d079d09`, com alterações locais dos Blocos 3 e 4 e do redesign do dashboard ainda não commitadas (56 entradas em `git status` em 2026-11-26, confirmadas em 2026-11-27).
 **Escopo:** chat integrado ao dashboard, gestão de conversas e tarefas e seleção automática dos nove agentes por um orquestrador determinístico, **sem execução de agentes**.
 **Relacionado:** ADR 0001 (runtime próprio), ADR 0002 (observabilidade e publicação), `docs/event-contract.md`, `docs/observability-contracts.md`, `docs/model-gateway.md`, `standards/SECURITY-BASELINE.md`, `standards/AI-AGENT-POLICY.md`.
@@ -818,6 +818,21 @@ Permanecem em vigor, sem alteração por esta proposta:
 | H6 | Decidir se o chat DEMO (D4) pode ir ao site público do Pages, dado que a aceitação do risco de clickjacking supõe um site sem ações (K12); alternativas: aceitar com registro, manter o chat só no DEMO local (`npm run dev`), ou adiar até haver proteção contra enquadramento | Passo 9 da seção 15.1 (DEMO) |
 
 Notas sobre as pendências (revisão 6): H1 inclui as notas K2–K6 (seções 7.3 e 7.6). H2 tem as alternativas e os reforços K9–K11 na seção 5.5 e no relatório. H4 inclui a proposta de ampliação das listas do A-M3 para os arquivos dos Blocos 3, 4 e 5A (relatório, seção H4), **sem aplicação**.
+
+### 13.4 Decisões H1–H6 (responsável humano, 2026-12-14)
+
+As pendências da seção 13.3 foram decididas assim. A tabela da seção 13.3 é mantida como registro do que estava pendente.
+
+| ID | Decisão | Condições e limites registrados |
+|---|---|---|
+| H1 | **Aprovado** o vocabulário v2 (seções 7.2 e 7.4), com: **K2** — idioma determinado no início do processamento; `no` neutro só em mensagens `pt`; **K3** — mensagem só com tópicos, sem verbo ou intenção, resulta em `no-intent`; **K4 opção (c)** — mudança relacionada a CI aciona revisão de segurança, e pedidos como "Corrija o README" vão ao `documentation-engineer`; **K5 opção (b)** — expressões de preservação ("sem quebrar") pedem esclarecimento, sem alterar T09; **K6 opção (b)** — só o texto do aviso é corrigido, sem alterar T18/E14 | Testes para cada regra; nenhuma outra regra do roteador muda |
+| H2 | **Opção A aprovada**; risco M8 **formalmente aceito** nesses limites, com os reforços **K9** (origem fixa e validada; `Sec-Fetch-Site` obrigatório em POST), **K10** (Publisher recusa iniciar com o token de escrita no ambiente) e **K11** (logs sem URLs que exponham dados) | Não autoriza execução autônoma nem acesso irrestrito; testes de origem, requisições inválidas, cabeçalhos ausentes, exposição de segredos e Publisher; se os reforços forem insuficientes, a funcionalidade afetada é interrompida e as evidências apresentadas |
+| H3 | **Resolvido** pela consolidação Git G1–G4 e G6 (ver `docs/roadmap.md`); merge da PR #1 depende de revisão humana independente (Política A da `main`) | — |
+| H4 | **Autorizadas** as alterações em `packages/contracts/**`, `apps/runtime/src/config.ts` e testes diretamente relacionados, para: `VersionTracker.fork()` (passo 2a); contratos de chat, status 2.0 e eventos SSE novos (2b); `AGENTES_RUNTIME_CHAT_ENABLED=false` por padrão; token de escrita separado do de leitura; comportamento atual preservado com o chat desligado (API 1.0 somente leitura); Publisher sem acesso ao token de escrita | **Não inclui:** A-M3/K19, permissões dos nove agentes, execução de ferramentas, Docker, provedores reais, leitura ou escrita irrestrita. Mudança fora desses arquivos exige apresentar o impacto antes |
+| H5 | **Aceita** a revisão 6 como arquitetura de referência do Bloco 5 | Condições e restrições da revisão 6 preservadas |
+| H6 | **Chat DEMO somente local** (`npm run dev`); o artefato do GitHub Pages continua no DEMO atual, sem chat e sem endpoints ou funcionalidades de escrita | — |
+
+Continuam **sem decisão**: A-M3 e K19; R-01, R-02 e R-03; a ADR 0004 (5B) e suas decisões; Docker; execução real; provedores reais; VPS e PostgreSQL; outras mudanças de permissão. O portão Q4 (revisão de segurança do desenho por subagentes isolados **e** aceite humano antes de qualquer rota de chat) continua obrigatório.
 
 ## 14. Plano de testes — **[PROP]**
 

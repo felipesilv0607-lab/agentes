@@ -26,7 +26,7 @@ Estado em 2026-12-14: Blocos 1 a 4 e a observabilidade (ADR 0002) implementados,
 | `apps/runtime/src/models/` | Model Gateway (Ollama, OpenAI, Anthropic), configuração `AGENTES_*`, guarda de saída, registro de uso | Implementado; desativado por padrão; sem rota HTTP e sem chamador |
 | `apps/runtime/src/version.ts` | Versão exposta em `/api/status` | Implementado |
 | `docs/architecture/adr-0002-observabilidade-e-publicacao.md` | Decisão de observabilidade e publicação pública | Aceito; pendente de revisão humana |
-| `docs/architecture/adr-0003-bloco-5-chat-orquestrador.md` | Especificação do Bloco 5 (chat, Task Manager, orquestrador; 5A sem execução, 5B bloqueado) | Proposta (rev. 6) com aprovação condicionada; não implementado; pendências H1–H6 |
+| `docs/architecture/adr-0003-bloco-5-chat-orquestrador.md` | Especificação do Bloco 5 (chat, Task Manager, orquestrador; 5A sem execução, 5B bloqueado) | Aceita (rev. 6) em 2026-12-14; decisões H1–H6 na seção 13.4; implementação da 5A em andamento (ver `docs/roadmap.md`) |
 | `docs/architecture/adr-0003-revisao-tecnica.md` | Relatório técnico da revisão 6 da ADR 0003 | Registro; não é revisão independente |
 | `docs/observability-contracts.md`, `docs/model-gateway.md`, `docs/public-snapshots.md`, `docs/roadmap.md` | Contratos, configuração de provedores, procedimento de snapshots, estado consolidado | Documentação |
 | `apps/runtime/src/config.ts` | Configuração por ambiente: token, loopback, origens; isolamento fixo em desativado | Implementado; governança |
