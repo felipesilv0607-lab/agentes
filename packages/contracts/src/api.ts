@@ -21,9 +21,16 @@ export const API_SCHEMA_VERSION = "1.0";
 export const AGENT_STATUSES = ["working", "thinking", "waiting", "paused", "resting", "completed", "error"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
+/**
+ * Nomes de evento do stream SSE. `chat.message` e `task.updated` (ADR 0003, seção
+ * 5.2) só serão enviados a streams abertos com o token de escrita e com o chat
+ * ativado; o cliente 1.0 ignora nomes que não conhece.
+ */
 export const SSE_EVENT_NAMES = {
   agentsSnapshot: "agents.snapshot",
   heartbeat: "heartbeat",
+  chatMessage: "chat.message",
+  taskUpdated: "task.updated",
 } as const;
 
 /** Limite do texto de tarefa exibido, para evitar respostas desproporcionais. */

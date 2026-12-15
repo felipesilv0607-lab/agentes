@@ -18,6 +18,11 @@ import {
   validateEventEnvelope,
 } from "../packages/contracts/src/index.ts";
 
+// Testes do contrato de chat (passo 2b): importados aqui para rodarem no job de CI
+// existente sem alterar o workflow; remover esta importação quando o workflow listar
+// scripts/chat-contract.test.mjs diretamente.
+import "./chat-contract.test.mjs";
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const event = (overrides = {}) => ({
@@ -238,7 +243,9 @@ test("estados da API coincidem com os estados do dashboard e nomes SSE são est�
   const types = readFileSync(path.join(repoRoot, "apps/dashboard/src/types/agent.ts"), "utf8");
   const body = types.match(/export type AgentStatus =([^;]+);/)?.[1] ?? "";
   assert.deepEqual([...body.matchAll(/"([^"]+)"/g)].map((match) => match[1]), [...AGENT_STATUSES]);
-  assert.deepEqual(SSE_EVENT_NAMES, { agentsSnapshot: "agents.snapshot", heartbeat: "heartbeat" });
+  // chat.message e task.updated: ADR 0003, seção 5.2 (passo 2b); só para streams com o token de escrita.
+  assert.deepEqual(SSE_EVENT_NAMES, { agentsSnapshot: "agents.snapshot", heartbeat: "heartbeat", chatMessage: "chat.message", taskUpdated: "task.updated" });
+  assert.equal(new Set(Object.values(SSE_EVENT_NAMES)).size, Object.keys(SSE_EVENT_NAMES).length);
 });
 
 test("timestamps com data ou hora inexistentes são rejeitados (revisão do Bloco 1)", () => {

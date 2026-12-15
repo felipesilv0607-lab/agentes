@@ -12,8 +12,8 @@
 
 import { API_SCHEMA_VERSION, AGENT_STATUSES } from "./api.ts";
 import type { AgentStatus } from "./api.ts";
-import { ensure, SCHEMA_VERSION } from "./events.ts";
-import { ensureCount, exactKeys, isSemver, isUtcTimestamp } from "./strict.ts";
+import { ensure, isObject, SCHEMA_VERSION } from "./events.ts";
+import { ensureCount, ensureOneOf, exactKeys, isSemver, isUtcTimestamp } from "./strict.ts";
 
 export const STATUS_SCHEMA_VERSION = "1.0";
 
@@ -130,11 +130,11 @@ function parseModelGateway(value: unknown): ModelGatewayStatusDto {
   };
 }
 
-/** Valida e devolve uma cópia do status. Lança `ContractError` diante de qualquer desvio. */
-export function parseRuntimeStatus(value: unknown): RuntimeStatusDto {
-  const raw = exactKeys(value, ["schemaVersion", "runtime", "agents", "events", "streams", "connections", "rejected", "security", "modelGateway"], "status");
-  ensure(raw.schemaVersion === STATUS_SCHEMA_VERSION, "status: schemaVersion não suportada");
+const STATUS_KEYS = ["schemaVersion", "runtime", "agents", "events", "streams", "connections", "rejected", "security", "modelGateway"] as const;
+const REJECTED_KEYS = ["unauthorized", "hostNotAllowed", "originNotAllowed", "tooManyStreams"] as const;
 
+/** Campos comuns às versões 1.0 e 2.0, exceto `schemaVersion`, `rejected` e `security`. */
+function parseStatusCommon(raw: Record<string, unknown>): Omit<RuntimeStatusDto, "schemaVersion" | "rejected" | "security"> {
   const runtime = exactKeys(raw.runtime, ["version", "apiSchemaVersion", "eventSchemaVersion", "startedAt", "now", "uptimeSeconds"], "status.runtime");
   ensure(isSemver(runtime.version), "status.runtime.version inválida");
   ensure(runtime.apiSchemaVersion === API_SCHEMA_VERSION, "status.runtime.apiSchemaVersion não suportada");
@@ -146,10 +146,8 @@ export function parseRuntimeStatus(value: unknown): RuntimeStatusDto {
   const events = exactKeys(raw.events, ["stored", "capacity", "maxEventBytes"], "status.events");
   const streams = exactKeys(raw.streams, ["active", "max"], "status.streams");
   const connections = exactKeys(raw.connections, ["open", "max"], "status.connections");
-  const rejected = exactKeys(raw.rejected, ["unauthorized", "hostNotAllowed", "originNotAllowed", "tooManyStreams"], "status.rejected");
 
   return {
-    schemaVersion: STATUS_SCHEMA_VERSION,
     runtime: {
       version: runtime.version,
       apiSchemaVersion: API_SCHEMA_VERSION,
@@ -166,13 +164,132 @@ export function parseRuntimeStatus(value: unknown): RuntimeStatusDto {
     },
     streams: { active: ensureCount(streams.active, "status.streams.active"), max: ensureCount(streams.max, "status.streams.max") },
     connections: { open: ensureCount(connections.open, "status.connections.open"), max: ensureCount(connections.max, "status.connections.max") },
-    rejected: {
-      unauthorized: ensureCount(rejected.unauthorized, "status.rejected.unauthorized"),
-      hostNotAllowed: ensureCount(rejected.hostNotAllowed, "status.rejected.hostNotAllowed"),
-      originNotAllowed: ensureCount(rejected.originNotAllowed, "status.rejected.originNotAllowed"),
-      tooManyStreams: ensureCount(rejected.tooManyStreams, "status.rejected.tooManyStreams"),
-    },
-    security: parseSecurityPosture(raw.security),
     modelGateway: parseModelGateway(raw.modelGateway),
   };
+}
+
+function parseRejected<K extends string>(value: unknown, keys: readonly K[]): Record<K, number> {
+  const raw = exactKeys(value, keys, "status.rejected");
+  const counts = {} as Record<K, number>;
+  for (const key of keys) counts[key] = ensureCount(raw[key], `status.rejected.${key}`);
+  return counts;
+}
+
+/**
+ * Valida e devolve uma cópia do status **1.0**. Lança `ContractError` diante de
+ * qualquer desvio, inclusive diante de um status 2.0: o Publisher e o snapshot
+ * público aceitam somente a 1.0 (ADR 0003, seção 12.2).
+ */
+export function parseRuntimeStatus(value: unknown): RuntimeStatusDto {
+  const raw = exactKeys(value, STATUS_KEYS, "status");
+  ensure(raw.schemaVersion === STATUS_SCHEMA_VERSION, "status: schemaVersion não suportada");
+  const common = parseStatusCommon(raw);
+  return {
+    schemaVersion: STATUS_SCHEMA_VERSION,
+    runtime: common.runtime,
+    agents: common.agents,
+    events: common.events,
+    streams: common.streams,
+    connections: common.connections,
+    rejected: parseRejected(raw.rejected, REJECTED_KEYS),
+    security: parseSecurityPosture(raw.security),
+    modelGateway: common.modelGateway,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Status 2.0 (ADR 0003, seção 12.2): emitido somente com o chat ativado.
+// Nenhum emissor nesta etapa. A 1.0, `SECURITY_POSTURE` e `parseSecurityPosture`
+// não mudam; o snapshot público continua usando a postura 1.0.
+// ---------------------------------------------------------------------------
+
+export const STATUS_V2_SCHEMA_VERSION = "2.0";
+
+/** Igual à postura 1.0, exceto `control`: existe API de escrita de planejamento (nada executa). */
+export interface SecurityPostureV2Dto extends Omit<SecurityPostureDto, "control"> {
+  control: "planning-write-api";
+}
+
+export const SECURITY_POSTURE_V2: Readonly<SecurityPostureV2Dto> = Object.freeze({
+  ...SECURITY_POSTURE,
+  control: "planning-write-api",
+});
+
+export const CHAT_MODES = ["normal", "fail-closed"] as const;
+export type ChatMode = (typeof CHAT_MODES)[number];
+
+export interface CapacityDto {
+  stored: number;
+  capacity: number;
+}
+
+/** Só contagens: nenhum texto, título, ID ou conteúdo de conversa. */
+export interface ChatStatusDto {
+  mode: ChatMode;
+  conversations: CapacityDto;
+  textBytes: CapacityDto;
+  idempotency: CapacityDto;
+}
+
+export interface RuntimeStatusV2Dto extends Omit<RuntimeStatusDto, "schemaVersion" | "rejected" | "security"> {
+  schemaVersion: typeof STATUS_V2_SCHEMA_VERSION;
+  rejected: RuntimeStatusDto["rejected"] & { writeForbidden: number; rateLimited: number };
+  security: SecurityPostureV2Dto;
+  chat: ChatStatusDto;
+}
+
+const REJECTED_V2_KEYS = [...REJECTED_KEYS, "writeForbidden", "rateLimited"] as const;
+
+export function parseSecurityPostureV2(value: unknown, where = "security"): SecurityPostureV2Dto {
+  const raw = exactKeys(value, Object.keys(SECURITY_POSTURE_V2), where);
+  for (const [key, expected] of Object.entries(SECURITY_POSTURE_V2)) {
+    ensure(raw[key] === expected, `${where}.${key}: valor não suportado nesta versão`);
+  }
+  return { ...SECURITY_POSTURE_V2 };
+}
+
+function parseCapacity(value: unknown, where: string): CapacityDto {
+  const raw = exactKeys(value, ["stored", "capacity"], where);
+  const stored = ensureCount(raw.stored, `${where}.stored`);
+  const capacity = ensureCount(raw.capacity, `${where}.capacity`);
+  ensure(stored <= capacity, `${where}: stored acima da capacidade`);
+  return { stored, capacity };
+}
+
+function parseChatStatus(value: unknown): ChatStatusDto {
+  const raw = exactKeys(value, ["mode", "conversations", "textBytes", "idempotency"], "status.chat");
+  return {
+    mode: ensureOneOf(raw.mode, CHAT_MODES, "status.chat.mode"),
+    conversations: parseCapacity(raw.conversations, "status.chat.conversations"),
+    textBytes: parseCapacity(raw.textBytes, "status.chat.textBytes"),
+    idempotency: parseCapacity(raw.idempotency, "status.chat.idempotency"),
+  };
+}
+
+/** Valida e devolve uma cópia do status **2.0**. Recusa a 1.0. */
+export function parseRuntimeStatusV2(value: unknown): RuntimeStatusV2Dto {
+  const raw = exactKeys(value, [...STATUS_KEYS, "chat"], "status");
+  ensure(raw.schemaVersion === STATUS_V2_SCHEMA_VERSION, "status: schemaVersion não suportada");
+  const common = parseStatusCommon(raw);
+  return {
+    schemaVersion: STATUS_V2_SCHEMA_VERSION,
+    runtime: common.runtime,
+    agents: common.agents,
+    events: common.events,
+    streams: common.streams,
+    connections: common.connections,
+    rejected: parseRejected(raw.rejected, REJECTED_V2_KEYS),
+    security: parseSecurityPostureV2(raw.security),
+    modelGateway: common.modelGateway,
+    chat: parseChatStatus(raw.chat),
+  };
+}
+
+/**
+ * Status local (dashboard em modo LOCAL): aceita 1.0 ou 2.0, decidindo pela
+ * `schemaVersion` própria. Não deve ser usado pelo Publisher, que aceita só a 1.0.
+ */
+export function parseLocalRuntimeStatus(value: unknown): RuntimeStatusDto | RuntimeStatusV2Dto {
+  const version = isObject(value) && Object.hasOwn(value, "schemaVersion") ? value.schemaVersion : undefined;
+  return version === STATUS_V2_SCHEMA_VERSION ? parseRuntimeStatusV2(value) : parseRuntimeStatus(value);
 }

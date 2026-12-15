@@ -5,6 +5,7 @@ import {
   ContractError,
   MAX_PUBLIC_RECENT_EVENTS,
   SECURITY_POSTURE,
+  SECURITY_POSTURE_V2,
   cloneJson,
   createVersionTracker,
   isPublicSnapshotPath,
@@ -12,7 +13,10 @@ import {
   parseEventsPage,
   parsePublicSnapshot,
   parsePublicSnapshotIndex,
+  parseLocalRuntimeStatus,
   parseRuntimeStatus,
+  parseRuntimeStatusV2,
+  parseSecurityPosture,
   publicSnapshotPathFor,
 } from "../packages/contracts/src/index.ts";
 
@@ -106,6 +110,75 @@ test("parseRuntimeStatus rejeita chaves extras, postura mais permissiva e valore
     null,
   ];
   for (const value of cases) assert.throws(() => parseRuntimeStatus(value), ContractError, JSON.stringify(value)?.slice(0, 120));
+});
+
+// ---------------------------------------------------------------------------
+// Status 2.0 (ADR 0003, seção 12.2): só com o chat ativado; a 1.0 não muda
+// ---------------------------------------------------------------------------
+
+const statusV2 = (overrides = {}) => ({
+  ...status(),
+  schemaVersion: "2.0",
+  rejected: { ...status().rejected, writeForbidden: 1, rateLimited: 2 },
+  security: { ...SECURITY_POSTURE_V2 },
+  chat: { mode: "normal", conversations: { stored: 1, capacity: 50 }, textBytes: { stored: 10, capacity: 2097152 }, idempotency: { stored: 0, capacity: 1000 } },
+  ...overrides,
+});
+
+test("status 2.0: SECURITY_POSTURE_V2 difere da 1.0 só em control; a 1.0 não muda", () => {
+  assert.equal(SECURITY_POSTURE.control, "read-only-api");
+  assert.equal(SECURITY_POSTURE_V2.control, "planning-write-api");
+  assert.deepEqual({ ...SECURITY_POSTURE_V2, control: "read-only-api" }, { ...SECURITY_POSTURE });
+  assert.equal(Object.isFrozen(SECURITY_POSTURE_V2), true);
+  assert.throws(() => parseSecurityPosture({ ...SECURITY_POSTURE_V2 }), ContractError);
+});
+
+test("status 2.0: parseRuntimeStatusV2 aceita status válido e devolve cópia", () => {
+  const input = statusV2();
+  const parsed = parseRuntimeStatusV2(input);
+  assert.deepEqual(parsed, input);
+  assert.notEqual(parsed.chat, input.chat);
+  assert.deepEqual(parseRuntimeStatusV2(statusV2({ chat: { ...statusV2().chat, mode: "fail-closed" } })).chat.mode, "fail-closed");
+});
+
+test("status 2.0: a 1.0 (Publisher) recusa o 2.0 e o 2.0 recusa a 1.0", () => {
+  assert.throws(() => parseRuntimeStatus(statusV2()), ContractError);
+  assert.throws(() => parseRuntimeStatus({ ...status(), security: { ...SECURITY_POSTURE_V2 } }), ContractError);
+  assert.throws(() => parseRuntimeStatusV2(status()), ContractError);
+  assert.throws(() => parseRuntimeStatusV2({ ...status(), chat: statusV2().chat }), ContractError);
+});
+
+test("status 2.0: recusa postura, contadores, bloco chat e chaves fora do contrato", () => {
+  const cases = [
+    statusV2({ security: { ...SECURITY_POSTURE } }),
+    statusV2({ security: { ...SECURITY_POSTURE_V2, agentExecution: "enabled" } }),
+    statusV2({ security: { ...SECURITY_POSTURE_V2, executors: "enabled" } }),
+    statusV2({ rejected: status().rejected }),
+    statusV2({ rejected: { ...statusV2().rejected, rateLimited: -1 } }),
+    statusV2({ chat: { ...statusV2().chat, mode: "degraded" } }),
+    statusV2({ chat: { ...statusV2().chat, conversations: { stored: 51, capacity: 50 } } }),
+    statusV2({ chat: { ...statusV2().chat, textBytes: { stored: 1 } } }),
+    statusV2({ chat: { ...statusV2().chat, lastConversationId: "conv_x" } }),
+    statusV2({ chat: { ...statusV2().chat, conversations: { stored: 1, capacity: 50, titles: [] } } }),
+    statusV2({ extra: 1 }),
+    (() => { const { chat: _chat, ...rest } = statusV2(); return rest; })(),
+    JSON.parse(JSON.stringify(statusV2()).replace('"schemaVersion":"2.0"', '"schemaVersion":"2.0","__proto__":{}')),
+    { ...statusV2(), schemaVersion: "2.1" },
+  ];
+  for (const value of cases) assert.throws(() => parseRuntimeStatusV2(value), ContractError, JSON.stringify(value)?.slice(0, 160));
+});
+
+test("status local: parseLocalRuntimeStatus escolhe 1.0 ou 2.0 pela schemaVersion e recusa as demais", () => {
+  assert.deepEqual(parseLocalRuntimeStatus(status()), status());
+  assert.deepEqual(parseLocalRuntimeStatus(statusV2()), statusV2());
+  for (const value of [{ ...status(), schemaVersion: "3.0" }, null, [], "2.0", { ...statusV2(), schemaVersion: "1.0" }]) {
+    assert.throws(() => parseLocalRuntimeStatus(value), ContractError);
+  }
+});
+
+test("snapshot público recusa a postura 2.0 (planning-write-api): nada de planejamento é publicado", () => {
+  assert.throws(() => parsePublicSnapshot(snapshot({ security: { ...SECURITY_POSTURE_V2, modelGateway: "disabled" } }), IDS), ContractError);
+  assert.throws(() => parsePublicSnapshot(snapshot({ security: { ...SECURITY_POSTURE, control: "planning-write-api", modelGateway: "disabled" } }), IDS), ContractError);
 });
 
 // ---------------------------------------------------------------------------
