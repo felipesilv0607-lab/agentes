@@ -7,10 +7,18 @@
  * recusados (falha fechada), nunca descartados em silêncio; uma reentrega
  * idêntica continua sendo respondida como `duplicate`. A interface é a
  * mesma que uma futura implementação em PostgreSQL deverá cumprir.
+ *
+ * Caminho estagiado da 5A (ADR 0003 rev. 6, seção 4.2): `stageBatch` valida e
+ * registra um lote inteiro numa bifurcação do tracker, sem efeito visível;
+ * `publish` do lote só troca referências (acrescenta as entradas congeladas e
+ * substitui o tracker); `restore` volta ao estado anterior; `notifyPublished`
+ * chama os assinantes depois da publicação integral da unidade. `append` não
+ * muda e continua disponível para os demais produtores.
  */
 
 import { cloneJson, ContractError, createVersionTracker, jsonEqual, validateEventEnvelope } from "../../../../packages/contracts/src/index.ts";
-import type { EventEnvelope, RegisterResult, VersionTracker } from "../../../../packages/contracts/src/index.ts";
+import type { EventEnvelope, ForkableVersionTracker, RegisterResult, VersionTracker } from "../../../../packages/contracts/src/index.ts";
+import type { StagedChange } from "../storage/unitOfWork.ts";
 
 export interface StoredEvent {
   /** Sequência local (1, 2, 3…), na ordem de gravação. */
@@ -30,8 +38,24 @@ export type AppendResult =
   | { ok: true; result: RegisterResult; stored: StoredEvent | null }
   | { ok: false; error: string };
 
+/** Lote estagiado: entradas congeladas com as próximas sequências e a bifurcação do tracker. */
+export interface StagedEventBatch extends StagedChange {
+  readonly store: "events";
+  readonly entries: readonly StoredEvent[];
+}
+
+export type StageBatchResult =
+  | { ok: true; staged: StagedEventBatch }
+  | { ok: false; code: "invalid-event" | "event-capacity-exceeded"; error: string };
+
 export interface EventStore {
   append(event: unknown): AppendResult;
+  /** Estagia um lote novo (todas as versões contíguas e inéditas); nada fica visível. */
+  stageBatch(events: readonly unknown[]): StageBatchResult;
+  /** Chama os assinantes com as entradas de um lote já publicado. */
+  notifyPublished(staged: StagedEventBatch): void;
+  /** Contador de publicações (append e lotes). */
+  rev(): number;
   list(options?: { after?: number; limit?: number }): StoredEvent[];
   size(): number;
   subscribe(listener: (stored: StoredEvent) => void): () => void;
@@ -78,7 +102,11 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
     throw new RangeError("maxEvents precisa ser um inteiro maior ou igual a 0");
   }
   let observing = false;
-  const tracker = observeRegister(createVersionTracker(), () => {
+  // Tracker publicado: substituído pela bifurcação de um lote publicado e restaurado
+  // se a unidade falhar. O observador de testes continua sem acesso a ele.
+  let published: ForkableVersionTracker = createVersionTracker();
+  let rev = 0;
+  const tracker = observeRegister({ register: (candidate: unknown) => published.register(candidate) }, () => {
     observing = true;
     try {
       onRegister();
@@ -90,6 +118,8 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
   });
   const events: StoredEvent[] = [];
   const listeners = new Set<(stored: StoredEvent) => void>();
+  /** Lotes emitidos por este store e se estão publicados (lote alheio nunca notifica). */
+  const publishedFlags = new WeakMap<StagedEventBatch, () => boolean>();
   const now = options.now ?? (() => new Date());
 
   /**
@@ -148,6 +178,7 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
       if (result === "duplicate") return { ok: true, result, stored: null };
       stored = Object.freeze({ ...stored, status: result });
       events.push(stored);
+      rev += 1;
       for (const listener of listeners) {
         try {
           listener(cloneJson(stored));
@@ -157,6 +188,77 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
       }
       return { ok: true, result, stored: cloneJson(stored) };
     },
+
+    stageBatch(candidates: readonly unknown[]): StageBatchResult {
+      const invalid = (error: string): StageBatchResult => ({ ok: false, code: "invalid-event", error });
+      if (observing) return invalid("lote reentrante durante a observação do registro");
+      if (!Array.isArray(candidates) || candidates.length === 0) return invalid("lote vazio");
+      if (events.length + candidates.length > maxEvents) return { ok: false, code: "event-capacity-exceeded", error: "capacidade do Event Store atingida" };
+      const stagedRev = rev;
+      const previousTracker = published;
+      const previousLength = events.length;
+      const fork = published.fork();
+      const recordedAt = now().toISOString();
+      const entries: StoredEvent[] = [];
+      for (const candidate of candidates) {
+        let parsed: EventEnvelope;
+        try {
+          const serialized = JSON.stringify(candidate);
+          if (serialized === undefined) return invalid("evento ausente ou não serializável como JSON");
+          if (Buffer.byteLength(serialized, "utf8") > MAX_EVENT_BYTES) return invalid(`evento maior que ${MAX_EVENT_BYTES} bytes`);
+          parsed = JSON.parse(serialized) as EventEnvelope;
+        } catch {
+          return invalid("evento não serializável como JSON");
+        }
+        let result: RegisterResult;
+        try {
+          result = fork.register(parsed);
+        } catch (error) {
+          return invalid(error instanceof ContractError ? error.message : "evento inválido");
+        }
+        // Lote de planejamento: só eventos inéditos e contíguos (nada pendente nem repetido).
+        if (result !== "accepted") return invalid(`evento do lote não aceito: ${result}`);
+        entries.push(Object.freeze({ sequence: previousLength + entries.length + 1, recordedAt, status: "accepted" as const, event: cloneJson(parsed) }));
+      }
+      const frozenEntries = Object.freeze(entries);
+      let isPublished = false;
+      const staged: StagedEventBatch = Object.freeze({
+        store: "events" as const,
+        rev: stagedRev,
+        entries: frozenEntries,
+        currentRev: () => rev,
+        publish(): void {
+          if (rev !== stagedRev || events.length !== previousLength) throw new Error("estado do Event Store mudou desde o estágio");
+          events.push(...frozenEntries);
+          published = fork;
+          rev = stagedRev + 1;
+          isPublished = true;
+        },
+        restore(): void {
+          events.length = previousLength;
+          published = previousTracker;
+          rev = stagedRev;
+          isPublished = false;
+        },
+      });
+      publishedFlags.set(staged, () => isPublished);
+      return { ok: true, staged };
+    },
+
+    notifyPublished(staged: StagedEventBatch): void {
+      if (publishedFlags.get(staged)?.() !== true) return;
+      for (const stored of staged.entries) {
+        for (const listener of listeners) {
+          try {
+            listener(cloneJson(stored));
+          } catch {
+            // Um assinante com erro não interrompe os demais.
+          }
+        }
+      }
+    },
+
+    rev: () => rev,
 
     list({ after = 0, limit = 100 } = {}): StoredEvent[] {
       const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), MAX_LIST_LIMIT);

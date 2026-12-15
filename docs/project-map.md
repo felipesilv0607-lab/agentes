@@ -31,6 +31,7 @@ Estado em 2026-12-14: Blocos 1 a 4 e a observabilidade (ADR 0002) implementados,
 | `docs/architecture/adr-0003-revisao-tecnica.md` | Relatório técnico da revisão 6 da ADR 0003 | Registro; não é revisão independente |
 | `docs/observability-contracts.md`, `docs/model-gateway.md`, `docs/public-snapshots.md`, `docs/roadmap.md` | Contratos, configuração de provedores, procedimento de snapshots, estado consolidado | Documentação |
 | `apps/runtime/src/config.ts` | Configuração por ambiente: token, loopback, origens; isolamento fixo em desativado | Implementado; governança |
+| `apps/runtime/src/chat/`, `apps/runtime/src/tasks/`, `apps/runtime/src/storage/unitOfWork.ts` | Núcleo do chat da 5A sem HTTP (ADR 0003, seções 4.2, 4.3 etapas 8–11, 5.4, 6.3 e 9): `chatService`, ConversationStore, IdempotencyStore, rate limiter, PlanRepository, Task Manager restrito e Unit of Work; texto só no ConversationStore | Implementado (5A, passo 5); **não ligado ao servidor**; testes em `apps/runtime/test/chatCore.test.ts` e `forkBenchmark.test.ts` |
 | `apps/runtime/src/catalog.ts` | Carrega `packages/agent-catalog` (sem links, falha fechada) | Implementado |
 | `apps/runtime/src/permissions/` | Permission Engine (negação por padrão) e validação de caminhos/globs | Parcial: decide e é testado, mas nenhum executor aplica as decisões; listas de governança e de leitura com lacunas conhecidas (A-M3, adiado; ver ADR); governança |
 | `apps/runtime/src/events/eventStore.ts` | Event Store em memória, append-only, validado pelo contrato | Implementado |
