@@ -83,6 +83,99 @@ test("tracker rejeita versão antiga e versão pendente repetida", () => {
   assert.throws(() => tracker.register(event({ event_id: "old", aggregate: { type: "task", id: "task-1", version: 1 } })), /já foi registrada/);
 });
 
+// ---------------------------------------------------------------------------
+// V03 — VersionTracker.fork() (ADR 0003, seção 4.2; achado K7)
+// ---------------------------------------------------------------------------
+
+const v = (id, version, payload = { state: "planned" }) => event({ event_id: id, aggregate: { type: "task", id: "task-1", version }, payload });
+
+test("V03: nova versão registrada só na bifurcação não altera o agregado original (K7)", () => {
+  const original = createVersionTracker();
+  assert.equal(original.register(v("a1", 1)), "accepted");
+  const fork = original.fork();
+  assert.equal(fork.register(v("a2", 2)), "accepted");
+  // Se o AggregateState fosse compartilhado, a versão 2 já constaria no original.
+  assert.equal(original.register(v("b2", 2, { state: "queued" })), "accepted");
+  assert.throws(() => fork.register(v("c2", 2)), /já foi registrada/);
+});
+
+test("V03: pendência e preenchimento de lacuna na bifurcação não alteram o original", () => {
+  const original = createVersionTracker();
+  original.register(v("a1", 1));
+  assert.equal(original.register(v("a3", 3)), "pending");
+  const fork = original.fork();
+  // Na cópia, a versão 2 preenche a lacuna e promove a 3.
+  assert.equal(fork.register(v("a2", 2)), "accepted");
+  assert.throws(() => fork.register(v("x3", 3)), /já foi registrada/);
+  assert.equal(fork.register(v("a4", 4)), "accepted");
+  // O original continua com a 3 pendente e a 2 livre.
+  assert.throws(() => original.register(v("x3", 3)), /já está pendente/);
+  // Se a lacuna tivesse sido preenchida no original, a 4 seria conflito; aqui fica pendente.
+  assert.equal(original.register(v("a4b", 4)), "pending");
+});
+
+test("V03: pendência criada só na bifurcação não aparece no original", () => {
+  const original = createVersionTracker();
+  original.register(v("a1", 1));
+  const fork = original.fork();
+  assert.equal(fork.register(v("a5", 5)), "pending");
+  assert.equal(original.register(v("b5", 5)), "pending");
+});
+
+test("V03: deduplicação preservada na cópia e independente depois da bifurcação", () => {
+  const original = createVersionTracker();
+  original.register(v("a1", 1));
+  const fork = original.fork();
+  assert.equal(fork.register(v("a1", 1)), "duplicate");
+  assert.throws(() => fork.register(v("a1", 1, { state: "queued" })), /conteúdo diferente/);
+  assert.equal(fork.register(v("only-fork", 2)), "accepted");
+  // O original não conhece o evento registrado só na cópia: não é duplicata.
+  assert.equal(original.register(v("only-fork", 2)), "accepted");
+});
+
+test("V03: registrar no original depois da bifurcação não altera a cópia", () => {
+  const original = createVersionTracker();
+  original.register(v("a1", 1));
+  const fork = original.fork();
+  assert.equal(original.register(v("a2", 2)), "accepted");
+  assert.equal(fork.register(v("b2", 2, { state: "queued" })), "accepted");
+  // a2 não consta na cópia: lá ele é um evento novo em versão já ocupada (conflito), não duplicata.
+  assert.throws(() => fork.register(v("a2", 2)), /já foi registrada/);
+});
+
+test("V03: bifurcação de bifurcação é independente das duas anteriores", () => {
+  const original = createVersionTracker();
+  original.register(v("a1", 1));
+  const first = original.fork();
+  first.register(v("f2", 2));
+  const second = first.fork();
+  assert.equal(second.register(v("s3", 3)), "accepted");
+  assert.equal(first.register(v("f3", 3)), "accepted");
+  assert.equal(original.register(v("o2", 2)), "accepted");
+});
+
+test("V03: outro agregado e outra origem não interferem; o tracker é imutável", () => {
+  const original = createVersionTracker();
+  original.register(v("a1", 1));
+  const fork = original.fork();
+  const other = event({ event_id: "t2-1", task_id: "task-2", root_task_id: "task-2", aggregate: { type: "task", id: "task-2", version: 1 } });
+  assert.equal(fork.register(other), "accepted");
+  assert.equal(original.register(other), "accepted");
+  assert.equal(Object.isFrozen(original), true);
+  assert.equal(Object.isFrozen(fork), true);
+});
+
+test("V03: evento congelado na entrada é aceito e mutar a entrada depois não afeta a cópia", () => {
+  const original = createVersionTracker();
+  const frozen = Object.freeze({ ...v("a1", 1), payload: Object.freeze({ state: "planned" }), aggregate: Object.freeze({ type: "task", id: "task-1", version: 1 }) });
+  assert.equal(original.register(frozen), "accepted");
+  const input = v("a2", 2);
+  const fork = original.fork();
+  assert.equal(fork.register(input), "accepted");
+  input.payload.state = "queued";
+  assert.throws(() => fork.register(input), /conteúdo diferente/);
+});
+
 test("jsonEqual e cloneJson tratam listas, objetos aninhados e ordem de chaves", () => {
   assert.equal(jsonEqual({ a: [1, { b: 2 }], c: null }, { c: null, a: [1, { b: 2 }] }), true);
   assert.equal(jsonEqual([1, 2], [2, 1]), false);

@@ -15,6 +15,26 @@ export interface VersionTracker {
 }
 
 /**
+ * Tracker com bifurcação (ADR 0003, seção 4.2, e achado K7): `fork()` devolve um
+ * tracker independente com o mesmo estado. Registrar na cópia nunca altera o
+ * original, inclusive em agregado já existente (nova versão, pendência ou
+ * preenchimento de lacuna). Os eventos guardados são congelados no registro e
+ * por isso podem ser compartilhados entre original e cópia sem serem copiados.
+ */
+export interface ForkableVersionTracker extends VersionTracker {
+  fork(): ForkableVersionTracker;
+}
+
+/** Congela em profundidade um valor JSON recém-copiado (que não é compartilhado com ninguém). */
+function deepFreezeJson<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const item of Object.values(value)) deepFreezeJson(item);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/**
  * Cópia profunda de dados JSON (objetos simples, listas e primitivos).
  *
  * As chaves são definidas com `Object.defineProperty`, nunca por atribuição:
@@ -58,9 +78,23 @@ interface AggregateState {
   pending: Map<number, EventEnvelope>;
 }
 
-export function createVersionTracker(): VersionTracker {
-  const aggregates = new Map<string, AggregateState>();
-  const eventsById = new Map<string, EventEnvelope>();
+export function createVersionTracker(): ForkableVersionTracker {
+  return trackerFrom(new Map(), new Map());
+}
+
+/**
+ * Monta um tracker sobre índices que passam a ser exclusivamente dele. Os eventos
+ * dentro dos índices são congelados e podem ser compartilhados; os `Map`s e os
+ * `AggregateState` nunca são.
+ */
+function trackerFrom(aggregates: Map<string, AggregateState>, eventsById: Map<string, EventEnvelope>): ForkableVersionTracker {
+  function fork(): ForkableVersionTracker {
+    const aggregatesCopy = new Map<string, AggregateState>();
+    for (const [key, state] of aggregates) {
+      aggregatesCopy.set(key, { currentVersion: state.currentVersion, versions: new Map(state.versions), pending: new Map(state.pending) });
+    }
+    return trackerFrom(aggregatesCopy, new Map(eventsById));
+  }
 
   function register(candidate: unknown): RegisterResult {
     validateEventEnvelope(candidate);
@@ -82,16 +116,18 @@ export function createVersionTracker(): VersionTracker {
 
     const result: RegisterResult = version > aggregate.currentVersion + 1 ? "pending" : "accepted";
 
-    // Commit das estruturas somente depois de todas as validações.
+    // Commit das estruturas somente depois de todas as validações. Uma única cópia
+    // congelada serve aos índices: ninguém fora do tracker tem referência a ela.
+    const stored = deepFreezeJson(cloneJson(event));
     if (!aggregates.has(key)) aggregates.set(key, aggregate);
-    eventsById.set(eventKey, cloneJson(event));
+    eventsById.set(eventKey, stored);
 
     if (result === "pending") {
-      aggregate.pending.set(version, cloneJson(event));
+      aggregate.pending.set(version, stored);
       return result;
     }
 
-    aggregate.versions.set(version, cloneJson(event));
+    aggregate.versions.set(version, stored);
     aggregate.currentVersion = version;
     while (aggregate.pending.has(aggregate.currentVersion + 1)) {
       const nextVersion = aggregate.currentVersion + 1;
@@ -103,5 +139,5 @@ export function createVersionTracker(): VersionTracker {
     return result;
   }
 
-  return { register };
+  return Object.freeze({ register, fork });
 }
