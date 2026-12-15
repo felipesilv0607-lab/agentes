@@ -1,9 +1,10 @@
 /** Conversões puras de status/snapshot para o painel de saúde e a lista de eventos. */
 
-import type { PublicSnapshotDto, RuntimeStatusDto, StoredEventDto } from "../../../../../packages/contracts/src/index.ts";
+import type { PublicSnapshotDto, RuntimeStatusDto, RuntimeStatusV2Dto, StoredEventDto } from "../../../../../packages/contracts/src/index.ts";
 import type { EventItem, HealthView } from "./types.ts";
 
-export function healthFromStatus(status: RuntimeStatusDto): HealthView {
+/** Status já validado por `parseLocalRuntimeStatus` (1.0 ou 2.0). */
+export function healthFromStatus(status: RuntimeStatusDto | RuntimeStatusV2Dto): HealthView {
   return {
     runtimeVersion: status.runtime.version,
     startedAt: status.runtime.startedAt,
@@ -17,6 +18,15 @@ export function healthFromStatus(status: RuntimeStatusDto): HealthView {
     modelGateway: status.modelGateway.enabled ? "enabled" : "disabled",
     modelProviders: status.modelGateway.providers.map((provider) => ({ ...provider })),
     rejected: { ...status.rejected },
+    chat:
+      status.schemaVersion === "2.0"
+        ? {
+            mode: status.chat.mode,
+            conversations: { ...status.chat.conversations },
+            textBytes: { ...status.chat.textBytes },
+            idempotency: { ...status.chat.idempotency },
+          }
+        : null,
   };
 }
 
@@ -37,6 +47,7 @@ export function healthFromSnapshot(snapshot: PublicSnapshotDto): HealthView {
     modelGateway,
     modelProviders: null,
     rejected: null,
+    chat: null,
   };
 }
 

@@ -20,7 +20,7 @@
  * Toda resposta é validada pelo contrato e lida com limite de tamanho.
  */
 
-import { parseAgentsSnapshot, parseEventsPage, parseRuntimeStatus, SSE_EVENT_NAMES } from "../../../../../packages/contracts/src/index.ts";
+import { parseAgentsSnapshot, parseEventsPage, parseLocalRuntimeStatus, SSE_EVENT_NAMES } from "../../../../../packages/contracts/src/index.ts";
 import type { AgentsSnapshotDto } from "../../../../../packages/contracts/src/index.ts";
 import { eventItemsFromStored, healthFromStatus } from "./health.ts";
 import { readTextLimited } from "./http.ts";
@@ -157,7 +157,8 @@ export class RuntimeAgentProvider implements DashboardDataProvider {
 
   async #refreshStatusAndEvents(controller: AbortController): Promise<void> {
     this.#lastRefreshMs = this.#options.now();
-    const status = parseRuntimeStatus(await this.#getJson("/api/status", controller.signal));
+    // 1.0 (padrão) ou 2.0 (chat ativo; ADR 0003, seção 12.2). Qualquer outra versão é recusada.
+    const status = parseLocalRuntimeStatus(await this.#getJson("/api/status", controller.signal));
     const after = Math.max(0, status.events.stored - RECENT_EVENTS_LIMIT);
     const page = parseEventsPage(await this.#getJson(`/api/events?after=${after}&limit=${RECENT_EVENTS_LIMIT}`, controller.signal));
     if (!this.#isCurrent(controller)) return;

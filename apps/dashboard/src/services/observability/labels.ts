@@ -1,7 +1,7 @@
 /** Textos da interface derivados do estado (puros, testados). Nunca afirmam mais do que o dado sustenta. */
 
 import { ageSeconds, formatAge, formatDateTime } from "./mapping.ts";
-import type { DashboardData, DataSourceKind } from "./types.ts";
+import type { DashboardData, DataSourceKind, HealthView } from "./types.ts";
 
 export const SOURCE_LABELS: Record<DataSourceKind, string> = {
   demo: "DEMO",
@@ -14,6 +14,41 @@ export const SOURCE_DESCRIPTIONS: Record<DataSourceKind, string> = {
   local: "Dados reais do runtime em execução neste computador.",
   published: "Último snapshot real publicado pelo desenvolvedor — não é o estado atual.",
 };
+
+type PostureKey = keyof HealthView["security"];
+
+/**
+ * Texto de cada item da postura, derivado do VALOR recebido (não da chave): uma
+ * postura diferente nunca aparece com o texto da postura anterior.
+ */
+export function postureText(key: PostureKey, security: HealthView["security"]): string {
+  switch (key) {
+    case "bind":
+      return "somente loopback (127.0.0.1 / ::1)";
+    case "authentication":
+      return "token Bearer em todas as rotas de dados";
+    case "agentExecution":
+      return "desativada";
+    case "executors":
+      return "não implementados";
+    case "isolation":
+      return "desativado";
+    case "docker":
+      return "não implementado";
+    case "permissionEngine":
+      return "só decide; nenhum executor aplica as decisões";
+    case "control":
+      return security.control === "planning-write-api"
+        ? "API de planejamento do chat ativa: registra conversas e planos e permite cancelá-los; nada é executado"
+        : "nenhum (somente leitura)";
+  }
+}
+
+/** Resumo do bloco `chat` do status 2.0 (só contagens). */
+export function chatStatusText(chat: NonNullable<HealthView["chat"]>): string {
+  const mode = chat.mode === "fail-closed" ? "falha fechada (rotas de chat indisponíveis até reiniciar o runtime)" : "normal";
+  return `modo ${mode} · conversas ${chat.conversations.stored} / ${chat.conversations.capacity} · texto ${chat.textBytes.stored} / ${chat.textBytes.capacity} bytes · chaves de idempotência ${chat.idempotency.stored} / ${chat.idempotency.capacity}`;
+}
 
 export function connectionText(data: DashboardData, nowMs: number): string {
   switch (data.source) {

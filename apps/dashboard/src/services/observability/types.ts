@@ -8,7 +8,7 @@
  * o estado diz isso explicitamente.
  */
 
-import type { AgentStatus, SecurityPostureDto, UptimeBand } from "../../../../../packages/contracts/src/index.ts";
+import type { AgentStatus, ChatStatusDto, SecurityPostureDto, SecurityPostureV2Dto, UptimeBand } from "../../../../../packages/contracts/src/index.ts";
 import type { AgentSnapshot } from "../../types/agent.ts";
 
 export type DataSourceKind = "demo" | "local" | "published";
@@ -35,12 +35,15 @@ export interface HealthView {
   events: { stored: number; capacity: number | null };
   streams: { active: number; max: number } | null;
   connections: { open: number; max: number } | null;
-  security: SecurityPostureDto;
+  /** Postura 1.0 (`read-only-api`) ou, só em LOCAL com o chat ativo, 2.0 (`planning-write-api`). */
+  security: SecurityPostureDto | SecurityPostureV2Dto;
   modelGateway: "enabled" | "disabled";
   /** Somente LOCAL: provedores configurados (sem credenciais). */
   modelProviders: Array<{ id: string; configured: boolean; model: string | null }> | null;
-  /** Somente LOCAL: recusas desde o início. Nunca publicado. */
-  rejected: { unauthorized: number; hostNotAllowed: number; originNotAllowed: number; tooManyStreams: number } | null;
+  /** Somente LOCAL: recusas desde o início. Nunca publicado. As duas últimas existem só no status 2.0. */
+  rejected: { unauthorized: number; hostNotAllowed: number; originNotAllowed: number; tooManyStreams: number; writeForbidden?: number; rateLimited?: number } | null;
+  /** Somente LOCAL com status 2.0 (chat ativo): contagens do chat, sem nenhum conteúdo. */
+  chat: ChatStatusDto | null;
 }
 
 export interface EventItem {

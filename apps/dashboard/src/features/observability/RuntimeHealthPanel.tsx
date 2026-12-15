@@ -4,20 +4,20 @@ import type { AgentStatus } from "../../types/agent";
 import { Icon } from "../../components/Icon";
 import type { IconName } from "../../components/Icon";
 import { SourceBadge } from "../../components/SourceBadge";
-import { connectionBadge, connectionText, SOURCE_DESCRIPTIONS, SOURCE_LABELS } from "../../services/observability/labels.ts";
+import { chatStatusText, connectionBadge, connectionText, postureText, SOURCE_DESCRIPTIONS, SOURCE_LABELS } from "../../services/observability/labels.ts";
 import { formatDateTime, formatDuration } from "../../services/observability/mapping.ts";
 import type { DashboardData, HealthView } from "../../services/observability/types.ts";
 import "./Observability.css";
 
-const POSTURE_LABELS: Array<[keyof HealthView["security"], string, string]> = [
-  ["bind", "Escuta", "somente loopback (127.0.0.1 / ::1)"],
-  ["authentication", "Autenticação", "token Bearer em todas as rotas de dados"],
-  ["agentExecution", "Execução de agentes", "desativada"],
-  ["executors", "Executores", "não implementados"],
-  ["isolation", "Isolamento (Arquitetura B)", "desativado"],
-  ["docker", "Docker", "não implementado"],
-  ["permissionEngine", "Permission Engine", "só decide; nenhum executor aplica as decisões"],
-  ["control", "Controle pela API", "nenhum (somente leitura)"],
+const POSTURE_LABELS: Array<[keyof HealthView["security"], string]> = [
+  ["bind", "Escuta"],
+  ["authentication", "Autenticação"],
+  ["agentExecution", "Execução de agentes"],
+  ["executors", "Executores"],
+  ["isolation", "Isolamento (Arquitetura B)"],
+  ["docker", "Docker"],
+  ["permissionEngine", "Permission Engine"],
+  ["control", "Controle pela API"],
 ];
 
 /** Tom do selo de conexão (o texto do selo continua sendo o sinal principal). */
@@ -100,14 +100,18 @@ export function RuntimeHealthPanel({ data, now }: { data: DashboardData; now: nu
 
           <h3 className="section-subtitle"><Icon name="shield" size={16} />Postura de segurança efetivamente configurada</h3>
           <ul className="obs-posture">
-            {POSTURE_LABELS.map(([key, label, text]) => (
-              <li key={key}><strong>{label}</strong><span>{text}</span></li>
+            {POSTURE_LABELS.map(([key, label]) => (
+              <li key={key}><strong>{label}</strong><span>{postureText(key, health.security)}</span></li>
             ))}
           </ul>
 
+          {health.chat && <p className="obs-small">Chat (Bloco 5A, somente local): {chatStatusText(health.chat)}.</p>}
+
           {health.rejected && (
             <p className="obs-small">
-              Requisições recusadas desde o início (somente local, nunca publicadas): sem token {health.rejected.unauthorized} · Host {health.rejected.hostNotAllowed} · Origin {health.rejected.originNotAllowed} · limite de streams {health.rejected.tooManyStreams}.
+              Requisições recusadas desde o início (somente local, nunca publicadas): sem token {health.rejected.unauthorized} · Host {health.rejected.hostNotAllowed} · Origin {health.rejected.originNotAllowed} · limite de streams {health.rejected.tooManyStreams}
+              {health.rejected.writeForbidden !== undefined && <> · token sem escrita {health.rejected.writeForbidden}</>}
+              {health.rejected.rateLimited !== undefined && <> · limite de taxa {health.rejected.rateLimited}</>}.
             </p>
           )}
         </>

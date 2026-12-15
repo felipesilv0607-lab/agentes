@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { SECURITY_POSTURE } from "../../../packages/contracts/src/index.ts";
+import { SECURITY_POSTURE, SECURITY_POSTURE_V2 } from "../../../packages/contracts/src/index.ts";
 import { agentCatalog } from "../src/data/agentCatalog.ts";
 import { DemoDataProvider } from "../src/services/observability/DemoDataProvider.ts";
-import { connectionBadge, connectionText, SOURCE_LABELS } from "../src/services/observability/labels.ts";
+import { healthFromSnapshot } from "../src/services/observability/health.ts";
+import { chatStatusText, connectionBadge, connectionText, postureText, SOURCE_LABELS } from "../src/services/observability/labels.ts";
 import { animationFor, formatAge, toAgentSnapshot } from "../src/services/observability/mapping.ts";
 import { createProvider, sourceForMode, validatePublicDataUrl } from "../src/services/observability/providerFactory.ts";
 import { PublishedSnapshotProvider } from "../src/services/observability/PublishedSnapshotProvider.ts";
@@ -113,6 +114,7 @@ const runtimeStatus = (stored = 0) => ({
 
 function fakeRuntime() {
   let mode: "ok" | "down" | "unauthorized" = "ok";
+  let statusBody: unknown = null;
   let push: ((text: string) => void) | null = null;
   let streams = 0;
   const signals: AbortSignal[] = [];
@@ -122,7 +124,7 @@ function fakeRuntime() {
     if (mode === "down") throw new TypeError("fetch failed");
     if (mode === "unauthorized") return json({ error: "unauthorized" }, 401);
     if (url.endsWith("/api/state")) return json(runtimeState());
-    if (url.endsWith("/api/status")) return json(runtimeStatus());
+    if (url.endsWith("/api/status")) return json(statusBody ?? runtimeStatus());
     if (url.includes("/api/events?")) return json({ total: 0, events: [] });
     if (url.endsWith("/api/events/stream")) {
       streams += 1;
@@ -142,6 +144,7 @@ function fakeRuntime() {
     fetchImpl,
     requests,
     setMode: (m: typeof mode) => (mode = m),
+    setStatus: (body: unknown) => (statusBody = body),
     send: (event: string, data: unknown) => push?.(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
     streams: () => streams,
     streamSignals: () => signals,
@@ -250,6 +253,88 @@ test("LOCAL: dado fora do contrato no SSE derruba a conexão em vez de ser exibi
   assert.equal(runtime.streamSignals()[0]?.aborted, true);
   assert.ok(provider.getState().agents.agents.every((a) => a.status === "resting"));
   provider.stop();
+});
+
+// ---------------------------------------------------------------------------
+// LOCAL com status 2.0 (ADR 0003, seção 12.2; passo 3 da seção 15.1)
+// ---------------------------------------------------------------------------
+
+const runtimeStatusV2 = () => ({
+  ...runtimeStatus(),
+  schemaVersion: "2.0",
+  rejected: { unauthorized: 0, hostNotAllowed: 0, originNotAllowed: 0, tooManyStreams: 0, writeForbidden: 3, rateLimited: 1 },
+  security: { ...SECURITY_POSTURE_V2 },
+  chat: { mode: "normal", conversations: { stored: 1, capacity: 50 }, textBytes: { stored: 120, capacity: 2097152 }, idempotency: { stored: 2, capacity: 1000 } },
+});
+
+test("LOCAL: status 1.0 continua exibido como somente leitura e sem bloco de chat", async () => {
+  const runtime = fakeRuntime();
+  const timers = manualTimers();
+  const provider = new RuntimeAgentProvider({ baseUrl: "/runtime-api", fetch: runtime.fetchImpl, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+  provider.start();
+  await flush();
+  const health = provider.getState().health;
+  assert.ok(health);
+  assert.equal(health.chat, null);
+  assert.equal(postureText("control", health.security), "nenhum (somente leitura)");
+  assert.equal(health.rejected?.writeForbidden, undefined);
+  provider.stop();
+});
+
+test("LOCAL: status 2.0 (chat ativo) é aceito e a postura é descrita pelo valor recebido", async () => {
+  const runtime = fakeRuntime();
+  runtime.setStatus(runtimeStatusV2());
+  const timers = manualTimers();
+  const provider = new RuntimeAgentProvider({ baseUrl: "/runtime-api", fetch: runtime.fetchImpl, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+  provider.start();
+  await flush();
+  const state = provider.getState();
+  assert.equal(state.connection, "online");
+  assert.ok(state.health);
+  assert.equal(state.health.security.control, "planning-write-api");
+  assert.match(postureText("control", state.health.security), /API de planejamento do chat ativa.*nada é executado/);
+  assert.notEqual(postureText("control", state.health.security), postureText("control", SECURITY_POSTURE));
+  assert.equal(postureText("agentExecution", state.health.security), "desativada");
+  assert.deepEqual(state.health.chat, runtimeStatusV2().chat);
+  assert.equal(state.health.rejected?.writeForbidden, 3);
+  assert.equal(state.health.rejected?.rateLimited, 1);
+  assert.equal(chatStatusText(state.health.chat!), "modo normal · conversas 1 / 50 · texto 120 / 2097152 bytes · chaves de idempotência 2 / 1000");
+  assert.match(chatStatusText({ ...state.health.chat!, mode: "fail-closed" }), /falha fechada/);
+  provider.stop();
+});
+
+test("LOCAL: status de versão desconhecida, ou 1.0 com postura 2.0, não é exibido", async () => {
+  for (const body of [{ ...runtimeStatus(), schemaVersion: "3.0" }, { ...runtimeStatus(), security: { ...SECURITY_POSTURE_V2 } }, { ...runtimeStatusV2(), chat: undefined }]) {
+    const runtime = fakeRuntime();
+    runtime.setStatus(body);
+    const timers = manualTimers();
+    const provider = new RuntimeAgentProvider({ baseUrl: "/runtime-api", fetch: runtime.fetchImpl, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    provider.start();
+    await flush();
+    const state = provider.getState();
+    assert.equal(state.health, null, JSON.stringify(body).slice(0, 80));
+    assert.notEqual(state.connection, "online");
+    provider.stop();
+  }
+});
+
+test("LOCAL: o cliente ignora eventos SSE de chat (chat.message, task.updated) sem cair", async () => {
+  const runtime = fakeRuntime();
+  const timers = manualTimers();
+  const provider = new RuntimeAgentProvider({ baseUrl: "/runtime-api", fetch: runtime.fetchImpl, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+  provider.start();
+  await flush();
+  const before = provider.getState().agents;
+  runtime.send("chat.message", { schemaVersion: "1.0", conversationId: "conv_x", message: {} });
+  runtime.send("task.updated", { schemaVersion: "1.0" });
+  await flush();
+  assert.equal(provider.getState().connection, "online");
+  assert.deepEqual(provider.getState().agents, before);
+  provider.stop();
+});
+
+test("PUBLICADO: saúde do snapshot nunca tem bloco de chat", () => {
+  assert.equal(healthFromSnapshot({ ...snapshot(), security: { ...SECURITY_POSTURE, modelGateway: "disabled" } } as Parameters<typeof healthFromSnapshot>[0]).chat, null);
 });
 
 // ---------------------------------------------------------------------------
