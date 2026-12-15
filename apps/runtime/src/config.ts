@@ -7,10 +7,18 @@
  * - AGENTES_RUNTIME_PORT             1 a 65535 (padrão 8787); 0 só em testes
  * - AGENTES_RUNTIME_ALLOWED_ORIGINS  origens do navegador permitidas, separadas por vírgula
  *                                    (padrão http://127.0.0.1:5173); só http(s) em loopback
+ * - AGENTES_RUNTIME_CHAT_ENABLED     `true` ou `false` (padrão `false`); lido só na inicialização.
+ *                                    Desligado, o runtime se comporta exatamente como antes
+ *                                    (API 1.0 somente leitura) e o token de escrita é ignorado
+ * - AGENTES_RUNTIME_WRITE_TOKEN      obrigatório só com o chat ligado; mesma política de formato
+ *                                    do token de leitura e obrigatoriamente diferente dele
+ *                                    (ADR 0003, seção 5.5). Nunca registrado nem devolvido
  */
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { Secret } from "./models/secret.ts";
 
 export const DEFAULT_PORT = 8787;
 export const DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:5173"];
@@ -35,6 +43,13 @@ export interface RuntimeConfig {
   maxEvents: number;
   /** Conexões TCP simultâneas (inclui não autenticadas). */
   maxConnections: number;
+  /** Chat da 5A (`AGENTES_RUNTIME_CHAT_ENABLED`). Falso por padrão; nesta etapa nenhuma rota de chat existe. */
+  chatEnabled: boolean;
+  /**
+   * Token de escrita do chat: `null` com o chat desligado (o valor do ambiente nem é
+   * lido). Guardado em `Secret`: serialização e `console.log` mostram `[redacted]`.
+   */
+  writeToken: Secret | null;
 }
 
 export class ConfigError extends Error {
@@ -46,16 +61,36 @@ export class ConfigError extends Error {
 
 export const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-function parseToken(raw: string | undefined): string {
+/** Política de formato comum aos dois tokens. As mensagens nunca contêm o valor. */
+function parseToken(raw: string | undefined, name = "AGENTES_RUNTIME_TOKEN"): string {
   if (raw === undefined || raw.length === 0) {
-    throw new ConfigError("AGENTES_RUNTIME_TOKEN é obrigatório (gere com: node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64url'))\")");
+    throw new ConfigError(`${name} é obrigatório (gere com: node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")`);
   }
   if (raw.length < MIN_TOKEN_LENGTH || raw.length > MAX_TOKEN_LENGTH) {
-    throw new ConfigError(`AGENTES_RUNTIME_TOKEN precisa ter entre ${MIN_TOKEN_LENGTH} e ${MAX_TOKEN_LENGTH} caracteres`);
+    throw new ConfigError(`${name} precisa ter entre ${MIN_TOKEN_LENGTH} e ${MAX_TOKEN_LENGTH} caracteres`);
   }
-  if (!/^[\x21-\x7e]+$/.test(raw)) throw new ConfigError("AGENTES_RUNTIME_TOKEN só pode conter caracteres ASCII visíveis, sem espaços");
-  if (new Set(raw).size < 8) throw new ConfigError("AGENTES_RUNTIME_TOKEN tem pouca variedade de caracteres");
+  if (!/^[\x21-\x7e]+$/.test(raw)) throw new ConfigError(`${name} só pode conter caracteres ASCII visíveis, sem espaços`);
+  if (new Set(raw).size < 8) throw new ConfigError(`${name} tem pouca variedade de caracteres`);
   return raw;
+}
+
+/** Só os literais `true` e `false` (falha fechada: `1`, `yes` ou `TRUE` impedem o início). */
+function parseChatEnabled(raw: string | undefined): boolean {
+  if (raw === undefined || raw === "false") return false;
+  if (raw === "true") return true;
+  throw new ConfigError("AGENTES_RUNTIME_CHAT_ENABLED precisa ser true ou false");
+}
+
+/**
+ * Token de escrita: lido somente com o chat ligado. Precisa ser diferente do token
+ * de leitura, para que o portador do token de leitura (proxy de observabilidade,
+ * Publisher) nunca alcance as rotas de chat.
+ */
+function parseWriteToken(raw: string | undefined, readToken: string, chatEnabled: boolean): Secret | null {
+  if (!chatEnabled) return null;
+  const token = parseToken(raw, "AGENTES_RUNTIME_WRITE_TOKEN");
+  if (token === readToken) throw new ConfigError("AGENTES_RUNTIME_WRITE_TOKEN precisa ser diferente de AGENTES_RUNTIME_TOKEN");
+  return new Secret(token);
 }
 
 function parseHost(raw: string | undefined): LoopbackHost {
@@ -115,16 +150,20 @@ export interface LoadConfigOptions {
 }
 
 export function loadConfig(env: Readonly<Record<string, string | undefined>>, options: LoadConfigOptions = {}): RuntimeConfig {
+  const token = parseToken(env.AGENTES_RUNTIME_TOKEN);
+  const chatEnabled = parseChatEnabled(env.AGENTES_RUNTIME_CHAT_ENABLED);
   return Object.freeze({
     repoRoot: options.repoRoot ?? DEFAULT_REPO_ROOT,
     host: parseHost(env.AGENTES_RUNTIME_HOST),
     port: parsePort(env.AGENTES_RUNTIME_PORT, options.allowEphemeralPort === true),
-    token: parseToken(env.AGENTES_RUNTIME_TOKEN),
+    token,
     allowedOrigins: Object.freeze(parseOrigins(env.AGENTES_RUNTIME_ALLOWED_ORIGINS)),
     isolationEnabled: false as const,
     heartbeatMs: options.heartbeatMs ?? 15_000,
     maxSseClients: options.maxSseClients ?? 16,
     maxConnections: options.maxConnections ?? 128,
     maxEvents: options.maxEvents ?? 10_000,
+    chatEnabled,
+    writeToken: parseWriteToken(env.AGENTES_RUNTIME_WRITE_TOKEN, token, chatEnabled),
   });
 }

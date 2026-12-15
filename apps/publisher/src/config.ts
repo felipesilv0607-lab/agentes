@@ -9,6 +9,10 @@
  * O Publisher NÃO tem credencial de publicação: ele nunca executa `git` e
  * nunca envia dados para fora do computador. A publicação é feita por um
  * humano, com o Git, a partir do repositório de dados (ver README).
+ *
+ * O Publisher também nunca tem o token de escrita do chat (ADR 0003, D3 e K10):
+ * se `AGENTES_RUNTIME_WRITE_TOKEN` estiver definido no ambiente dele, mesmo vazio,
+ * ele recusa iniciar (falha fechada), antes de ler qualquer outra configuração.
  */
 
 import path from "node:path";
@@ -70,6 +74,9 @@ export function validateOutDir(outDir: string, repoRoot = REPO_ROOT): string {
 }
 
 export function loadPublisherConfig(env: Readonly<Record<string, string | undefined>>, overrides: Partial<PublisherConfig> = {}): PublisherConfig {
+  if (Object.hasOwn(env, "AGENTES_RUNTIME_WRITE_TOKEN") && env.AGENTES_RUNTIME_WRITE_TOKEN !== undefined) {
+    throw new PublisherError("AGENTES_RUNTIME_WRITE_TOKEN está definido no ambiente do Publisher; remova-o (o Publisher nunca recebe o token de escrita do chat)");
+  }
   const token = overrides.token ?? env.AGENTES_RUNTIME_TOKEN;
   if (token === undefined || token.length < 32 || token.length > 512 || !/^[\x21-\x7e]+$/.test(token)) {
     throw new PublisherError("AGENTES_RUNTIME_TOKEN ausente ou inválido (mesmo token do runtime)");
