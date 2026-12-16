@@ -81,3 +81,45 @@ test("12.2: status 2.0 (chat ativo) é recusado pelo contrato e nada é coletado
   const data = await collect(config);
   assert.equal(data.status.schemaVersion, "1.0");
 });
+
+test("12.2: evento de planejamento em /api/events → falha fechada com a mensagem da ADR; nada é coletado", async (t) => {
+  const { PLANNING_EVENT_SOURCE, PLANNING_UNAVAILABLE } = await import("../src/collect.ts");
+  const { PLANNING_SOURCE } = await import("../../runtime/src/tasks/taskManager.ts");
+  assert.equal(PLANNING_EVENT_SOURCE, PLANNING_SOURCE, "o Publisher e o runtime usam a mesma origem");
+  const runtime = await startRuntime(loadConfig({ AGENTES_RUNTIME_TOKEN: TOKEN, AGENTES_RUNTIME_PORT: "0" }, { allowEphemeralPort: true }));
+  t.after(() => runtime.close());
+  const config = loadPublisherConfig({ AGENTES_RUNTIME_TOKEN: TOKEN }, { runtimeUrl: runtime.url, outDir: tempDir(t) });
+  const planning = {
+    sequence: 1,
+    recordedAt: "2026-12-14T12:00:00.000Z",
+    status: "accepted",
+    event: {
+      event_id: "e1",
+      source: PLANNING_SOURCE,
+      event_type: "task",
+      schema_version: "1.0",
+      occurred_at: "2026-12-14T12:00:00Z",
+      task_id: "task_1",
+      root_task_id: "task_1",
+      aggregate: { type: "task", id: "task_1", version: 1 },
+      payload: { state: "planned", created_at: "2026-12-14T12:00:00Z" },
+    },
+  };
+  // Simula /api/events com um evento de planejamento; o status continua 1.0 (falha indireta ausente).
+  const withPlanning = async (input: string, init: RequestInit): Promise<Response> => {
+    const response = await fetch(input, init);
+    if (!input.includes("/api/events?")) return response;
+    const body = (await response.json()) as Record<string, unknown>;
+    return new Response(JSON.stringify({ ...body, events: [planning], total: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  await assert.rejects(collect(config, withPlanning), (error: unknown) => error instanceof PublisherError && error.message === PLANNING_UNAVAILABLE);
+  // Mesma página com outra origem é coletada normalmente.
+  const other = { ...planning, event: { ...planning.event, source: "agentes://runtime/other" } };
+  const withOther = async (input: string, init: RequestInit): Promise<Response> => {
+    const response = await fetch(input, init);
+    if (!input.includes("/api/events?")) return response;
+    const body = (await response.json()) as Record<string, unknown>;
+    return new Response(JSON.stringify({ ...body, events: [other], total: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  assert.equal((await collect(config, withOther)).events.length, 1);
+});

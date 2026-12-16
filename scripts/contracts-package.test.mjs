@@ -18,11 +18,6 @@ import {
   validateEventEnvelope,
 } from "../packages/contracts/src/index.ts";
 
-// Testes do contrato de chat (passo 2b): importados aqui para rodarem no job de CI
-// existente sem alterar o workflow; remover esta importação quando o workflow listar
-// scripts/chat-contract.test.mjs diretamente.
-import "./chat-contract.test.mjs";
-
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const event = (overrides = {}) => ({

@@ -64,6 +64,7 @@ jobs:
           scripts/agent-adapters.test.mjs
           scripts/contracts-package.test.mjs
           scripts/observability-contracts.test.mjs
+          scripts/chat-contract.test.mjs
 
       - name: Agent adapters parity
         # Os adaptadores (.codex/agents e o catálogo do dashboard) precisam ser
@@ -89,6 +90,7 @@ jobs:
         run: |
           node apps/dashboard/node_modules/typescript/bin/tsc -p packages/contracts/tsconfig.json
           node apps/dashboard/node_modules/typescript/bin/tsc -p packages/agent-catalog/tsconfig.json
+          node apps/dashboard/node_modules/typescript/bin/tsc -p packages/orchestrator/tsconfig.json
 
       - name: Install runtime dev dependencies
         # Somente @types/node (desenvolvimento); scripts de instalação desativados.
@@ -106,6 +108,11 @@ jobs:
       - name: Runtime tests
         working-directory: apps/runtime
         run: npm test
+
+      - name: Orchestrator tests
+        # Roteador determinístico do chat (5A); os tipos dos testes são verificados
+        # pelo typecheck do runtime (inclui packages/orchestrator/test).
+        run: node --test packages/orchestrator/test/matrix.test.ts packages/orchestrator/test/properties.test.ts
 
       - name: Publisher typecheck and tests
         # Sem dependências próprias: usa o TypeScript do dashboard e o @types/node

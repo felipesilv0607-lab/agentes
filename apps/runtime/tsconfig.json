@@ -17,5 +17,5 @@
     "exactOptionalPropertyTypes": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "../../packages/orchestrator/test"]
 }
