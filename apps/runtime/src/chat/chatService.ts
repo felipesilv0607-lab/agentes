@@ -15,7 +15,9 @@ import {
   CHAT_SCHEMA_VERSION,
   ORCHESTRATOR_ACTOR,
   PREVIEW_BLOCKED_BY,
+  isConversationId,
   isIdempotencyKey,
+  isTaskId,
   WRITE_STEP_KINDS,
   parseCancelTaskBody,
   parseCreateConversationBody,
@@ -59,6 +61,8 @@ export interface ChatService {
   listConversations(): ConversationDto[];
   listMessages(conversationId: string): MessageDto[];
   listTasks(conversationId: string): TaskDto[];
+  /** Tarefas raiz de todas as conversas (`GET /api/tasks`); cada item traz `conversationId`. */
+  listAllTasks(): TaskDto[];
   getTask(conversationId: string, taskId: string): TaskDto;
   getPlan(conversationId: string, taskId: string): PlanDto;
   /** Assinantes dos eventos SSE de chat; chamados só na fase 4. */
@@ -87,21 +91,31 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     }
   };
 
+  // Seção 6.3: ID fora do formato → 404 do tipo, sem busca com o valor bruto.
   const requireConversation = (conversationId: string): ConversationDto => {
-    const conversation = conversations.get(conversationId);
+    const conversation = isConversationId(conversationId) ? conversations.get(conversationId) : null;
     if (!conversation) throw new ChatError("conversation-not-found", 404);
     return conversation;
   };
 
   const requireTask = (conversationId: string, taskId: string): TaskRecord => {
     requireConversation(conversationId);
-    const record = plans.get(conversationId, taskId);
+    const record = isTaskId(taskId) ? plans.get(conversationId, taskId) : null;
     if (!record) throw new ChatError("task-not-found", 404);
     if (!projectionIsConsistent(record)) {
       unitOfWork.failClosed("projection-invariant");
       throw new ChatError("storage-inconsistent", 503);
     }
     return record;
+  };
+
+  /** Invariante da projeção verificada a cada leitura de tarefa (seção 9.2). */
+  const checkedTaskDto = (record: TaskRecord): TaskDto => {
+    if (!projectionIsConsistent(record)) {
+      unitOfWork.failClosed("projection-invariant");
+      throw new ChatError("storage-inconsistent", 503);
+    }
+    return taskDto(record);
   };
 
   /** Idempotência (etapa 10): repetição com o mesmo hash devolve a resposta gravada, sem efeitos. */
@@ -314,13 +328,16 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
     listTasks(conversationId: string): TaskDto[] {
       unitOfWork.assertAvailable();
       requireConversation(conversationId);
-      return plans.list(conversationId).map((record) => {
-        if (!projectionIsConsistent(record)) {
-          unitOfWork.failClosed("projection-invariant");
-          throw new ChatError("storage-inconsistent", 503);
-        }
-        return taskDto(record);
-      });
+      return plans.list(conversationId).map(checkedTaskDto);
+    },
+
+    listAllTasks(): TaskDto[] {
+      unitOfWork.assertAvailable();
+      // Ordem do contrato (seção 5.4): `createdAt` decrescente, desempate por `id` decrescente.
+      return conversations
+        .list()
+        .flatMap((conversation) => plans.list(conversation.id).map(checkedTaskDto))
+        .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.createdAt < b.createdAt ? 1 : -1));
     },
 
     getTask(conversationId: string, taskId: string): TaskDto {

@@ -12,8 +12,17 @@
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 
+import { createOrchestrator } from "../../../packages/orchestrator/src/index.ts";
 import { loadRuntimeCatalog } from "./catalog.ts";
 import type { RuntimeCatalog } from "./catalog.ts";
+import { createChatService } from "./chat/chatService.ts";
+import { createConversationStore } from "./chat/conversationStore.ts";
+import { createCursorCodec } from "./chat/cursor.ts";
+import { createIdempotencyStore } from "./chat/idempotency.ts";
+import { createRateLimiter } from "./chat/rateLimit.ts";
+import type { ChatHttpDependencies } from "./http/server.ts";
+import { createUnitOfWork } from "./storage/unitOfWork.ts";
+import { createPlanRepository } from "./tasks/planRepository.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { createInMemoryEventStore } from "./events/eventStore.ts";
 import type { EventStore } from "./events/eventStore.ts";
@@ -49,6 +58,11 @@ export interface RunningRuntime {
    * etapa; exposto aqui para testes e para uso futuro mediado pelo Permission Engine.
    */
   models: ModelGateway;
+  /**
+   * Componentes do chat da 5A, ou `null` com `AGENTES_RUNTIME_CHAT_ENABLED=false`
+   * (padrão). Expostos para testes (por exemplo, falha fechada injetada).
+   */
+  chat: Omit<ChatHttpDependencies, "writeToken"> | null;
   /** Streams SSE abertos (observabilidade e testes). */
   activeStreams(): number;
   /** Conexões TCP abertas no servidor (observabilidade e testes). */
@@ -65,10 +79,30 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   const state = createAgentStateStore(catalog.ids);
   const models = createModelGateway(options.modelGateway ?? DISABLED_MODEL_GATEWAY_CONFIG, {
     ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
-    // O token do runtime e a raiz do repositório nunca podem sair para um provedor.
-    protectedValues: [config.token, config.repoRoot],
+    // Os tokens do runtime e a raiz do repositório nunca podem sair para um provedor.
+    protectedValues: [config.token, ...(config.writeToken ? [config.writeToken.reveal()] : []), config.repoRoot],
   });
-  const http = createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now });
+  // Chat da 5A só com o flag (ADR 0003 rev. 6, seção 4.3: desligado, nenhuma rota nova existe).
+  // Regras do orquestrador inválidas contra o catálogo derrubam a inicialização.
+  let chat: ChatHttpDependencies | null = null;
+  if (config.chatEnabled && config.writeToken) {
+    const conversations = createConversationStore();
+    const idempotency = createIdempotencyStore();
+    const unitOfWork = createUnitOfWork();
+    const service = createChatService({
+      eventStore: events,
+      conversations,
+      plans: createPlanRepository(),
+      idempotency,
+      unitOfWork,
+      orchestrator: createOrchestrator(catalog.agents),
+      permissions,
+      knownAgentIds: catalog.ids,
+      now,
+    });
+    chat = { service, limiter: createRateLimiter(), cursors: createCursorCodec(), unitOfWork, conversations, idempotency, writeToken: config.writeToken.reveal() };
+  }
+  const http = createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat });
 
   http.server.listen({ host: config.host, port: config.port, exclusive: true });
   await once(http.server, "listening");
@@ -84,6 +118,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     events,
     state,
     models,
+    chat: chat === null ? null : (({ writeToken: _writeToken, ...rest }) => Object.freeze(rest))(chat),
     activeStreams: () => http.activeStreams(),
     openConnections: () =>
       new Promise<number>((resolve, reject) => http.server.getConnections((error, count) => (error ? reject(error) : resolve(count)))),

@@ -1,6 +1,6 @@
 // Configuração do chat da 5A (ADR 0003 rev. 6, seções 4.3, 5.5 e 12.1; decisão H4).
-// Nesta etapa nenhuma rota de chat existe: com o flag ligado ou desligado, o servidor
-// responde exatamente como antes (K1) e o status continua 1.0.
+// Com o flag desligado (padrão), o servidor responde exatamente como antes (K1) e o
+// status continua 1.0. O comportamento com o flag ligado (passo 7) está em chatHttp.test.ts.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
@@ -72,14 +72,15 @@ test("nenhuma mensagem de erro nem serialização da configuração contém algu
 });
 
 /**
- * K1 / R11: sem rotas de chat, o pipeline atual responde igual com o flag ligado
- * ou desligado. Rotas da seção 5.1 com POST → 405 antes da autenticação; GET sem
- * token → 401; GET com token de leitura → 404; preflight de POST → 403. O token de
- * escrita não autentica nenhuma rota existente (cada rota aceita um único token).
+ * K1 / R11: com o flag desligado, as rotas de chat não existem e o pipeline atual
+ * responde como antes, mesmo com AGENTES_RUNTIME_WRITE_TOKEN no ambiente. Rotas da
+ * seção 5.1 com POST → 405 antes da autenticação; GET sem token → 401; GET com token
+ * de leitura → 404; preflight de POST → 403. O token de escrita não autentica nenhuma
+ * rota existente (cada rota aceita um único token).
  */
-for (const chat of ["false", "true"] as const) {
+for (const chat of ["false", "unset"] as const) {
   test(`servidor com AGENTES_RUNTIME_CHAT_ENABLED=${chat}: comportamento atual preservado e status 1.0`, async () => {
-    const runtime = await startTestRuntime(chat === "true" ? { AGENTES_RUNTIME_CHAT_ENABLED: "true", AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN } : {});
+    const runtime = await startTestRuntime(chat === "false" ? { AGENTES_RUNTIME_CHAT_ENABLED: "false", AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN } : { AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN });
     try {
       const port = runtime.port;
       const cid = "conv_00000000-0000-4000-8000-000000000001";
