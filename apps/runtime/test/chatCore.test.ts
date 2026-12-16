@@ -20,6 +20,8 @@ import type { IdempotencyStore } from "../src/chat/idempotency.ts";
 import { createRateLimiter, RATE_LIMITS, WRITE_CEILING_PER_MINUTE } from "../src/chat/rateLimit.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
 import { createInMemoryEventStore } from "../src/events/eventStore.ts";
+import type { EventStore } from "../src/events/eventStore.ts";
+import type { Orchestrator } from "../../../packages/orchestrator/src/index.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
 import { ChatError, createUnitOfWork } from "../src/storage/unitOfWork.ts";
 import type { StagedChange } from "../src/storage/unitOfWork.ts";
@@ -32,11 +34,22 @@ const E1 = "Implemente, mas não altere os testes.";
 const E7 = "Adicione validação de e-mail no cadastro.";
 const key = (n: number): string => `00000000-0000-4000-9000-${n.toString(16).padStart(12, "0")}`;
 
-function makeCore(options: { maxEvents?: number; wrapConversations?: (store: ConversationStore) => ConversationStore; wrapIdempotency?: (store: IdempotencyStore) => IdempotencyStore } = {}) {
+function makeCore(
+  options: {
+    maxEvents?: number;
+    planningReserve?: number;
+    wrapConversations?: (store: ConversationStore) => ConversationStore;
+    wrapIdempotency?: (store: IdempotencyStore) => IdempotencyStore;
+    wrapEvents?: (store: EventStore) => EventStore;
+    wrapOrchestrator?: (orchestrator: Orchestrator) => Orchestrator;
+  } = {},
+) {
   let counter = 0;
   let clock = Date.UTC(2026, 11, 14, 12, 0, 0);
   const diagnostics: string[] = [];
-  const eventStore = createInMemoryEventStore({ maxEvents: options.maxEvents ?? 10_000, now: () => new Date(clock) });
+  const baseEvents = createInMemoryEventStore({ maxEvents: options.maxEvents ?? 10_000, planningReserve: options.planningReserve ?? options.maxEvents ?? 10_000, now: () => new Date(clock) });
+  const eventStore = options.wrapEvents ? options.wrapEvents(baseEvents) : baseEvents;
+  const baseOrchestrator = createOrchestrator(catalog.agents);
   const baseConversations = createConversationStore();
   const conversations = options.wrapConversations ? options.wrapConversations(baseConversations) : baseConversations;
   const plans = createPlanRepository();
@@ -49,7 +62,7 @@ function makeCore(options: { maxEvents?: number; wrapConversations?: (store: Con
     plans,
     idempotency,
     unitOfWork,
-    orchestrator: createOrchestrator(catalog.agents),
+    orchestrator: options.wrapOrchestrator ? options.wrapOrchestrator(baseOrchestrator) : baseOrchestrator,
     permissions: createPermissionEngine(catalog.agents, { isolationEnabled: false }),
     knownAgentIds: AGENTS,
     now: () => new Date(clock),
@@ -57,6 +70,7 @@ function makeCore(options: { maxEvents?: number; wrapConversations?: (store: Con
       counter += 1;
       return `00000000-0000-4000-8000-${counter.toString(16).padStart(12, "0")}`;
     },
+    writeDiagnostic: (line) => diagnostics.push(line),
   });
   const events: ChatEvent[] = [];
   service.subscribe((event) => events.push(event));
@@ -381,6 +395,35 @@ describe("núcleo do chat: atomicidade por etapa (seção 4.2)", () => {
     assert.equal(core.service.listConversations().length, MAX_CONVERSATIONS);
   });
 
+  it("A6: plano ou lote gerado que viola o contrato → 500 generation-failed; nada gravado, sem falha fechada", () => {
+    const brokenPlan = (orchestrator: Orchestrator): Orchestrator => ({
+      ...orchestrator,
+      route(text: string) {
+        const result = orchestrator.route(text);
+        if (result.plan) result.plan.steps[0]!.agentId = "agente-inexistente";
+        return result;
+      },
+    });
+    const rejectingEvents = (store: EventStore): EventStore => ({ ...store, stageBatch: () => ({ ok: false, code: "invalid-event", error: "x" }) });
+    const conflictingEvents = (store: EventStore): EventStore => ({ ...store, stageBatch: () => ({ ok: false, code: "conflict", error: "x" }) });
+    for (const [label, core, code, status, diagnostic] of [
+      ["plano inválido", makeCore({ wrapOrchestrator: brokenPlan }), "generation-failed", 500, "agentes-runtime chat generation-failed: plan"],
+      ["lote inválido", makeCore({ wrapEvents: rejectingEvents }), "generation-failed", 500, "agentes-runtime chat generation-failed: batch"],
+      ["conflito de versão", makeCore({ wrapEvents: conflictingEvents }), "storage-inconsistent", 503, null],
+    ] as const) {
+      const conversation = core.service.createConversation({}, key(1));
+      const before = { events: core.eventStore.size(), idempotency: core.idempotency.size(), notified: core.events.length };
+      expectChatError(() => core.service.sendMessage(conversation.id, { text: E7 }, key(2)), code, status);
+      assert.deepEqual({ events: core.eventStore.size(), idempotency: core.idempotency.size(), notified: core.events.length }, before, label);
+      assert.equal(core.conversations.get(conversation.id)!.messageCount, 0, label);
+      assert.equal(core.unitOfWork.failClosedReason(), null, label);
+      // Diagnóstico fixo, sem texto do usuário; conflito não gera diagnóstico de geração.
+      assert.deepEqual(core.diagnostics, diagnostic === null ? [] : [diagnostic], label);
+      // Mensagem sem plano continua funcionando: o chat não ficou indisponível.
+      assert.equal(core.service.sendMessage(conversation.id, { text: "Olá." }, key(3)).outcome, "clarification", label);
+    }
+  });
+
   it("falha na publicação de um armazenamento posterior → restauração completa, 503, sem notificação", () => {
     let fail = true;
     const core = makeCore({
@@ -482,7 +525,7 @@ describe("Event Store: caminho estagiado", () => {
   });
 
   it("estágio sem efeito visível; publish acrescenta; restore volta inclusive o tracker; notifica só lote publicado", () => {
-    const store = createInMemoryEventStore({ maxEvents: 100 });
+    const store = createInMemoryEventStore({ maxEvents: 100, planningReserve: 100 });
     const seen: number[] = [];
     store.subscribe((entry) => seen.push(entry.sequence));
     const staged = store.stageBatch([taskEvent("a", 1), taskEvent("b", 1)]);
@@ -505,13 +548,25 @@ describe("Event Store: caminho estagiado", () => {
   });
 
   it("lote com duplicata, versão fora de ordem, evento inválido ou acima da capacidade é recusado sem efeito", () => {
-    const store = createInMemoryEventStore({ maxEvents: 3 });
+    const store = createInMemoryEventStore({ maxEvents: 3, planningReserve: 2 });
     store.append(taskEvent("a", 1));
     const rev = store.rev();
-    for (const batch of [[taskEvent("a", 1)], [taskEvent("c", 2)], [{ ...taskEvent("d", 1), source: "" }], [], [taskEvent("x", 1), taskEvent("x", 1)]]) {
+    // A6: contrato violado → `invalid-event` (erro de quem gerou); não encaixa no estado publicado → `conflict`.
+    const cases: [unknown[], string][] = [
+      [[taskEvent("a", 1)], "conflict"],
+      [[taskEvent("c", 2)], "conflict"],
+      [[{ ...taskEvent("a", 1), event_id: "outro-a1" }], "conflict"],
+      [[{ ...taskEvent("a", 1), payload: { state: "cancelled", created_at: "2026-12-14T12:00:00Z" } }], "conflict"],
+      [[taskEvent("x", 1), taskEvent("x", 1)], "invalid-event"],
+      [[taskEvent("y", 1), taskEvent("y", 3)], "invalid-event"],
+      [[taskEvent("w", 1), { ...taskEvent("w", 1), event_id: "w-v1-bis" }], "invalid-event"],
+      [[{ ...taskEvent("d", 1), source: "" }], "invalid-event"],
+      [[], "invalid-event"],
+    ];
+    for (const [batch, code] of cases) {
       const result = store.stageBatch(batch);
       assert.equal(result.ok, false);
-      if (!result.ok) assert.equal(result.code, "invalid-event");
+      if (!result.ok) assert.equal(result.code, code);
     }
     const full = store.stageBatch([taskEvent("e", 1), taskEvent("f", 1), taskEvent("g", 1)]);
     assert.deepEqual(full.ok ? null : full.code, "event-capacity-exceeded");
@@ -519,7 +574,7 @@ describe("Event Store: caminho estagiado", () => {
   });
 
   it("publicação recusada se o store mudou desde o estágio (append entre estágio e publicação)", () => {
-    const store = createInMemoryEventStore({ maxEvents: 10 });
+    const store = createInMemoryEventStore({ maxEvents: 10, planningReserve: 5 });
     const staged = store.stageBatch([taskEvent("a", 1)]);
     assert.ok(staged.ok);
     store.append(taskEvent("z", 1));

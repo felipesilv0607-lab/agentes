@@ -351,3 +351,17 @@ test("preflight com caminho não canônico é recusado (revisão B5)", async () 
   const res = await rawRequest(runtime.port, "/nada/../x", { method: "OPTIONS", headers: { Origin: "http://127.0.0.1:5173", "Access-Control-Request-Method": "GET" } });
   assert.equal(res.status, 400);
 });
+
+test("R-05: cabeçalhos incompletos (slowloris) liberam a vaga perto do headersTimeout de 10 s, não em ~40 s", async () => {
+  const { connect } = await import("node:net");
+  const closedAfterMs = await new Promise<number>((resolve, reject) => {
+    const started = Date.now();
+    const socket = connect(runtime.port, "127.0.0.1");
+    socket.on("error", reject);
+    socket.on("data", () => {});
+    socket.on("close", () => resolve(Date.now() - started));
+    socket.write(`GET /health HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\n`);
+  });
+  // headersTimeout (10 s) + connectionsCheckingInterval (2 s) + folga.
+  assert.ok(closedAfterMs >= 9_000 && closedAfterMs < 14_000, `fechou em ${closedAfterMs} ms`);
+});

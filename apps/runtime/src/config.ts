@@ -43,7 +43,7 @@ export interface RuntimeConfig {
   maxEvents: number;
   /** Conexões TCP simultâneas (inclui não autenticadas). */
   maxConnections: number;
-  /** Chat da 5A (`AGENTES_RUNTIME_CHAT_ENABLED`). Falso por padrão; nesta etapa nenhuma rota de chat existe. */
+  /** Chat da 5A (`AGENTES_RUNTIME_CHAT_ENABLED`). Falso por padrão; desligado, nenhuma rota de chat é montada (ADR 0003, seção 4.3). */
   chatEnabled: boolean;
   /**
    * Token de escrita do chat: `null` com o chat desligado (o valor do ambiente nem é

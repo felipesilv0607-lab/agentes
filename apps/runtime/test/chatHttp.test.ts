@@ -27,12 +27,12 @@ import {
 } from "../../../packages/contracts/src/chat.ts";
 import type { ConversationDto, SendMessageResultDto, TaskDto } from "../../../packages/contracts/src/chat.ts";
 import { parseRuntimeStatus, parseRuntimeStatusV2, SECURITY_POSTURE_V2 } from "../../../packages/contracts/src/index.ts";
-import { startRuntime } from "../src/app.ts";
+import { MIN_PLANNING_RESERVE, startRuntime } from "../src/app.ts";
 import type { RunningRuntime } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
 import { PLANNING_SOURCE } from "../src/tasks/taskManager.ts";
-import { auth, rawRequest, TEST_TOKEN } from "./helpers.ts";
+import { auth, rawRequest, TEST_TOKEN, validEvent } from "./helpers.ts";
 import type { RawResponse } from "./helpers.ts";
 
 const WRITE_TOKEN = "teste-token-escrita-ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
@@ -753,6 +753,64 @@ test("V20: eventos de chat só para o stream com token de escrita, iguais aos DT
   }
 });
 
+test("SSE: stream fechado pelo cliente remove o assinante do chat e libera a vaga; leitura nunca assina", async () => {
+  const chat = await startChat();
+  try {
+    const service = chat.runtime.chat!.service;
+    assert.equal(service.subscriberCount(), 0);
+    const reader = openSse(chat.port, TEST_TOKEN);
+    await reader.opened;
+    assert.equal(service.subscriberCount(), 0, "token de leitura não assina eventos de chat");
+    const writers = [openSse(chat.port, WRITE_TOKEN), openSse(chat.port, WRITE_TOKEN)];
+    await Promise.all(writers.map((writer) => writer.opened));
+    assert.equal(service.subscriberCount(), 2);
+    assert.equal(chat.runtime.activeStreams(), 3);
+    for (const writer of writers) writer.close();
+    reader.close();
+    await waitFor(() => service.subscriberCount() === 0 && chat.runtime.activeStreams() === 0);
+    // Depois de fechados, um envio não tenta escrever em stream encerrado.
+    const conversation = await createConversation(chat.port);
+    assert.equal((await sendMessage(chat.port, conversation.id, E7)).outcome, "plan");
+    assert.equal(service.subscriberCount(), 0);
+  } finally {
+    await chat.close();
+  }
+});
+
+/** R-05: envia só os cabeçalhos de um POST com corpo anunciado e mede quando o servidor fecha. */
+function earlyRejection(port: number, headers: string[]): Promise<{ status: number; head: string; closedAfterMs: number }> {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const socket = connect(port, "127.0.0.1");
+    let data = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => (data += chunk));
+    socket.on("error", reject);
+    socket.on("close", () => resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(data)?.[1] ?? 0), head: data.slice(0, data.indexOf("\r\n\r\n")), closedAfterMs: Date.now() - started }));
+    // Sem `Connection: close` do cliente e sem corpo: antes, a conexão ficava aberta até o requestTimeout.
+    socket.write(`${[`POST /api/conversations HTTP/1.1`, `Host: 127.0.0.1:${port}`, "Content-Length: 1000", ...headers].join("\r\n")}\r\n\r\n`);
+  });
+}
+
+test("R-05: recusa antes de ler o corpo responde com Connection: close e fecha a conexão sem esperar o corpo", async () => {
+  const chat = await startChat();
+  try {
+    const cases: [string[], number][] = [
+      [[], 401],
+      [[`Authorization: Bearer ${TEST_TOKEN}`], 403],
+      [[`Authorization: Bearer ${WRITE_TOKEN}`, "Content-Type: text/plain", `Idempotency-Key: ${newKey()}`], 415],
+    ];
+    for (const [headers, status] of cases) {
+      const result = await earlyRejection(chat.port, headers);
+      assert.equal(result.status, status);
+      assert.match(result.head, /\r\nconnection: close/i);
+      assert.ok(result.closedAfterMs < 2_000, `fechou em ${result.closedAfterMs} ms`);
+    }
+  } finally {
+    await chat.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // V09: concorrência HTTP
 // ---------------------------------------------------------------------------
@@ -776,6 +834,40 @@ async function overlappingPosts(port: number, route: string, body: string, key: 
   for (const { socket } of sockets) socket.write(body);
   return Promise.all([sockets[0]!.done, sockets[1]!.done]);
 }
+
+test("A3: com o chat ligado, o pipeline esgota só a sua metade e o chat continua planejando (o inverso: eventStore.test.ts)", async () => {
+  const chat = await startChat();
+  try {
+    const { port, runtime } = chat;
+    let accepted = 0;
+    for (let i = 0; i < 6_000; i += 1) {
+      const id = `a3-${i}`;
+      if (runtime.events.append(validEvent({ event_id: id, task_id: id, root_task_id: id, aggregate: { type: "task", id, version: 1 } })).ok) accepted += 1;
+    }
+    assert.equal(accepted, 5_000, "metade da capacidade (10 000) para o pipeline");
+    const conversation = await createConversation(port);
+    const result = await sendMessage(port, conversation.id, E7);
+    assert.equal(result.outcome, "plan");
+    assert.ok(runtime.events.size() > 5_000);
+  } finally {
+    await chat.close();
+  }
+});
+
+test("A3: com o chat ligado, maxEvents abaixo do mínimo da reserva falha na inicialização", async () => {
+  const config = loadConfig(
+    { AGENTES_RUNTIME_TOKEN: TEST_TOKEN, AGENTES_RUNTIME_PORT: "0", AGENTES_RUNTIME_CHAT_ENABLED: "true", AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN },
+    { allowEphemeralPort: true, maxEvents: 2 * MIN_PLANNING_RESERVE - 1 },
+  );
+  let started: RunningRuntime | null = null;
+  await assert.rejects(async () => {
+    started = await startRuntime(config);
+  }, RangeError);
+  // Se a guarda faltar, o runtime não pode ficar aberto e travar a suíte.
+  await (started as RunningRuntime | null)?.close();
+  const ok = await startRuntime({ ...config, maxEvents: 2 * MIN_PLANNING_RESERVE });
+  await ok.close();
+});
 
 test("V09: duas requisições simultâneas com a mesma chave → uma executa, a outra recebe a resposta gravada", async () => {
   const chat = await startChat();

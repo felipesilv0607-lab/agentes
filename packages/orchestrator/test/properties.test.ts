@@ -21,7 +21,7 @@ describe("orquestrador: regras contra o catálogo", () => {
     assert.equal(catalog.length, 9);
     assert.deepEqual(validateRules(catalog), []);
     assert.equal(createOrchestrator(catalog).rulesVersion, RULES_VERSION);
-    assert.equal(RULES_VERSION, 2);
+    assert.equal(RULES_VERSION, 3);
   });
 
   it("agente ausente, agente inalcançável ou responsabilidade inexistente falham fechado na criação", () => {
@@ -112,6 +112,17 @@ describe("orquestrador: determinismo e privacidade", () => {
       assert.equal(result.plan !== null, result.outcome === "plan");
       assert.equal(result.reason === null, result.outcome === "plan");
     }
+  });
+
+  it("13.5 (L-2): plano com restrição read-only é sempre de análise; nunca há plano contraditório", () => {
+    let readOnlyPlans = 0;
+    for (const [, text] of CASES) {
+      const plan = routeMessage(text).plan;
+      if (!plan?.constraints.some((constraint) => constraint.kind === "read-only")) continue;
+      readOnlyPlans += 1;
+      assert.equal(plan.mode, "analysis", text);
+    }
+    assert.ok(readOnlyPlans >= 3, "a matriz cobre planos read-only");
   });
 });
 

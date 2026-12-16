@@ -10,7 +10,7 @@
 
 import type { ConstraintKind, IntentId } from "../../contracts/src/chat.ts";
 
-export const RULES_VERSION = 2;
+export const RULES_VERSION = 3;
 
 export type VocabIntent = IntentId | "publish" | "governance";
 export type TermClass = "action-phrase" | "action" | "generic-verb" | "analysis-verb" | "topic-phrase" | "topic";
@@ -292,13 +292,13 @@ function mark(kind: MarkerKind, phrases: readonly string[]): void {
   }
 }
 
-mark("negation", ["nao", "nunca", "jamais", "nem", "sem", "evite", "evitar", "proibido"]);
+mark("negation", ["nao", "nunca", "jamais", "nem", "nenhum", "nenhuma", "sem", "evite", "evitar", "proibido"]);
 mark("negation", ["not", "do not", "dont", "doesnt", "isnt", "arent", "wont", "shouldnt", "cant", "cannot", "never", "without", "avoid"]);
 mark("omission", ["esquecer", "ignorar", "pular", "omitir", "dispensar", "deixar de", "deixar de lado", "skip", "omit", "ignore", "forget", "leave out"]);
 mark("exception", ["exceto", "salvo se", "salvo quando", "a menos que", "except", "other than", "unless"]);
 mark("bare-exception", ["salvo", "menos"]);
 mark("quantifier", ["nada", "nenhum arquivo", "coisa alguma", "nothing", "anything"]);
-mark("alteration-noun", [n("alteracao", "alteracoes"), n("mudanca", "mudancas"), n("modificacao", "modificacoes"), "changes", "modifications"]);
+mark("alteration-noun", [n("alteracao", "alteracoes"), n("mudanca", "mudancas"), n("modificacao", "modificacoes"), "changes", "modifications", "modification", "edits", "alterations"]);
 mark("alteration-verb", ["mexer", "tocar", "fazer", "change", "modify", "edit", "touch", "update", "delete", "remove", "rewrite"]);
 // K5 (opção b): verbos de preservação no escopo negado pedem esclarecimento.
 mark("preservation", ["quebrar|quebre|quebra|quebrem|quebrando", "afetar|afete|afeta|afetem|afetando", "impactar|impacte|impacta|impactem|impactando", "break|breaking", "affect|affecting", "impact|impacting"]);
@@ -321,6 +321,12 @@ export const COORDINATORS: ReadonlySet<string> = new Set(["e", "and"]);
 
 const PT_FUNCTION_WORDS = ["o", "os", "de", "da", "das", "dos", "em", "na", "nas", "nos", "um", "uma", "que", "e", "para", "com", "mas", "nao"];
 const EN_FUNCTION_WORDS = ["the", "to", "and", "with", "for", "of", "please", "but", "any", "not", "dont", "doesnt", "isnt", "arent", "wont", "shouldnt", "cant", "cannot", "never", "without", "avoid"];
+/**
+ * Substantivos e quantificadores em inglês que, depois de `no` numa mensagem `pt`, indicam
+ * "no changes" em inglês (`mixed-language`), sem virar indicador de idioma: "changes" é
+ * anglicismo comum em português técnico ("Revise as changes no código"; seção 13.5, L-5).
+ */
+export const EN_NEGATABLE_AFTER_NO = new Set(["changes", "modifications", "modification", "edits", "alterations", "nothing", "anything"]);
 /** Não contam como indicador: ambíguas, empréstimos e nomes usados nas duas línguas. */
 const NEUTRAL_LANGUAGE_WORDS = new Set([
   "a", "as", "do", "no",

@@ -109,7 +109,11 @@ export function buildPlan(analysis: MessageAnalysis): PlanResult {
   const principals = new Set(accepted.map((a) => INTENT_RULES[a.intent].principal));
   if (excludedIntents.some((x) => principals.has(INTENT_RULES[x].principal))) return clarify("incompatible-constraint");
   const codeChange = accepted.some((a) => (a.intent === "implement" || a.intent === "fix") && a.mode === "change");
-  if (codeChange && (analysis.constraints.has("read-only") || analysis.constraints.has("no-code-changes"))) return clarify("incompatible-constraint");
+  if (codeChange && analysis.constraints.has("no-code-changes")) return clarify("incompatible-constraint");
+  // `read-only` ("não altere nada", "no changes") contradiz qualquer intenção de alteração
+  // afirmada (código, testes, documentação ou CI): pede esclarecimento, nunca um plano contraditório.
+  const anyChange = accepted.some((a) => a.mode === "change" && CHANGE_INTENTS.has(a.intent));
+  if (anyChange && analysis.constraints.has("read-only")) return clarify("incompatible-constraint");
 
   const mode: PlanMode = accepted.some((a) => a.mode === "change" && CHANGE_INTENTS.has(a.intent)) ? "change" : "analysis";
   const primary = pickPrimary(accepted);

@@ -46,7 +46,11 @@ export interface StagedEventBatch extends StagedChange {
 
 export type StageBatchResult =
   | { ok: true; staged: StagedEventBatch }
-  | { ok: false; code: "invalid-event" | "event-capacity-exceeded"; error: string };
+  /**
+   * `invalid-event`: o lote viola o contrato (erro de quem o gerou); `conflict`: o lote é válido,
+   * mas não se encaixa no estado publicado (versão, duplicata ou reentrância); capacidade à parte (A6).
+   */
+  | { ok: false; code: "invalid-event" | "conflict" | "event-capacity-exceeded"; error: string };
 
 export interface EventStore {
   append(event: unknown): AppendResult;
@@ -54,6 +58,8 @@ export interface EventStore {
   stageBatch(events: readonly unknown[]): StageBatchResult;
   /** Chama os assinantes com as entradas de um lote já publicado. */
   notifyPublished(staged: StagedEventBatch): void;
+  /** Eventos gravados por lotes de planejamento (parte de `size()`; limite `planningReserve`). */
+  planningSize(): number;
   /** Contador de publicações (append e lotes). */
   rev(): number;
   list(options?: { after?: number; limit?: number }): StoredEvent[];
@@ -65,7 +71,20 @@ export const MAX_LIST_LIMIT = 500;
 /** Tamanho máximo de um evento serializado: impede que um produtor esgote a memória com poucos eventos. */
 export const MAX_EVENT_BYTES = 64 * 1024;
 
-export function createInMemoryEventStore(options: { maxEvents: number; now?: () => Date }): EventStore {
+/**
+ * A3 (ADR 0003, seção 13.5): `planningReserve` separa a capacidade. Lotes de planejamento
+ * (`stageBatch`) só usam a reserva; `append` (pipeline de observabilidade) só usa o restante
+ * (`maxEvents - planningReserve`). Nenhum dos dois produtores consegue esgotar o outro, o total
+ * nunca passa de `maxEvents`, a sequência continua única e nada é descartado: ao atingir a sua
+ * parte, o produtor recebe recusa explícita. Padrão 0: sem chat, o comportamento é o anterior.
+ */
+export interface EventStoreOptions {
+  maxEvents: number;
+  planningReserve?: number;
+  now?: () => Date;
+}
+
+export function createInMemoryEventStore(options: EventStoreOptions): EventStore {
   return createEventStoreObservingRegister(options, () => {});
 }
 
@@ -93,7 +112,7 @@ function observeRegister(inner: VersionTracker, beforeRegister: () => void): Ver
  * continua exportada. Um teste estático detecta usos literais do nome em
  * `apps/runtime/src` fora deste arquivo (proteção contra regressão, não controle de acesso).
  */
-export function createEventStoreObservingRegister(options: { maxEvents: number; now?: () => Date }, onRegister: () => void): EventStore {
+export function createEventStoreObservingRegister(options: EventStoreOptions, onRegister: () => void): EventStore {
   // C1: lido uma única vez e validado; um getter ou uma alteração posterior do objeto
   // `options` não muda o limite. Falha fechada na criação: com `NaN`,
   // `events.length >= maxEvents` nunca seria verdadeiro e o limite deixaria de existir.
@@ -101,6 +120,13 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
   if (typeof maxEvents !== "number" || !Number.isSafeInteger(maxEvents) || maxEvents < 0) {
     throw new RangeError("maxEvents precisa ser um inteiro maior ou igual a 0");
   }
+  const planningReserve: unknown = options.planningReserve ?? 0;
+  if (typeof planningReserve !== "number" || !Number.isSafeInteger(planningReserve) || planningReserve < 0 || planningReserve > maxEvents) {
+    throw new RangeError("planningReserve precisa ser um inteiro entre 0 e maxEvents");
+  }
+  const appendCapacity = maxEvents - planningReserve;
+  /** Eventos gravados por lotes publicados; os demais vieram de `append`. */
+  let planningCount = 0;
   let observing = false;
   // Tracker publicado: substituído pela bifurcação de um lote publicado e restaurado
   // se a unidade falhar. O observador de testes continua sem acesso a ele.
@@ -161,7 +187,7 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
       } catch {
         return { ok: false, error: "evento não serializável como JSON" };
       }
-      if (events.length >= maxEvents) return appendWhenFull(parsed);
+      if (events.length >= maxEvents || events.length - planningCount >= appendCapacity) return appendWhenFull(parsed);
       // Preparar tudo o que pode falhar ANTES de registrar no tracker (que memoriza o evento).
       let stored: StoredEvent;
       try {
@@ -191,15 +217,23 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
 
     stageBatch(candidates: readonly unknown[]): StageBatchResult {
       const invalid = (error: string): StageBatchResult => ({ ok: false, code: "invalid-event", error });
-      if (observing) return invalid("lote reentrante durante a observação do registro");
+      const conflict = (error: string): StageBatchResult => ({ ok: false, code: "conflict", error });
+      if (observing) return conflict("lote reentrante durante a observação do registro");
       if (!Array.isArray(candidates) || candidates.length === 0) return invalid("lote vazio");
-      if (events.length + candidates.length > maxEvents) return { ok: false, code: "event-capacity-exceeded", error: "capacidade do Event Store atingida" };
+      if (events.length + candidates.length > maxEvents || planningCount + candidates.length > planningReserve) {
+        return { ok: false, code: "event-capacity-exceeded", error: "capacidade do Event Store atingida" };
+      }
+      const previousPlanningCount = planningCount;
       const stagedRev = rev;
       const previousTracker = published;
       const previousLength = events.length;
       const fork = published.fork();
       const recordedAt = now().toISOString();
       const entries: StoredEvent[] = [];
+      /** Eventos e agregados já vistos NESTE lote: repetição ou lacuna interna é erro de geração. */
+      const batchEventIds = new Set<string>();
+      const batchAggregates = new Set<string>();
+      const batchVersions = new Set<string>();
       for (const candidate of candidates) {
         let parsed: EventEnvelope;
         try {
@@ -210,14 +244,30 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
         } catch {
           return invalid("evento não serializável como JSON");
         }
-        let result: RegisterResult;
+        // A6: o contrato do envelope é verificado à parte; o que o tracker recusar depois
+        // disso é conflito com o estado publicado (versão ou event_id já registrados).
         try {
-          result = fork.register(parsed);
+          validateEventEnvelope(parsed);
         } catch (error) {
           return invalid(error instanceof ContractError ? error.message : "evento inválido");
         }
+        const eventKey = `${parsed.source}\u0000${parsed.event_id}`;
+        const aggregateKey = `${parsed.source}\u0000${parsed.aggregate.type}\u0000${parsed.aggregate.id}`;
+        const versionKey = `${aggregateKey}\u0000${parsed.aggregate.version}`;
+        if (batchEventIds.has(eventKey) || batchVersions.has(versionKey)) return invalid("evento ou versão repetidos dentro do lote");
+        let result: RegisterResult;
+        try {
+          result = fork.register(parsed);
+        } catch {
+          return conflict("evento do lote em conflito com o estado publicado");
+        }
         // Lote de planejamento: só eventos inéditos e contíguos (nada pendente nem repetido).
-        if (result !== "accepted") return invalid(`evento do lote não aceito: ${result}`);
+        // Lacuna dentro do próprio lote é erro de geração; contra o publicado, conflito.
+        if (result === "pending" && batchAggregates.has(aggregateKey)) return invalid("versões não contíguas dentro do lote");
+        if (result !== "accepted") return conflict(`evento do lote não aceito: ${result}`);
+        batchEventIds.add(eventKey);
+        batchAggregates.add(aggregateKey);
+        batchVersions.add(versionKey);
         entries.push(Object.freeze({ sequence: previousLength + entries.length + 1, recordedAt, status: "accepted" as const, event: cloneJson(parsed) }));
       }
       const frozenEntries = Object.freeze(entries);
@@ -230,12 +280,19 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
         publish(): void {
           if (rev !== stagedRev || events.length !== previousLength) throw new Error("estado do Event Store mudou desde o estágio");
           events.push(...frozenEntries);
+          planningCount = previousPlanningCount + frozenEntries.length;
           published = fork;
           rev = stagedRev + 1;
           isPublished = true;
         },
         restore(): void {
+          // A3-1: só desfaz o próprio lote. Se algo foi gravado depois dele, recusa (a unidade
+          // entra em falha fechada `restore-failed`) em vez de apagar um evento já notificado.
+          const expectedLength = isPublished ? previousLength + frozenEntries.length : previousLength;
+          const expectedRev = isPublished ? stagedRev + 1 : stagedRev;
+          if (events.length !== expectedLength || rev !== expectedRev) throw new Error("estado do Event Store mudou desde a publicação do lote");
           events.length = previousLength;
+          planningCount = previousPlanningCount;
           published = previousTracker;
           rev = stagedRev;
           isPublished = false;
@@ -267,6 +324,8 @@ export function createEventStoreObservingRegister(options: { maxEvents: number; 
     },
 
     size: () => events.length,
+
+    planningSize: () => planningCount,
 
     subscribe(listener: (stored: StoredEvent) => void): () => void {
       listeners.add(listener);

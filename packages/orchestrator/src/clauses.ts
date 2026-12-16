@@ -13,6 +13,7 @@ import {
   GAP_PUBLISH,
   MARKERS,
   NEUTRAL_PHRASES,
+  EN_NEGATABLE_AFTER_NO,
   NO_NEGATION_TOKEN,
   VOCABULARY,
   WEIGHTS,
@@ -135,16 +136,21 @@ export function matchClause(tokens: readonly string[], lang: Language): Item[] {
   return items;
 }
 
-function isVocabStart(tokens: readonly string[], index: number, lang: Language): boolean {
+/**
+ * `no` só é marcador antes de algo que ele possa negar: termo do vocabulário,
+ * quantificador universal ou substantivo de alteração ("no changes"). Sem isso,
+ * "Fix the bug, no changes." perderia a restrição e geraria um plano de alteração.
+ */
+function startsNegatable(tokens: readonly string[], index: number, lang: Language): boolean {
   let k = index;
   while (k < tokens.length && ARTICLES.has(tokens[k]!)) k += 1;
   const item = matchAt(tokens, k, { lang, verbPosition: false });
-  return item?.vocab != null;
+  return item?.vocab != null || item?.marker === "quantifier" || item?.marker === "alteration-noun";
 }
 
 export interface PreparedStream {
   words: StreamToken[];
-  /** K2: `no` seguido de termo do vocabulário em mensagem `mixed`. */
+  /** K2: `no` seguido de termo negável (vocabulário, quantificador, substantivo de alteração) em mensagem `mixed`. */
   mixedLanguage: boolean;
 }
 
@@ -161,8 +167,9 @@ function segmentFrom(stream: readonly StreamToken[], index: number): string[] {
 
 /**
  * Retira as expressões neutras (seção 7.3, item 4) e trata `no` conforme o idioma
- * (K2): neutro em `pt`; marcador em `en` antes de termo do vocabulário; em `mixed`,
- * antes de termo do vocabulário, sinaliza `mixed-language`.
+ * (K2): neutro em `pt`; marcador em `en` antes de termo negável (vocabulário,
+ * quantificador ou substantivo de alteração); em `mixed`, antes de termo negável,
+ * sinaliza `mixed-language`.
  */
 export function prepareStream(stream: readonly StreamToken[], lang: Language): PreparedStream {
   const words: StreamToken[] = [];
@@ -180,17 +187,28 @@ export function prepareStream(stream: readonly StreamToken[], lang: Language): P
       continue;
     }
     if (token === "no") {
-      const followedByTerm = isVocabStart(segmentFrom(stream, i + 1), 0, lang);
+      const followedByTerm = startsNegatable(segmentFrom(stream, i + 1), 0, lang);
       if (lang === "en" && followedByTerm) words.push(NO_NEGATION_TOKEN);
       if (lang === "mixed" && followedByTerm) mixedLanguage = true;
+      if (lang === "pt" && EN_NEGATABLE_AFTER_NO.has(segmentFrom(stream, i + 1)[0] ?? "")) mixedLanguage = true;
       continue;
+    }
+    // `nenhum`/`nenhuma` só negam antes de substantivo de alteração ("nenhuma alteração") ou na
+    // locução quantificadora ("nenhum arquivo"); fora disso são neutros, para que frases
+    // descritivas ("nenhum teste passa") não virem exclusão (seção 13.5, L-4).
+    if (token === "nenhum" || token === "nenhuma") {
+      const segment = segmentFrom(stream, i);
+      const here = matchAt(segment, 0, { lang, verbPosition: false });
+      const next = matchAt(segment, 1, { lang, verbPosition: false });
+      if (here?.marker !== "quantifier" && next?.marker !== "alteration-noun") continue;
     }
     words.push(token);
   }
   return { words, mixedLanguage };
 }
 
-const SPLIT_BEFORE = new Set(["sem", "without"]);
+// `no` marcador também abre cláusula, como `without`: "Review the code with no changes." (13.5, L-3).
+const SPLIT_BEFORE = new Set(["sem", "without", NO_NEGATION_TOKEN]);
 
 /** `e`/`and` dividem só antes de ação (exceto publicação), verbo genérico ou de análise, negação ou omissão. */
 function startsSplitTarget(tokens: readonly string[], index: number, lang: Language): boolean {

@@ -94,6 +94,8 @@ function windowAfter(items: readonly Item[], after: Item, counted: readonly numb
 
 const isTopic = (item: Item): boolean => item.vocab !== null && (item.vocab.cls === "topic" || item.vocab.cls === "topic-phrase") && item.vocab.intent !== "governance";
 
+const NEGATIVE_CONCORD = new Set(["nem", "nenhum", "nenhuma"]);
+
 export function analyzeMessage(text: string): MessageAnalysis {
   const stream = tokenize(normalizeText(text));
   const language = detectLanguage(stream);
@@ -256,8 +258,9 @@ function applyScope(
   const marker = items[markerIndex]!;
   const scope = windowAfter(items, marker, counted);
 
-  // 1. Dupla negação ("nem" depois de outro marcador só coordena).
-  const doubled = scope.some((item) => item.marker === "omission" || (item.marker === "negation" && item.markerTerm !== "nem"));
+  // 1. Dupla negação ("nem" depois de outro marcador só coordena; "nenhum(a)" depois de
+  //    outro marcador é concordância negativa do português: "sem nenhuma alteração").
+  const doubled = scope.some((item) => item.marker === "omission" || (item.marker === "negation" && !NEGATIVE_CONCORD.has(item.markerTerm ?? "")));
   if (doubled) return "double-negation";
   // K5 (opção b): verbo de preservação ("sem quebrar os testes") pede esclarecimento.
   if (scope.some((item) => item.marker === "preservation")) return "ambiguous-negation";

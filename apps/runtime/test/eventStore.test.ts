@@ -401,3 +401,52 @@ test("erros internos não vazam para o chamador (revisão B6)", () => {
   assert.equal(result.ok, false);
   assert.doesNotMatch((result as { error: string }).error, /call stack/i);
 });
+
+test("A3: reserva de planejamento separa a capacidade; nenhum produtor esgota o outro e nada é descartado", () => {
+  const store = createInMemoryEventStore({ maxEvents: 6, planningReserve: 3 });
+  // Pipeline enche a sua parte (3) e é recusado explicitamente; o planejamento continua com espaço.
+  for (const id of ["a", "b", "c"]) assert.equal(store.append(taskEvent(id)).ok, true);
+  const refused = store.append(taskEvent("d"));
+  assert.deepEqual(refused, { ok: false, error: "capacidade do Event Store atingida" });
+  assert.equal(store.append(taskEvent("a")).ok, true, "reentrega idêntica continua duplicata");
+  const plan = store.stageBatch([taskEvent("p1"), taskEvent("p2")]);
+  assert.ok(plan.ok);
+  plan.staged.publish();
+  assert.equal(store.planningSize(), 2);
+  // Lote que passaria da reserva é recusado inteiro; o que cabe é aceito.
+  const over = store.stageBatch([taskEvent("p3"), taskEvent("p4")]);
+  assert.equal(over.ok ? "ok" : over.code, "event-capacity-exceeded");
+  const last = store.stageBatch([taskEvent("p3")]);
+  assert.ok(last.ok);
+  last.staged.publish();
+  // Ordem e integridade: sequência única e contígua, na ordem de gravação; total ≤ maxEvents.
+  assert.deepEqual(store.list().map((stored) => [stored.sequence, stored.event.event_id]), [[1, "a"], [2, "b"], [3, "c"], [4, "p1"], [5, "p2"], [6, "p3"]]);
+  assert.equal(store.size(), 6);
+  // Restauração devolve a reserva consumida.
+  last.staged.restore();
+  assert.equal(store.planningSize(), 2);
+  assert.equal(store.stageBatch([taskEvent("p5")]).ok, true);
+  // O pipeline continua recusado mesmo com espaço livre na reserva do planejamento.
+  assert.equal(store.append(taskEvent("e")).ok, false);
+});
+
+test("A3: sem reserva (chat desligado) o planejamento não grava e o pipeline usa toda a capacidade; reserva inválida falha na criação", () => {
+  const store = createInMemoryEventStore({ maxEvents: 2 });
+  assert.equal(store.stageBatch([taskEvent("p")]).ok ? "ok" : "recusado", "recusado");
+  assert.equal(store.append(taskEvent("a")).ok, true);
+  assert.equal(store.append(taskEvent("b")).ok, true);
+  for (const planningReserve of [-1, 3, 1.5, Number.NaN, "1" as unknown as number]) {
+    assert.throws(() => createInMemoryEventStore({ maxEvents: 2, planningReserve }), RangeError, String(planningReserve));
+  }
+});
+
+test("A3-1: restore recusa desfazer quando algo foi gravado depois do lote (nada notificado é apagado)", () => {
+  const store = createInMemoryEventStore({ maxEvents: 10, planningReserve: 5 });
+  const staged = store.stageBatch([taskEvent("p1")]);
+  assert.ok(staged.ok);
+  staged.staged.publish();
+  assert.equal(store.append(taskEvent("depois")).ok, true);
+  assert.throws(() => staged.staged.restore(), /mudou/);
+  assert.deepEqual(store.list().map((stored) => stored.event.event_id), ["p1", "depois"]);
+  assert.equal(store.planningSize(), 1);
+});

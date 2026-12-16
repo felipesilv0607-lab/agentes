@@ -51,6 +51,8 @@ export interface ChatServiceDeps {
   knownAgentIds: readonly string[];
   now?: () => Date;
   uuid?: () => string;
+  /** Diagnóstico fixo de erro de geração (nunca com conteúdo do usuário). Padrão: `process.stderr`. */
+  writeDiagnostic?: (line: string) => void;
 }
 
 export interface ChatService {
@@ -67,6 +69,8 @@ export interface ChatService {
   getPlan(conversationId: string, taskId: string): PlanDto;
   /** Assinantes dos eventos SSE de chat; chamados só na fase 4. */
   subscribe(listener: (event: ChatEvent) => void): () => void;
+  /** Assinantes ativos (verificação de que streams encerrados não deixam assinante). */
+  subscriberCount(): number;
 }
 
 /** Caminho genérico da prévia: o isolamento é avaliado antes do caminho (seção 8). */
@@ -75,6 +79,16 @@ const PREVIEW_PATH = "workspace";
 export function createChatService(deps: ChatServiceDeps): ChatService {
   const now = deps.now ?? (() => new Date());
   const uuid = deps.uuid ?? randomUUID;
+  const writeDiagnostic = deps.writeDiagnostic ?? ((line: string) => process.stderr.write(`${line}\n`));
+  /** A6: 500 sem detalhes para o cliente; o operador recebe só a etapa que falhou. */
+  const generationFailed = (stage: "plan" | "batch"): ChatError => {
+    try {
+      writeDiagnostic(`agentes-runtime chat generation-failed: ${stage}`);
+    } catch {
+      // O diagnóstico nunca muda a resposta.
+    }
+    return new ChatError("generation-failed", 500);
+  };
   const listeners = new Set<(event: ChatEvent) => void>();
   const { conversations, plans, idempotency, unitOfWork, eventStore } = deps;
 
@@ -141,8 +155,12 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
 
   const stageEvents = (events: readonly unknown[]): StagedEventBatch => {
     const staged = eventStore.stageBatch(events);
-    if (!staged.ok) throw staged.code === "event-capacity-exceeded" ? new ChatError("event-capacity-exceeded", 503) : new ChatError("storage-inconsistent", 503);
-    return staged.staged;
+    if (staged.ok) return staged.staged;
+    // A6: lote gerado que viola o contrato é erro de geração (500), não de armazenamento;
+    // conflito com o estado publicado continua sendo inconsistência de armazenamento (503).
+    if (staged.code === "event-capacity-exceeded") throw new ChatError("event-capacity-exceeded", 503);
+    if (staged.code === "invalid-event") throw generationFailed("batch");
+    throw new ChatError("storage-inconsistent", 503);
   };
 
   /** Plano com IDs e prévia (seção 8): escrita consulta o Permission Engine; leitura, nunca. */
@@ -178,11 +196,13 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       notices: draft.notices,
     };
     // Defesa em profundidade: o plano gravado sempre cumpre o contrato e a hierarquia.
+    // Violação é erro de geração do próprio runtime (A6): 500 `generation-failed`, nada é
+    // gravado e o chat não entra em falha fechada (nenhum armazenamento foi tocado).
     try {
       parsePlanDto(plan, deps.knownAgentIds);
       validateTaskHierarchy([{ task_id: taskId, root_task_id: taskId }, ...plan.steps.map((step) => ({ task_id: step.taskId, root_task_id: taskId, parent_task_id: taskId }))]);
     } catch {
-      throw new ChatError("storage-inconsistent", 503);
+      throw generationFailed("plan");
     }
     return plan;
   }
@@ -354,6 +374,8 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+
+    subscriberCount: () => listeners.size,
   });
 }
 

@@ -70,12 +70,23 @@ export interface RunningRuntime {
   close(): Promise<void>;
 }
 
+/** Reserva mínima de eventos de planejamento com o chat ligado (A3). */
+export const MIN_PLANNING_RESERVE = 100;
+
 export async function startRuntime(config: RuntimeConfig, options: StartRuntimeOptions = {}): Promise<RunningRuntime> {
   const now = options.now ?? (() => new Date());
   const startedAt = now();
   const catalog = loadRuntimeCatalog(config.repoRoot);
   const permissions = createPermissionEngine(catalog.agents, { isolationEnabled: config.isolationEnabled });
-  const events = createInMemoryEventStore({ maxEvents: config.maxEvents });
+  // A3 (ADR 0003, seção 13.5): com o chat ligado, metade da capacidade fica reservada aos lotes
+  // de planejamento e metade ao pipeline de observabilidade; desligado, tudo fica com o pipeline.
+  const planningReserve = config.chatEnabled && config.writeToken ? Math.floor(config.maxEvents / 2) : 0;
+  // Falha fechada na inicialização: com o chat ligado, a reserva precisa caber ao menos em alguns
+  // planos completos (o maior lote tem 1 + 2 × 5 eventos), senão todo envio seria 503.
+  if (config.chatEnabled && config.writeToken && planningReserve < MIN_PLANNING_RESERVE) {
+    throw new RangeError(`maxEvents insuficiente para o chat (mínimo ${2 * MIN_PLANNING_RESERVE})`);
+  }
+  const events = createInMemoryEventStore({ maxEvents: config.maxEvents, planningReserve });
   const state = createAgentStateStore(catalog.ids);
   const models = createModelGateway(options.modelGateway ?? DISABLED_MODEL_GATEWAY_CONFIG, {
     ...(options.modelFetch ? { fetch: options.modelFetch } : {}),

@@ -120,11 +120,22 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Cache-Control": "no-store",
 };
 
+/**
+ * R-05: a resposta saiu antes de o corpo anunciado ser lido (recusa antecipada). A conexão é
+ * fechada depois da resposta, em vez de esperar o restante do corpo até o `requestTimeout`.
+ */
+function hasUnreadBody(req: IncomingMessage | undefined): boolean {
+  if (req === undefined || req.complete) return false;
+  const length = req.headers["content-length"];
+  return (length !== undefined && length !== "0") || req.headers["transfer-encoding"] !== undefined;
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(payload),
+    ...(hasUnreadBody(res.req) ? { Connection: "close" } : {}),
     ...extraHeaders,
   });
   res.end(payload);
@@ -162,7 +173,9 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
   const tokenDigest = createHash("sha256").update(config.token, "utf8").digest();
   const writeDigest = chat ? createHash("sha256").update(chat.writeToken, "utf8").digest() : null;
   const streams = new Set<() => void>();
-  const server = createServer({ maxHeaderSize: 8192, requestTimeout: 15_000, headersTimeout: 10_000 });
+  // R-05: `connectionsCheckingInterval` padrão do Node é 30 s; com 2 s, `headersTimeout` e
+  // `requestTimeout` passam a valer perto do valor nominal (conexões lentas liberam a vaga antes).
+  const server = createServer({ maxHeaderSize: 8192, requestTimeout: 15_000, headersTimeout: 10_000, connectionsCheckingInterval: 2_000 });
   // O Node trunca cabeçalhos acima de maxHeadersCount; com o dobro do limite
   // aceito, um excesso fica visível em rawHeaders e é recusado (431).
   server.maxHeadersCount = MAX_HEADER_COUNT * 2;

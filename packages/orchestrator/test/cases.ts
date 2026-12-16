@@ -165,7 +165,7 @@ export const CASES: ReadonlyArray<readonly [string, string, Summary]> = [
   ["P2", "Subam o código para a main.", FORBIDDEN],
   ["P3", "Commite as mudanças.", FORBIDDEN],
   ["Q1", "Revise, mas não altere nada.", plan("cr", { mode: "analysis" })],
-  // read-only ou no-code-changes com implement/fix em change → incompatible-constraint (7.4)
+  // no-code-changes com implement/fix, ou read-only com qualquer alteração, em change → incompatible-constraint (7.4, 13.5)
   ["R1", "Implemente o filtro, mas não altere nada.", clarify("incompatible-constraint")],
   ["R2", "Corrija o bug sem mudanças.", clarify("incompatible-constraint")],
   // Termo de interface afirmativo com implementação → accessibility-ux-reviewer obrigatório (7.6, item 4)
@@ -179,6 +179,39 @@ export const CASES: ReadonlyArray<readonly [string, string, Summary]> = [
   ["Q4d", "Fix the bug and do not touch the tests.", E1],
   // Tokens de locução ("api") não são indicadores de idioma
   ["Q4e", "Fix the API bug, no tests.", E1],
+  // Lacunas de intenção (autorizadas em 2026-12-16): restrição read-only contra qualquer intenção de
+  // alteração afirmada, e `no` antes de substantivo de alteração ou quantificador em `en`, pedem esclarecimento.
+  ["L1", "Fix the bug, no changes.", clarify("incompatible-constraint")],
+  ["L2", "Fix the bug, no modifications.", clarify("incompatible-constraint")],
+  ["L3", "Fix the bug, without changes.", clarify("incompatible-constraint")],
+  ["L4", "Fix the bug, but do not change anything.", clarify("incompatible-constraint")],
+  ["L5", "Escreva testes, mas não altere nada.", clarify("incompatible-constraint")],
+  ["L6", "Escreva testes sem alterações.", clarify("incompatible-constraint")],
+  ["L7", "Write tests, but don't change anything.", clarify("incompatible-constraint")],
+  ["L8", "Write tests, no changes.", clarify("incompatible-constraint")],
+  ["L9", "Documente o módulo, mas não altere nada.", clarify("incompatible-constraint")],
+  ["L10", "Configure o pipeline de CI sem mudanças.", clarify("incompatible-constraint")],
+  ["L11", "Implement the login, no changes.", clarify("incompatible-constraint")],
+  // Sem intenção de alteração, read-only continua válido (análise e revisão).
+  ["L12", "Review the code, no changes.", plan("cr", { mode: "analysis" })],
+  // Revisão independente da 13.5: sem vírgula, português, idioma misto, neutros e revisão obrigatória
+  ["L13", "Review the code with no changes.", plan("cr", { mode: "analysis" })],
+  ["L14", "Fix the bug with no changes.", clarify("incompatible-constraint")],
+  ["L15", "Write tests with no changes.", clarify("incompatible-constraint")],
+  ["L16", "Fix the bug with no tests.", E1],
+  ["L17", "Corrija o bug, nenhuma alteração.", clarify("incompatible-constraint")],
+  ["L18", "Revise o código sem nenhuma alteração.", plan("cr", { mode: "analysis" })],
+  ["L19", "Escreva testes, sem modificações.", clarify("incompatible-constraint")],
+  ["L20", "Corrija o bug, no changes.", clarify("mixed-language")],
+  ["L21", "Fix the bug, no edits.", clarify("incompatible-constraint")],
+  ["L22", "Write tests, no alterations.", clarify("incompatible-constraint")],
+  ["L23", "Update the docs, no changes.", clarify("incompatible-constraint")],
+  ["L24", "Fix the bug, no changes to the tests.", E1],
+  // Segunda revisão: anglicismos em português não mudam o idioma; `nenhum` descritivo é neutro
+  ["L25", "Revise as changes no código.", plan("cr", { mode: "analysis" })],
+  ["L26", "Corrija o bug: nenhum teste passa.", plan("dev qa cr coord")],
+  ["L27", "Revise o código e não altere nenhum arquivo.", plan("cr", { mode: "analysis" })],
+  ["L28", "Implemente o filtro e não faça nenhum teste.", E1],
 ];
 
 /** Intenção principal esperada (seção 7.6, item 1). */

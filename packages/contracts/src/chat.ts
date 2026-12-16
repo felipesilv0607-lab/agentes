@@ -178,6 +178,71 @@ const FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/;
 const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+/*
+ * Caracteres invisíveis (A7; ADR 0003, seção 5.4, decisões de 2026-12-16). Objetivo: o texto
+ * que uma pessoa vê é o texto gravado e interpretado; nada fica escondido nele.
+ * Caracteres de formato (Unicode Cf) são recusados, exceto os de uso linguístico legítimo:
+ * - U+00AD (hífen condicional); U+200B (ZWSP: tailandês, khmer, laosiano);
+ * - U+200C/U+200D (ZWNJ/ZWJ: persa, escritas índicas, emojis compostos);
+ * - U+200E/U+200F/U+061C (marcas LRM/RLM/ALM; os controles de incorporação e isolamento
+ *   continuam recusados);
+ * - marcas de concatenação árabes, siríaca e kaithi (U+0600–U+0605, U+06DD, U+070F, U+0890,
+ *   U+0891, U+08E2, U+110BD, U+110CD), que têm glifo visível;
+ * - controles de formato de hieróglifos egípcios (U+13430–U+1343F);
+ * - U+180E (separador vocálico mongol) só entre letras mongóis;
+ * - tags somente nas três bandeiras RGI de subdivisão (Inglaterra, Escócia, País de Gales):
+ *   qualquer outra sequência de tags pode carregar texto ASCII escondido ("ASCII smuggling").
+ * Limites contra contrabando de bytes: SHY, ALM, ZWSP, ZWNJ, ZWJ, LRM e RLM nunca depois de
+ * espaço ou de outro deles; controles egípcios só junto de hieróglifos (até 4 seguidos);
+ * seletores de variação U+FE00–U+FE0F só depois de emoji, símbolo (exceto U+2800), ideograma,
+ * letra birmanesa ou dígito/#/*
+ * (keycap), U+E0100–U+E01EF só depois de ideograma, nunca dois seguidos; seletores mongóis
+ * (U+180B–U+180D, U+180F) só depois de letra mongol. Também recusados: todo outro ponto
+ * ignorável por padrão, atribuído ou não (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164,
+ * U+FFA0, U+2065, U+FFF0–U+FFF8, U+E0080–U+E0FFF…),
+ * U+2028/U+2029, não caracteres, mais de 16 marcas (Mn, Mc, Me) seguidas e texto sem nenhum
+ * caractere visível (U+2800, a cela braile vazia, não conta como visível). Risco residual
+ * documentado: ainda cabem poucos bits por caractere visível (um seletor por emoji ou
+ * ideograma; ZWSP ou ZWNJ isolados entre letras).
+ */
+const LEADING_BOM = /^\uFEFF/;
+const ALLOWED_FORMAT = /[\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u200B-\u200F\u{110BD}\u{110CD}\u{13430}-\u{1343F}]/u;
+const RGI_TAG_FLAG = /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}/gu;
+const MONGOLIAN_VOWEL_SEPARATOR = /(?<=[\u1820-\u18AA])\u180E(?=[\u1820-\u18AA])/gu;
+const FORMAT_CHAR = /\p{Cf}/gu;
+/**
+ * Todo ponto de código "ignorável por padrão" (exibido invisível, inclusive os ainda não
+ * atribuídos, como U+2065, U+FFF0–U+FFF8 e U+E0080–U+E0FFF) é recusado, exceto estes,
+ * que ainda passam pelas regras de posição abaixo (bandeiras RGI são retiradas antes).
+ */
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
+const ALLOWED_IGNORABLE = /[\u00AD\u061C\u180B-\u180F\u200B-\u200F\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+/**
+ * SHY, ALM, ZWSP, ZWNJ, ZWJ, LRM e RLM: nunca no início colados a espaço nem a outro deles
+ * (um por caractere visível; impede trens invisíveis como "\u200B\u200C " repetidos).
+ */
+const FORMAT_AFTER_SPACE_OR_FORMAT = /(?<=[\s\u00AD\u061C\u200B-\u200F])[\u00AD\u061C\u200B-\u200F]/u;
+/** Controles de hieróglifos egípcios só depois de hieróglifo ou de outro controle, até 4 seguidos. */
+const EGYPTIAN_CONTROL_MISPLACED = /(?<![\u{13000}-\u{1345F}])[\u{13430}-\u{1345F}]|[\u{13430}-\u{1345F}]{5}/u;
+const MISPLACED_VARIATION_SELECTOR = /(?<![\p{Extended_Pictographic}\p{S}\p{Ideographic}0-9#*\u1000-\u109F])[\uFE00-\uFE0F]|\u2800[\uFE00-\uFE0F]|(?<!\p{Ideographic})[\u{E0100}-\u{E01EF}]|(?<![\u1820-\u18AA])[\u180B-\u180D\u180F]/u;
+const CONSECUTIVE_VARIATION_SELECTORS = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u180B-\u180D\u180F]{2}/u;
+const LINE_PARAGRAPH_SEPARATOR = /[\u2028\u2029]/;
+const NONCHARACTER = /[\uFDD0-\uFDEF\uFFFE\uFFFF\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/u;
+const COMBINING_RUN = /\p{M}{17}/u;
+const VISIBLE = /[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/u;
+
+/** Caractere de formato fora da lista permitida (bandeiras RGI e separador mongol válido desconsiderados). */
+function hasForbiddenFormat(text: string): boolean {
+  const rest = text.replace(RGI_TAG_FLAG, "").replace(MONGOLIAN_VOWEL_SEPARATOR, "");
+  for (const match of rest.matchAll(FORMAT_CHAR)) {
+    if (!ALLOWED_FORMAT.test(match[0])) return true;
+  }
+  for (const match of rest.matchAll(DEFAULT_IGNORABLE)) {
+    if (!ALLOWED_IGNORABLE.test(match[0])) return true;
+  }
+  return false;
+}
+
 function utf8Length(text: string): number {
   let bytes = 0;
   for (const char of text) {
@@ -215,6 +280,11 @@ function checkText(text: unknown, rules: TextRules, where: string): string {
   ensure(text.split("\n").length <= rules.maxLines, `${where}: linhas acima do limite`);
   ensure(!FORBIDDEN_CONTROL.test(text), `${where}: caractere de controle não permitido`);
   ensure(!BIDI_CONTROL.test(text), `${where}: controle bidirecional não permitido`);
+  ensure(!hasForbiddenFormat(text), `${where}: caractere invisível não permitido`);
+  ensure(!LINE_PARAGRAPH_SEPARATOR.test(text) && !NONCHARACTER.test(text), `${where}: caractere não permitido`);
+  ensure(!FORMAT_AFTER_SPACE_OR_FORMAT.test(text) && !EGYPTIAN_CONTROL_MISPLACED.test(text), `${where}: caractere invisível não permitido`);
+  ensure(!MISPLACED_VARIATION_SELECTOR.test(text) && !CONSECUTIVE_VARIATION_SELECTORS.test(text) && !COMBINING_RUN.test(text), `${where}: sequência de marcas não permitida`);
+  ensure(VISIBLE.test(text), `${where}: texto sem caractere visível`);
   ensure(rules.maxLines > 1 || !/[\n\t]/.test(text), `${where}: quebra de linha não permitida`);
   return text;
 }
@@ -226,14 +296,15 @@ function checkText(text: unknown, rules: TextRules, where: string): string {
 export function normalizeMessageText(value: unknown): string {
   ensure(typeof value === "string", "text: precisa ser texto");
   ensure(!LONE_SURROGATE.test(value), "text: texto com surrogate isolado");
-  return checkText(value.normalize("NFC"), MESSAGE_TEXT_RULES, "text");
+  // Um BOM no início (texto colado de arquivo) é removido; em qualquer outra posição, recusado.
+  return checkText(value.replace(LEADING_BOM, "").normalize("NFC"), MESSAGE_TEXT_RULES, "text");
 }
 
 /** Normaliza (NFC) e valida o título opcional de uma conversa. */
 export function normalizeConversationTitle(value: unknown): string {
   ensure(typeof value === "string", "title: precisa ser texto");
   ensure(!LONE_SURROGATE.test(value), "title: texto com surrogate isolado");
-  return checkText(value.normalize("NFC"), TITLE_RULES, "title");
+  return checkText(value.replace(LEADING_BOM, "").normalize("NFC"), TITLE_RULES, "title");
 }
 
 // ---------------------------------------------------------------------------

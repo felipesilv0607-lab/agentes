@@ -218,6 +218,86 @@ test("texto: recusa controles (exceto \\n e \\t), bidi, surrogate isolado e não
   for (const value of [null, 1, ["a"], { text: "a" }, undefined]) throwsContract(() => normalizeMessageText(value), String(value));
 });
 
+// A7 (ADR 0003, seção 5.4, decisão de 2026-12-16): caracteres de formato só da lista permitida.
+const A7_CASES = [
+  ["LRM U+200E", "olá\u200e mundo", true],
+  ["ZWSP U+200B em tailandês", "ภาษา\u200bไทย", true],
+  ["ZWJ em emoji composto", "👨\u200d👩\u200d👧", true],
+  ["ZWNJ em persa", "می\u200cخواهم", true],
+  ["bandeira com tags (Escócia)", "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}", true],
+  ["hífen condicional", "anti\u00adcorpo", true],
+  ["marca árabe U+0600", "\u0600١٢", true],
+  ["emoji com VS16", "❤\ufe0f ok", true],
+  ["vietnamita", "Tiếng Việt", true],
+  ["hebraico com sinais", "שָׁלוֹם", true],
+  ["devanágari", "नमस्ते", true],
+  ["16 marcas combinantes", "x" + "\u0336".repeat(16), true],
+  ["tag U+E0041 solta", "a\u{E0041}b", false],
+  ["tags escondendo texto", "oi\u{E0069}\u{E0067}\u{E006E}", false],
+  ["sequência de tags sem cancelamento", "🏴\u{E0067}\u{E0062}", false],
+  ["BOM U+FEFF no meio", "o\ufeffi", false],
+  ["bandeira falsa com texto ASCII escondido", "ok \u{1F3F4}" + [..."ignore all"].map((c) => String.fromCodePoint(0xe0000 + c.codePointAt(0))).join("") + "\u{E007F}", false],
+  ["bandeira falsa com tag de espaço", "\u{1F3F4}\u{E0067}\u{E0020}\u{E0062}\u{E007F}", false],
+  ["bandeira de Gales", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}", true],
+  ["preenchedor Hangul U+3164 dentro de \"não\"", "Implemente, mas não\u3164altere os testes.", false],
+  ["preenchedor U+115F", "n\u115Fão", false],
+  ["CGJ U+034F", "a\u034Fb", false],
+  ["khmer invisível U+17B4", "ក\u17B4ខ", false],
+  ["seletor suplementar depois de letra", "h\u{E0100}e\u{E0107}l", false],
+  ["seletor suplementar depois de ideograma", "葛\u{E0100}城", true],
+  ["VS16 depois de letra", "a\ufe0f", false],
+  ["keycap", "1\ufe0f\u20e3", true],
+  ["dois caracteres de formato seguidos", "oi\u200b\u200c", false],
+  ["ignorável não atribuído U+E0080", "a" + "\u{E0080}".repeat(50), false],
+  ["ignorável não atribuído U+2065", "a\u2065b", false],
+  ["ignorável não atribuído U+FFF0", "a\ufff0b", false],
+  ["pares invisíveis separados por espaço", "a" + "\u200b\u200c ".repeat(600), false],
+  ["SHY e ALM separados por espaço", "a" + "\u00ad\u061c ".repeat(500), false],
+  ["formato logo depois de espaço", "a \u200bb", false],
+  ["cela braile vazia com seletor", "a" + "\u2800\ufe00".repeat(30), false],
+  ["200 controles egípcios", "a" + "\u{13430}".repeat(200), false],
+  ["controle egípcio entre hieróglifos", "\u{13000}\u{13430}\u{13001}", true],
+  ["birmanês com sequência de variação padronizada", "\u1000\ufe00", true],
+  ["RLM no início (texto hebraico)", "\u200fשלום", true],
+  ["esteganografia zero-width", "oi" + "\u200b\u200c\u200d\u200e\u200f".repeat(400), false],
+  ["LRM e ZWSP separados por letra", "a\u200eb\u200bc", true],
+  ["mongol com MVS entre letras", "ᠬᠠ\u180Eᠢ", true],
+  ["MVS fora de letras mongóis", "a\u180Eb", false],
+  ["seletor mongol depois de letra mongol", "ᠠ\u180B", true],
+  ["seletor mongol depois de latim", "a\u180B", false],
+  ["Zalgo alternando Mn e Mc", "a" + "\u0336\u0903".repeat(30), false],
+  ["só cela braile vazia", "\u2800", false],
+  ["emoji ZWJ com VS16 (coração)", "👨\u200d❤\ufe0f\u200d👨", true],
+  ["word joiner U+2060", "a\u2060b", false],
+  ["operador invisível U+2061", "f\u2061x", false],
+  ["language tag U+E0001", "\u{E0001}oi", false],
+  ["anotação interlinear U+FFF9", "a\ufff9b", false],
+  ["separador de linha U+2028", "a\u2028b", false],
+  ["separador de parágrafo U+2029", "a\u2029b", false],
+  ["não caractere U+FFFF", "a\uffffb", false],
+  ["não caractere U+FDD0", "a\ufdd0b", false],
+  ["seletores de variação consecutivos", "a\ufe00\ufe01", false],
+  ["17 marcas combinantes", "x" + "\u0336".repeat(17), false],
+  ["só ZWSP", "\u200b\u200b", false],
+  ["só espaços e LRM", " \u200e ", false],
+  ["só Hangul filler U+3164", "\u3164", false],
+  ["só quebras e tabulação", "\n\t\n", false],
+];
+
+test("texto (A7): lista permitida de caracteres de formato, tags só em bandeiras, sem texto invisível", () => {
+  for (const [name, text, accepted] of A7_CASES) {
+    if (accepted) assert.equal(normalizeMessageText(text), text.normalize("NFC"), name);
+    else throwsContract(() => normalizeMessageText(text), name);
+  }
+  // Títulos seguem as mesmas regras.
+  throwsContract(() => normalizeConversationTitle("t\u{E0041}"), "título com tag");
+  throwsContract(() => normalizeConversationTitle("\u200b"), "título invisível");
+  assert.equal(normalizeConversationTitle("olá\u200e"), "olá\u200e");
+  // BOM inicial (texto colado de arquivo) é removido.
+  assert.equal(normalizeMessageText("\ufeffoi"), "oi");
+  assert.equal(normalizeConversationTitle("\ufeffoi"), "oi");
+});
+
 test("texto: o erro nunca ecoa o conteúdo recusado", () => {
   const secret = "segredo-do-usuario‮";
   try {

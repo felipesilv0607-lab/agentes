@@ -27,8 +27,14 @@ const event = (id: string) => ({
 });
 
 it(`V08: estágio + publicação de um lote de 11 eventos com o Event Store cheio tem mediana ≤ ${FORK_MEDIAN_LIMIT_MS} ms`, () => {
-  const store = createInMemoryEventStore({ maxEvents: 10_000 });
-  for (let i = 0; i < 9_989; i += 1) assert.equal(store.append(event(`t${i}`)).ok, true);
+  // Configuração do runtime com chat (A3): metade reservada ao planejamento; ambas as partes cheias.
+  const store = createInMemoryEventStore({ maxEvents: 10_000, planningReserve: 5_000 });
+  for (let i = 0; i < 5_000; i += 1) assert.equal(store.append(event(`t${i}`)).ok, true);
+  for (let i = 0; i < 4_989; i += 1) {
+    const filler = store.stageBatch([event(`p${i}`)]);
+    assert.ok(filler.ok);
+    filler.staged.publish();
+  }
   const batch = Array.from({ length: 11 }, (_, i) => event(`b${i}`));
   const times: number[] = [];
   for (let run = 0; run < 31; run += 1) {
