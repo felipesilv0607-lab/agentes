@@ -1,9 +1,11 @@
 import { defineConfig, searchForWorkspaceRoot } from "vite";
+import type { IncomingMessage } from "node:http";
 import type { Plugin, ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DASHBOARD_REQUEST_HEADER, isAllowedProxyRequest } from "./proxyGuard.ts";
+import { classifyProxyRequest, DASHBOARD_REQUEST_HEADER, withRedactedProxyErrors } from "./proxyGuard.ts";
+import type { ProxyDecision, ProxyGuardOptions } from "./proxyGuard.ts";
 
 const localSecurityHeaders = {
   "X-Content-Type-Options": "nosniff",
@@ -16,8 +18,19 @@ const dashboardRoot = path.dirname(fileURLToPath(import.meta.url));
 /** Contratos compartilhados (TypeScript puro), importados pelo dashboard. */
 const contractsDir = path.resolve(dashboardRoot, "../../packages/contracts/src");
 
-/** Prefixo do proxy local (mesma origem do Vite). Deve coincidir com `LOCAL_PROXY_PREFIX`. */
+/** Prefixo do proxy local (mesma origem do Vite). Deve coincidir com `LOCAL_PROXY_PREFIX` de `proxyGuard.ts`. */
 const LOCAL_PROXY_PREFIX = "/runtime-api";
+
+/**
+ * Estado da guarda no modo LOCAL: chat ligado no processo do Vite e porta real em que o
+ * servidor escuta (K9: a origem esperada vem daqui, nunca do `Host` recebido).
+ */
+const guardOptions: ProxyGuardOptions = { chatEnabled: false, port: undefined };
+/**
+ * Decisão tomada no `bypass`, que vê a URL original: no `proxyReq` o Vite já reescreveu
+ * `req.url` (sem o prefixo). Sem decisão registrada, nenhum token é injetado (falha fechada).
+ */
+const decisions = new WeakMap<IncomingMessage, ProxyDecision>();
 /** Contexto do proxy: regex (chave iniciada por ^), exige a barra depois do prefixo. */
 const LOCAL_PROXY_CONTEXT = "^/runtime-api/";
 const DEFAULT_RUNTIME_URL = "http://127.0.0.1:8787";
@@ -57,9 +70,16 @@ function runtimeTarget(raw: string | undefined): string {
  */
 function localRuntimeProxy(): Record<string, ProxyOptions> {
   const token = process.env.AGENTES_RUNTIME_TOKEN;
+  // Token de escrita do chat (ADR 0003, seção 5.5): também sem prefixo VITE_, só no servidor.
+  // Usado somente nas rotas de chat da lista fechada e no stream; nunca nas demais.
+  const writeToken = process.env.AGENTES_RUNTIME_CHAT_ENABLED === "true" ? process.env.AGENTES_RUNTIME_WRITE_TOKEN : undefined;
+  guardOptions.chatEnabled = Boolean(writeToken);
   const target = runtimeTarget(process.env.AGENTES_RUNTIME_URL);
   if (!token) {
     console.warn("[agentes] AGENTES_RUNTIME_TOKEN ausente: o runtime recusará as requisições do proxy (o dashboard mostrará o aviso).");
+  }
+  if (writeToken !== undefined && writeToken === token) {
+    throw new Error("AGENTES_RUNTIME_WRITE_TOKEN precisa ser diferente de AGENTES_RUNTIME_TOKEN");
   }
   return {
     // Regex ancorada com a barra: `/runtime-apiXYZ` NÃO é encaminhado (revisão
@@ -71,15 +91,23 @@ function localRuntimeProxy(): Record<string, ProxyOptions> {
       rewrite: (requestPath) => requestPath.replace(/^\/runtime-api(?=\/)/, ""),
       // Segunda barreira, no próprio proxy, com a mesma regra da guarda: pedido
       // não permitido não é encaminhado (404), mesmo que a guarda seja contornada.
-      bypass: (req) => (isAllowedProxyRequest(req) ? undefined : false),
+      bypass: (req) => {
+        const decision = classifyProxyRequest(req, guardOptions);
+        decisions.set(req, decision);
+        return decision.allowed ? undefined : false;
+      },
       configure(proxy) {
-        proxy.on("proxyReq", (proxyReq) => {
+        proxy.on("proxyReq", (proxyReq, req) => {
           // A origem já foi conferida por `localProxyGuard`; o runtime não recebe
           // Origin nem o cabeçalho de marcação do dashboard.
           proxyReq.removeHeader("origin");
           proxyReq.removeHeader(DASHBOARD_REQUEST_HEADER);
           proxyReq.removeHeader("cookie");
-          if (token) proxyReq.setHeader("authorization", `Bearer ${token}`);
+          proxyReq.removeHeader("authorization");
+          // Token escolhido pela mesma decisão da guarda: escrita só no chat e no stream.
+          const decision = decisions.get(req);
+          const chosen = decision?.allowed ? (decision.token === "write" ? writeToken : token) : undefined;
+          if (chosen) proxyReq.setHeader("authorization", `Bearer ${chosen}`);
         });
         // Se o runtime cair no meio de uma resposta (ex.: stream SSE), encerra a
         // conexão com o navegador. Sem isso o proxy mantém o stream aberto e o
@@ -110,18 +138,27 @@ function localProxyGuard(): Plugin {
     // `--host`, `0.0.0.0` ou IP de rede (revisão S2-04). Em `configResolved`,
     // antes de o Vite abrir watcher ou porta.
     configResolved(config) {
+      // K11: erros de proxy sem URL (IDs de conversa e de tarefa) nem pilha. O proxy do Vite usa
+      // este mesmo objeto `config.logger` ao registrar o erro; o nível de log continua valendo.
+      withRedactedProxyErrors(config.logger);
       const host = config.server.host;
       if (host !== undefined && !(typeof host === "string" && ["127.0.0.1", "localhost", "::1"].includes(host))) {
         throw new Error("modo runtime (fonte LOCAL): o servidor de desenvolvimento precisa escutar somente em loopback (não use --host)");
       }
     },
     configureServer(server) {
+      // K9: a porta real (inclusive com `--port` ou porta 0) define a origem esperada.
+      const updatePort = (): void => {
+        const address = server.httpServer?.address();
+        guardOptions.port = address && typeof address === "object" ? address.port : undefined;
+      };
+      server.httpServer?.on("listening", updatePort);
       // Sem caminho de montagem: a guarda olha TODA requisição cujo caminho
       // comece com /runtime-api, sem diferenciar caixa — um superconjunto do
       // que o proxy (regex `^/runtime-api/`) encaminha (revisão S2-01).
       server.middlewares.use((req, res, next) => {
         if (!(req.url ?? "").toLowerCase().startsWith(LOCAL_PROXY_PREFIX)) return next();
-        if (isAllowedProxyRequest(req)) return next();
+        if (classifyProxyRequest(req, guardOptions).allowed) return next();
         res.statusCode = 403;
         res.setHeader("content-type", "application/json; charset=utf-8");
         res.setHeader("cache-control", "no-store");

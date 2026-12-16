@@ -7,7 +7,8 @@
  * Falha (saída 1) se:
  * - o bundle contém o caminho do proxy local, o runtime em loopback ou o nome
  *   da variável do token (o modo LOCAL nunca entra em build);
- * - o valor de AGENTES_RUNTIME_TOKEN (se definido no ambiente) aparece em algum arquivo;
+ * - o valor de AGENTES_RUNTIME_TOKEN ou de AGENTES_RUNTIME_WRITE_TOKEN (se definidos no
+ *   ambiente) aparece em algum arquivo; o nome do token de escrita ou do flag do chat aparece (A2);
  * - a CSP não existe, contém `unsafe-inline`/`unsafe-eval`, ou o `connect-src`
  *   difere do esperado para o modo ('self' em DEMO; 'self' + origem dos dados em PUBLICADO).
  */
@@ -35,10 +36,11 @@ function files(dir) {
   });
 }
 
-const FORBIDDEN = ["/runtime-api", "x-agentes-dashboard", "AGENTES_RUNTIME_TOKEN", "AGENTES_ANTHROPIC_API_KEY", "AGENTES_OPENAI_API_KEY"];
+const FORBIDDEN = ["/runtime-api", "x-agentes-dashboard", "AGENTES_RUNTIME_TOKEN", "AGENTES_RUNTIME_WRITE_TOKEN", "AGENTES_RUNTIME_CHAT_ENABLED", "AGENTES_ANTHROPIC_API_KEY", "AGENTES_OPENAI_API_KEY"];
 /** Qualquer endereço de loopback com porta (revisão S-10), não só 127.0.0.1:8787. */
 const LOOPBACK_WITH_PORT = /(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}/;
 const token = process.env.AGENTES_RUNTIME_TOKEN;
+const writeToken = process.env.AGENTES_RUNTIME_WRITE_TOKEN;
 let textFiles = 0;
 for (const file of files(dist)) {
   if (!/\.(html|js|css|json|map|txt|svg)$/i.test(file)) continue;
@@ -49,6 +51,7 @@ for (const file of files(dist)) {
   const loopback = LOOPBACK_WITH_PORT.exec(text);
   if (loopback) problems.push(`${rel}: contém endereço de loopback (${loopback[0]})`);
   if (token && token.length >= 8 && text.includes(token)) problems.push(`${rel}: contém o valor do token do runtime`);
+  if (writeToken && writeToken.length >= 8 && text.includes(writeToken)) problems.push(`${rel}: contém o valor do token de escrita do chat`);
 }
 if (textFiles === 0) problems.push(`nenhum arquivo de texto em ${dist}`);
 
@@ -70,4 +73,4 @@ if (problems.length > 0) {
   console.error(`check-bundle (${mode}) FALHOU:\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
-console.log(`check-bundle (${mode}) ok: ${textFiles} arquivos verificados; connect-src conforme; sem proxy local, loopback ou token no bundle.`);
+console.log(`check-bundle (${mode}) ok: ${textFiles} arquivos verificados; connect-src conforme; sem proxy local, loopback ou tokens (leitura e escrita) no bundle.`);

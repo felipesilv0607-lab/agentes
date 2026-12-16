@@ -443,8 +443,11 @@ test("PUBLICADO: falha posterior mantém o último snapshot válido; histórico 
 test("S-01/S-02: guarda do proxy só aceita GET de mesma origem com o cabeçalho do dashboard", async () => {
   const { isAllowedProxyRequest } = await import("../proxyGuard.ts");
   const base = { host: "127.0.0.1:5173", "x-agentes-dashboard": "1" };
-  assert.equal(isAllowedProxyRequest({ method: "GET", headers: { ...base } }), true);
-  assert.equal(isAllowedProxyRequest({ method: "GET", headers: { ...base, "sec-fetch-site": "same-origin", origin: "http://127.0.0.1:5173" } }), true);
+  const url = "/runtime-api/api/status";
+  assert.equal(isAllowedProxyRequest({ method: "GET", url, headers: { ...base } }), true);
+  assert.equal(isAllowedProxyRequest({ method: "GET", url, headers: { ...base, "sec-fetch-site": "same-origin", origin: "http://127.0.0.1:5173" } }), true);
+  // Passo 8: sem URL (caminho desconhecido) a guarda falha fechada.
+  assert.equal(isAllowedProxyRequest({ method: "GET", headers: { ...base } }), false);
   const refused = [
     { method: "GET", headers: { host: "127.0.0.1:5173" } },
     { method: "GET", headers: { ...base, origin: "http://localhost:3000" } },
@@ -455,7 +458,7 @@ test("S-01/S-02: guarda do proxy só aceita GET de mesma origem com o cabeçalho
     { method: "GET", headers: { ...base, "x-agentes-dashboard": ["1", "1"] } },
     { method: "GET", headers: { "x-agentes-dashboard": "1" } },
   ];
-  for (const req of refused) assert.equal(isAllowedProxyRequest(req), false, JSON.stringify(req));
+  for (const req of refused) assert.equal(isAllowedProxyRequest({ ...req, url }), false, JSON.stringify(req));
 });
 
 test("S-04/C-05: linhas data: acumuladas sem fim de bloco também respeitam o limite", () => {
