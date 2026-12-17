@@ -188,7 +188,7 @@ Sequência mantida: Bloco 3 antes do Bloco 4. Detalhes de observabilidade e publ
 | R-02 — leitura permitida por padrão com lista de bloqueio incompleta | Médio hoje; alto com gateway ou executor | Aberto. O gateway não lê arquivos e não tem chamador; nenhum conteúdo do repositório chega a provedores |
 | R-03 — validação de caminho só léxica (links, hardlinks, TOCTOU) | Limitação; bloqueia executor | Aberto; nenhum executor foi criado |
 | R-04 — `cloneJson` descartava a chave `__proto__` (evento gravado ≠ validado) | Baixo | **Corrigido** com teste de regressão (`docs/observability-contracts.md`) |
-| R-05 — conexões ociosas ocupam vagas por ~30 s | Baixo | Avaliado, sem mudança: o runtime segue só em loopback; o dashboard usa 1 stream e o Publisher faz poucas requisições sequenciais |
+| R-05 — conexões ociosas ocupam vagas por ~30 s | Baixo | **Mitigado em 2026-12-16** (commit `e7c2a6a`; ADR 0003, seção 13.5): `connectionsCheckingInterval` de 2 s e `Connection: close` quando o corpo anunciado não foi lido; um processo local sem token ainda ocupa vagas por até ~10–12 s. Decisão anterior (Blocos 3 e 4), substituída por essa: "avaliado, sem mudança", porque o runtime segue só em loopback, o dashboard usa 1 stream e o Publisher faz poucas requisições sequenciais |
 | R-06 — corrida e hardlinks no carregador do catálogo | Baixo | Avaliado, sem mudança: a nova arquitetura não altera quem pode escrever no catálogo |
 
 A pendência A-M3 continua adiada por decisão humana e não corrigida; ela, R-01, R-02 e R-03 continuam sendo pré-requisitos para habilitar qualquer executor e para enviar conteúdo do repositório a provedores.

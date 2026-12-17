@@ -720,15 +720,15 @@ Preservados sem reconstrução: tokens visuais, componentes (`Icon`, `SourceBadg
 
 ### 12.1 Matriz da nova superfície
 
-> A coluna "Estado" reflete a revisão 6 (proposta). O estado implementado e testado de cada controle está na seção 13.5 e em `docs/dashboard-risk-assessment.md`, seção 10.
+> A coluna "Estado" reflete a revisão 6 (proposta). O estado implementado e testado de cada controle está na seção 13.5 e em `docs/dashboard-risk-assessment.md`, seção 10. Uma marca **[PROP]** que ficou nesta tabela **não** quer dizer que o controle falte no código: quer dizer que esta tabela não foi atualizada linha a linha. Atualização documental de 2026-12-17: só as linhas de superfície desligada, processos locais, token de escrita fora do proxy e clickjacking, porque o estado delas foi conferido no código ou nas decisões da seção 13.4; o estado anterior está entre parênteses.
 
 | Tema | Risco | Controle proposto | Estado |
 |---|---|---|---|
-| Superfície desligada por padrão | Escrita exposta sem intenção | `AGENTES_RUNTIME_CHAT_ENABLED=false`; desligado, nenhuma rota nova responde | **[PROP]** |
+| Superfície desligada por padrão | Escrita exposta sem intenção | `AGENTES_RUNTIME_CHAT_ENABLED=false`; desligado, nenhuma rota nova responde | **[IMPL]** (passo 7; `apps/runtime/src/config.ts`, só `true`/`false`, padrão `false`; antes [PROP]) |
 | Autenticação | Portador do token atual passaria a escrever ou ler conversas (inclusive o Publisher) | Token de escrita separado e diferente do de leitura, exigido em todas as rotas de chat e nos eventos SSE de chat (seção 5.5); tempo constante | **[PROP]** |
 | Autorização | Usuário único local | Escopos por token; sem autorização por usuário (limite documentado) | **[PROP]** |
 | CSRF / outras páginas | O proxy injeta o token | Lista fechada de rotas e métodos; caminho canônico (sem `//`, `\`, `%`, `.`/`..`); espaço de nomes do chat fora da lista recusado; `Content-Type: application/json`; `x-agentes-dashboard: 1`; `Host` e `Origin` fixos (`127.0.0.1:<porta>`, K9) nas rotas de chat e no stream com eventos de chat; `Sec-Fetch-Site: same-origin` **obrigatório** em POST; OPTIONS, HEAD e PUT recusados; testes no estilo S2-01 (`test/proxyGuard.test.ts`, `test/chatProxy.test.ts`) | **[IMPL]** (passo 8) |
-| Processos locais | Forjar cabeçalhos no proxy | Risco residual (seção 5.5); aceitação formal pendente (seção 13.3) | **Pendente** |
+| Processos locais | Forjar cabeçalhos no proxy | Risco residual (seção 5.5); aceitação formal pendente (seção 13.3) | **Aceito** em 2026-12-14 (H2, opção A, M8), com os reforços K9–K11 implementados no passo 8 (antes: Pendente) |
 | Origem / DNS rebinding | — | Caminho do proxy: `allowedHosts` do Vite + guarda (o runtime não recebe `Origin`, S-03). Cliente direto: `Host` e `Origin` (se presente) no runtime | **[IMPL]** |
 | Validação de payload | Corpo malicioso, JSON gigante, protótipo | Limite antes de ler; parser estrito; NFC; controles e bidi recusados | **[PROP]** |
 | Esgotamento | Enchente de mensagens | Rate limit, capacidades, invariante de idempotência, 503 em falha fechada | **[IMPL]** (R-05 mitigado em 2026-12-16; seção 13.5) |
@@ -740,8 +740,8 @@ Preservados sem reconstrução: tokens visuais, componentes (`Icon`, `SourceBadg
 | Prévia tomada como autorização | Execução baseada em decisão antiga | R14, seção 8 (`executable: false`) | **[PROP]** |
 | Publicação | Dados de planejamento no snapshot público | Seção 12.2 | **[PROP]** |
 | Logs | Conteúdo em logs | O runtime não registra texto, títulos nem IDs de conversa; só códigos de motivo em `stderr`. O servidor do Vite registrava a URL em erros de proxy (K11): no modo `runtime`, `withRedactedProxyErrors` troca as linhas `http/ws proxy (socket/bypass) error` por um texto fixo, sem URL, pilha nem objeto do erro. Limite: com `DEBUG=vite:proxy`, o depurador do Vite imprime a URL diretamente (não usar no modo LOCAL com conversas reais) | **[IMPL]** (passo 8) |
-| Token de escrita fora do proxy | Publisher ou outro processo herdando o token do shell | Publisher recusa iniciar com `AGENTES_RUNTIME_WRITE_TOKEN` no ambiente (K10); token definido só no processo do Vite | **[PROP]** (revisão 6) |
-| Clickjacking com chat DEMO no Pages | O artefato do Pages é o build DEMO (`deploy.yml`, "Verify bundle (DEMO, the published artifact)"; `README.md:19`). Com D4, o campo de chat do DEMO fica no site público, que não tem proteção contra enquadramento (meta CSP ignora `frame-ancestors`). A aceitação atual do risco supõe "site sem ações" (`dashboard-risk-assessment.md` §5, §8.6; N9) | Impacto avaliado como baixo (nada é gravado nem enviado; `connect-src 'self'`; orquestrador local na aba), mas a premissa de um risco aceito por humano muda (K12). Selo DEMO informando que o texto não sai da aba | **Pendente** (H6) |
+| Token de escrita fora do proxy | Publisher ou outro processo herdando o token do shell | Publisher recusa iniciar com `AGENTES_RUNTIME_WRITE_TOKEN` no ambiente (K10); token definido só no processo do Vite | **[IMPL]** (K10: `apps/publisher/src/config.ts:77`; o Vite só usa o token com o chat ligado, `apps/dashboard/vite.config.ts:75`; antes [PROP], revisão 6) |
+| Clickjacking com chat DEMO no Pages | O artefato do Pages é o build DEMO (`deploy.yml`, "Verify bundle (DEMO, the published artifact)"; `README.md:19`). Com D4, o campo de chat do DEMO fica no site público, que não tem proteção contra enquadramento (meta CSP ignora `frame-ancestors`). A aceitação atual do risco supõe "site sem ações" (`dashboard-risk-assessment.md` §5, §8.6; N9) | Impacto avaliado como baixo (nada é gravado nem enviado; `connect-src 'self'`; orquestrador local na aba), mas a premissa de um risco aceito por humano muda (K12). Selo DEMO informando que o texto não sai da aba | **Decidido** (H6, 2026-12-14): chat DEMO só local (`npm run dev`); nenhum build usa provedor de chat (`selectChatProvider.ts`: `UnavailableChatProvider`) e o item "Conversas" não aparece no Pages; a premissa "site sem ações" continua válida (antes: Pendente) |
 
 ### 12.2 Contratos de status e de snapshot público (D6, D7, Q2)
 
@@ -979,19 +979,21 @@ Cada passo termina com testes, typecheck e build verdes, sem regressão nos test
 - `README.md`: linhas 19 e 138 (a cena 3D já exibe os nove agentes; a linha 19 ainda diz "somente quatro agentes", K18), 24 e 274 (Bloco 5 dividido em 5A/5B).
 - ADR 0001: tabela de blocos (Bloco 5 dividido). ADR 0002, linha 182: eventos de planejamento da 5A não dependem de A-M3/R-01–R-03; eventos de execução continuam dependendo.
 
+**Situação em 2026-12-17 (conferida nos arquivos):** proposta **aplicada em parte** no passo 10 da 5A. Aplicados: `docs/roadmap.md` (linhas da cena 3D, 5A e 5B), `docs/project-map.md` (entrada da ADR 0003), `README.md` (linha 19 sem "quatro agentes"; linha 138; 5A/5B separados na tabela) e a tabela de blocos da ADR 0001. **Pendente:** ADR 0002, seção "Consequências", ainda diz que a 5A está "ainda não implementado"; a correção depende de autorização própria, porque a ADR 0002 não faz parte da correção documental D1–D4.
+
 ## 17. Riscos abertos
 
 | Risco | Situação |
 |---|---|
 | A-M3, R-01, R-02, R-03 | Abertos; bloqueiam a 5B e qualquer envio de conteúdo a provedores |
 | R-05 (conexões ociosas), R-06 (catálogo: corrida e hardlinks) | R-05 mitigado em 2026-12-16 (seção 13.5); R-06 aberto (baixo). Histórico: a 5A não amplia R-06; R-05 volta a importar com corpo em POST e deve ser reavaliado na revisão do passo 6. Detalhe técnico (revisão 6): os ~30 s vêm do intervalo padrão do Node (`connectionsCheckingInterval` = 30 s) em que `headersTimeout` (10 s) e `requestTimeout` (15 s) são verificados (`server.ts:125`); um processo local sem token pode ocupar as 128 vagas (`maxConnections`) renovando conexões, sem ler dados, e sem consumir baldes de rate limit (a autenticação vem antes). Opção a avaliar no passo 6: intervalo menor (ex.: 2–5 s). Decisão humana anterior: "avaliado, sem mudança" (ADR 0001) |
-| Processos locais via proxy (M8) | Não resolvível no modelo de máquina única; aceitação formal pendente (H2). Reforços propostos K9–K11 (seção 5.5); um processo local pelo proxy também pode esgotar os baldes globais de escrita e a capacidade (negação de serviço do chat, sem leitura de arquivos nem execução) |
-| Token de escrita herdado (K10) | Publisher ou outros processos iniciados no mesmo shell recebem o token; proposta: Publisher em falha fechada |
-| Chat DEMO no Pages (K12) | Muda a premissa da aceitação do clickjacking; pendente H6 |
+| Processos locais via proxy (M8) | Não resolvível no modelo de máquina única; **aceito formalmente em 2026-12-14 (H2, opção A)**, com os reforços K9–K11 implementados no passo 8 (seção 5.5). Continua: um processo local pelo proxy também pode esgotar os baldes globais de escrita e a capacidade (negação de serviço do chat, sem leitura de arquivos nem execução). Antes de H2: aceitação formal pendente |
+| Token de escrita herdado (K10) | Publisher ou outros processos iniciados no mesmo shell recebem o token. **Mitigado**: o Publisher falha fechado se `AGENTES_RUNTIME_WRITE_TOKEN` existir no ambiente dele, mesmo vazio (`apps/publisher/src/config.ts:77`). Outros processos do mesmo shell continuam podendo herdar o token (mesmo limite de M8). Antes: proposta |
+| Chat DEMO no Pages (K12) | **Decidido** (H6, 2026-12-14): chat DEMO só local (`npm run dev`); nenhum build inclui provedor de chat e o Pages não mostra "Conversas"; a premissa "site sem ações" da aceitação do clickjacking continua valendo. Antes: pendente H6 |
 | Nova superfície de escrita | Mitigada por flag desligado, token de escrita como escopo do chat, guarda do proxy, ordem de processamento, limites e revisão obrigatória antes das rotas |
-| Roteamento por vocabulário | Cobre os padrões das seções 7.5 e 7.9; fora deles, `clarification`. Falsos positivos conservadores aceitos: "sem pressa" → `clarification`; em mensagem `en`, "deploy" usado como substantivo → `forbidden`; `no` + termo em mensagem mista → `clarification`. Nenhum deles cria tarefa. Risco residual: padrão não previsto gerar plano mais amplo que o desejado (mitigação: o plano mostra termos, restrições e exclusões e nada é executado). Revisão 6: lacunas K4 (CI sem revisão de segurança quando o verbo é `implementar`/`corrigir`), K5 (negação de verbo desconhecido vira exclusão) e K6, pendentes em H1 |
-| Atomicidade em memória | Segura apenas sob as quatro condições da seção 4.2 e com `fork()` copiando cada estado de agregado (K7); custo ainda não medido **[HIP]** |
-| Base não versionada (A6) | 56 entradas fora de commit; ADRs 0002/0003 não rastreadas; `main` sem proteção nem verificação em PR (`dashboard-risk-assessment.md` §8.7) |
+| Roteamento por vocabulário | Cobre os padrões das seções 7.5 e 7.9; fora deles, `clarification`. Falsos positivos conservadores aceitos: "sem pressa" → `clarification`; em mensagem `en`, "deploy" usado como substantivo → `forbidden`; `no` + termo em mensagem mista → `clarification`. Nenhum deles cria tarefa. Risco residual: padrão não previsto gerar plano mais amplo que o desejado (mitigação: o plano mostra termos, restrições e exclusões e nada é executado). Revisão 6: lacunas K4 (CI sem revisão de segurança quando o verbo é `implementar`/`corrigir`), K5 (negação de verbo desconhecido vira exclusão) e K6, pendentes em H1. **Decididas em H1 (2026-12-14; seção 13.4)**; limitações restantes de vocabulário (L-7) na seção 13.5 |
+| Atomicidade em memória | Segura apenas sob as quatro condições da seção 4.2 e com `fork()` copiando cada estado de agregado (K7). Custo **medido** (V08, `apps/runtime/test/forkBenchmark.test.ts`): mediana ~4 ms com o Event Store cheio; limite fixado em mediana ≤ 50 ms. Antes: custo não medido [HIP] |
+| Base não versionada (A6) | **Resolvido** (H3): consolidação Git G1–G4 e proteção da `main` G6, Política A, ativa desde 2026-12-14 (`docs/roadmap.md`). Situação registrada na revisão 6: 56 entradas fora de commit; ADRs 0002/0003 não rastreadas; `main` sem proteção nem verificação em PR (`dashboard-risk-assessment.md` §8.7) |
 | Perda de histórico ao reiniciar | Aceita na 5A (D8, Q1), sempre explícita |
 | Revisões humanas pendentes dos Blocos 1–4 | Continuam pendentes; a 5A não as substitui |
 
@@ -1047,6 +1049,13 @@ Fontes: auditoria arquitetural e auditoria complementar de 2026-11-26, por leitu
 
 Descartado: nenhum achado da auditoria anterior se mostrou falso; M9 foi reformulado (a validação de `Origin` no runtime existe para clientes diretos e falta só no caminho do proxy).
 
+**Atualização de 2026-12-17 (só documental; a coluna "Disposição" acima fica como registro da revisão 5):**
+- **A6:** resolvido por H3 (G1–G4; seção 13.4).
+- **M8:** aceito formalmente em H2 (opção A), com K9–K11 implementados no passo 8.
+- **B10:** aplicado em parte; o que falta está em 16.3 (ADR 0002, "Consequências").
+- **N8:** resolvido; a `main` está protegida (Política A, G6) desde 2026-12-14, com os checks `verify-and-build` e `scope-checker-tests` obrigatórios em PR.
+- **N9:** resolvido por H6; chat DEMO só local e nenhum build com chat.
+
 ### 18.2 Revisão 6 (2026-11-27)
 
 Fonte: auditoria final antes da 5A, por leitura integral desta ADR e do código, com execução local dos mesmos testes e builds do CI (resultados no relatório `adr-0003-revisao-tecnica.md`). Feita pelo mesmo modelo que escreveu as revisões anteriores: **não é revisão independente** e não substitui H5. "Corrigido na ADR" significa corrigido no texto; nada está implementado.
@@ -1074,3 +1083,8 @@ Fonte: auditoria final antes da 5A, por leitura integral desta ADR e do código,
 | K19 | Média (governança) | Arquivos sensíveis criados nos Blocos 3/4 e previstos na 5A fora de `GOVERNANCE_GLOBS` (além das lacunas A-M3) | `engine.ts:48-66`; seção 16.2 | Proposta no relatório (H4); **sem alteração** de permissões |
 
 Verificado sem achado: as referências de linha das seções 1, 12.2 e 18.1 (`api.ts:24`, `publicSnapshot.ts:22,127-132`, `collect.ts:87`, `RuntimeAgentProvider.ts:160,220-225`, `health.ts:51`, `VirtualOffice.tsx:30-34,76-79,216-222`, `officeLayout.ts:37`, `vite.config.ts:79`, `engine.ts:27`, `eventStore.ts:81-87`, `contracts-package.test.mjs:148`, `server.test.ts:93`, `status.test.ts:28`); os IDs D1–D8, Q1–Q4, H1–H5, R1–R17, A1–A6, M1–M15, B1–B11, N1–N9, E1–E19 e T01–T42 são únicos; as referências T de 18.1 apontam para casos existentes; os 61 casos E/T foram conferidos à mão contra as regras 7.2–7.6 e são coerentes com elas, exceto T34, que depende de K2.
+
+**Atualização de 2026-12-17 (só documental; a coluna "Disposição" acima fica como registro da revisão 6):**
+- **K2–K6:** decididos em H1 (2026-12-14; seção 13.4: K2 e K3 como descritos, K4 opção (c), K5 opção (b), K6 opção (b)) e implementados no orquestrador com testes (passo 4).
+- **K12:** decidido em H6; chat DEMO só local.
+- **K19:** continua sem alteração; faz parte de A-M3, que segue adiado.

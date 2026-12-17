@@ -182,7 +182,9 @@ Verificado via API em 19/11/2026: a branch `main` **não tem proteção**, e o w
 
 Necessário, conforme `standards/SECURITY-BASELINE.md` §3.15 ("Proteger branches", "Exigir revisão para alterações sensíveis"). Também verificado via API: o repositório aceita rulesets (`GET /repos/{owner}/{repo}/rulesets` retornou `[]`) e nenhum está configurado.
 
-#### Pré-requisito: verificação em Pull Requests (ainda não existe)
+#### Pré-requisito: verificação em Pull Requests (registro de 19/11/2026; superado em 2026-12-14)
+
+> Situação atual: as verificações já rodam em Pull Requests (`verify-and-build` e `scope-checker-tests`, jobs do `deploy.yml`) e são obrigatórias na `main` (atualização de 2026-12-14 no início desta seção). O workflow separado e o ruleset descritos abaixo não foram necessários: a proteção adotada foi a proteção de branch (Política A). O texto abaixo fica como registro.
 
 A regra de verificações obrigatórias exige informar o **nome** de uma verificação. Hoje nenhuma verificação roda em Pull Requests, então essa regra não pode ser configurada corretamente antes deste passo:
 
@@ -225,13 +227,13 @@ Pendências após o primeiro deploy real (run `44734910260`):
 - validar visualmente o site publicado em navegador (cena 3D e ausência de violações da CSP);
 - realizar o teste com leitor de tela real (NVDA);
 - executar o teste ponta a ponta do sandbox read-only dos subagentes revisores;
-- aplicar a governança da `main` (verificação em Pull Requests e ruleset `protect-main`);
+- aplicar a governança da `main` (verificação em Pull Requests e ruleset `protect-main`) — **concluído em 2026-12-14** por proteção de branch (Política A; seção 8.7);
 - decidir sobre a proteção contra clickjacking, que exige hospedagem com cabeçalhos ou proxy/CDN;
 - concluir a revisão independente de segurança completa.
 
 Nenhum commit, push ou deploy deve ser realizado sem autorização explícita.
 
-## 9. Atualização de 2026-11-24: fontes de dados reais (Bloco 4 e ADR 0002)
+## 9A. Atualização de 2026-11-24: fontes de dados reais (Bloco 4 e ADR 0002)
 
 A seção 1 descreve a fase F0. Desde 2026-11-24 o dashboard tem três fontes, sempre identificadas na interface: **DEMO** (padrão do build e do site atual do Pages), **LOCAL** (somente `npm run dev:local`, via proxy do Vite em 127.0.0.1) e **PUBLICADO** (build com `--mode published`, lendo o repositório público de dados). Avaliação completa, alternativas e riscos residuais: `docs/architecture/adr-0002-observabilidade-e-publicacao.md`.
 

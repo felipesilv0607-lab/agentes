@@ -1,4 +1,4 @@
-# Roadmap — estado real (2026-12-14)
+# Roadmap — estado real (2026-12-17; Bloco 5A até a estabilização de 2026-12-16)
 
 Legenda: **Implementado e testado** = código com testes automatizados executados; o local de execução é indicado. **CI remoto** = executado no GitHub Actions. **Bloqueado** = depende de decisão ou correção ainda não aprovada.
 
