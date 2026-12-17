@@ -267,6 +267,8 @@ function makeRepo(t, { withChecker = true, catalogSuffix = "", governanceSource 
   gitIn(dir, "commit", "-q", "-m", "base");
   writeIn(dir, "ignorado/pre.txt", "ignorado pre-existente\n"); // ignorado antes da tarefa
   writeIn(dir, "apps/dashboard/node_modules/pkg/index.js", "dependencia\n"); // exclusão técnica
+  // Checkout real: dependências do runtime instaladas (governança `**/node_modules/**` não pode recusar o snapshot).
+  writeIn(dir, "apps/runtime/node_modules/@types/node/index.d.ts", "tipos\n");
   return { dir, outside, base: gitIn(dir, "rev-parse", "HEAD") };
 }
 

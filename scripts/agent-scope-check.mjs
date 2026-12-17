@@ -35,7 +35,7 @@
  * Saída: 0 = sem violações; 1 = violações; 2 = erro ou resultado ambíguo (falha fechada).
  *
  * Exclusões técnicas (lista exata em EXCLUDED_DIRS e EXCLUDED_FILES):
- * node_modules na raiz e em apps/dashboard, apps/dashboard/dist e
+ * node_modules na raiz, em apps/dashboard e em apps/runtime, apps/dashboard/dist e
  * apps/dashboard/tsconfig.tsbuildinfo. Um link simbólico ou junction nesses
  * caminhos ainda é detectado.
  * Depois de tarefas de agentes, reinstale dependências com `npm ci` antes de
@@ -142,7 +142,9 @@ export function parseGovernanceSource(source) {
 export const effectiveProtectedPaths = (governance) => [...new Set([...PROTECTED_PATHS, ...governance])];
 
 /** Diretórios recriáveis não inventariados (somente nestes caminhos exatos). */
-export const EXCLUDED_DIRS = ["node_modules", "apps/dashboard/node_modules", "apps/dashboard/dist"];
+// apps/runtime/node_modules: instalado pelo CI (`npm ci --ignore-scripts`); sem ele na lista, a governança
+// `**/node_modules/**` recusaria todo snapshot num checkout com as dependências do runtime.
+export const EXCLUDED_DIRS = ["node_modules", "apps/dashboard/node_modules", "apps/runtime/node_modules", "apps/dashboard/dist"];
 /** Arquivos de build recriáveis não inventariados (somente estes caminhos exatos). */
 export const EXCLUDED_FILES = ["apps/dashboard/tsconfig.tsbuildinfo"];
 export const TECHNICAL_EXCLUSIONS = [...EXCLUDED_DIRS.map((dir) => `${dir}/**`), ...EXCLUDED_FILES];
