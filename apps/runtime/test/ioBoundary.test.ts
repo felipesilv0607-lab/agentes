@@ -76,7 +76,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
-  "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn", "spawnSync"] },
+  "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:fs": ["statSync"], "node:path": ["default:path"] },
   // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
   "apps/runtime/src/workspace/gitTree.ts": { "node:child_process": ["spawnSync"] },
   // Exportação para diretório novo fora do repositório (criação com wx; remoção sem seguir links).

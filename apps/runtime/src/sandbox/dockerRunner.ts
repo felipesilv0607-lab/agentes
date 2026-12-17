@@ -19,7 +19,9 @@
  * fica em `/tmp` dentro do contêiner e é descartada (S16).
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
+import path from "node:path";
 
 import { readTar, TarError } from "./tar.ts";
 import type { TarReadLimits, TarReadResult } from "./tar.ts";
@@ -204,39 +206,138 @@ function dockerEnv(): Record<string, string> {
  */
 const DOCKER_GLOBAL = ["--context", "default"] as const;
 
-function docker(args: readonly string[], timeoutMs = 60_000): { status: number | null; stdout: string } {
-  const result = spawnSync("docker", [...DOCKER_GLOBAL, ...args], { env: dockerEnv(), encoding: "utf8", timeout: timeoutMs, windowsHide: true, shell: false, maxBuffer: 1024 * 1024 });
-  return { status: result.error ? null : result.status, stdout: typeof result.stdout === "string" ? result.stdout : "" };
+export interface ProcessResult {
+  /** Código de saída; `null` = falha ao iniciar, tempo-limite ou encerrado por sinal. */
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly timedOut: boolean;
+}
+
+/**
+ * Executa um processo SEM bloquear o event loop (nenhuma chamada síncrona no
+ * Sandbox Runner). Argumentos como lista, sem shell. No tempo-limite o processo
+ * é derrubado (SIGKILL) e o resultado sai com `status: null`; a Promise sempre
+ * termina, mesmo que o processo não feche os pipes. stdout acima de `maxBytes`
+ * é descartado e o resultado também sai com `status: null` (falha fechada).
+ * Exportada SÓ para teste com o próprio `node`, sem Docker: nenhum outro módulo
+ * de `apps/runtime/src` pode importá-la (teste em `sandboxRunner.test.ts`, achado B1).
+ */
+export function runProcess(file: string, args: readonly string[], options: { readonly timeoutMs: number; readonly maxBytes?: number; readonly env?: Record<string, string> }): Promise<ProcessResult> {
+  const maxBytes = options.maxBytes ?? 1024 * 1024;
+  return new Promise((resolve) => {
+    let settled = false;
+    let size = 0;
+    let overflow = false;
+    let timedOut = false;
+    const chunks: Buffer[] = [];
+    let child: ReturnType<typeof spawn>;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(Object.freeze({ status: overflow || timedOut ? null : status, stdout: Buffer.concat(chunks).toString("utf8"), timedOut }));
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // já encerrado
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(null);
+    }, options.timeoutMs);
+    try {
+      child = spawn(file, [...args], { env: options.env ?? dockerEnv(), windowsHide: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    } catch {
+      clearTimeout(timer);
+      settled = true;
+      resolve(Object.freeze({ status: null, stdout: "", timedOut: false }));
+      return;
+    }
+    child.stdout?.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        overflow = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr?.resume();
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/**
+ * Caminho ABSOLUTO do cliente Docker, procurado só em diretórios absolutos do
+ * PATH (nunca no diretório atual nem em entrada relativa; no Windows, só
+ * `docker.exe`, nunca `.com`/`.bat`/`.cmd`). Achado B2 da revisão de 2026-12-17:
+ * com `shell: false`, o Windows procuraria primeiro no diretório atual.
+ * Ausente → `null` (falha fechada); não guarda o resultado negativo.
+ */
+let dockerBinary: string | undefined;
+function resolveDockerBinary(): string | null {
+  if (dockerBinary !== undefined) return dockerBinary;
+  const name = process.platform === "win32" ? "docker.exe" : "docker";
+  for (const dir of (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")) {
+    if (dir === "" || !path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, name);
+    try {
+      if (statSync(candidate).isFile()) {
+        dockerBinary = candidate;
+        return candidate;
+      }
+    } catch {
+      // não existe neste diretório
+    }
+  }
+  return null;
+}
+
+async function docker(args: readonly string[], timeoutMs = 60_000): Promise<ProcessResult> {
+  const binary = resolveDockerBinary();
+  if (binary === null) return Object.freeze({ status: null, stdout: "", timedOut: false });
+  return runProcess(binary, [...DOCKER_GLOBAL, ...args], { timeoutMs });
 }
 
 /** O motor está disponível e a imagem fixada existe localmente (sem pull). */
-export function sandboxAvailable(image: string): boolean {
+export async function sandboxAvailable(image: string): Promise<boolean> {
   if (!IMAGE_PATTERN.test(image)) return false;
-  return docker(["image", "inspect", "--format", "{{.Id}}", image]).status === 0;
+  return (await docker(["image", "inspect", "--format", "{{.Id}}", image])).status === 0;
 }
 
 /** S18: remove contêineres do sandbox que sobraram (reinício do runtime). Retorna quantos. */
-export function removeOrphanSandboxes(): number {
-  const list = docker(["ps", "--all", "--quiet", "--filter", `label=${SANDBOX_LABEL}`]);
+export async function removeOrphanSandboxes(): Promise<number> {
+  const list = await docker(["ps", "--all", "--quiet", "--filter", `label=${SANDBOX_LABEL}`]);
   if (list.status !== 0) throw new SandboxError("engine-unavailable");
   const ids = list.stdout.split(/\s+/).filter((id) => /^[0-9a-f]{12,64}$/.test(id));
-  for (const id of ids) docker(["rm", "--force", "--volumes", id]);
-  return ids.length;
+  // Conta só remoções confirmadas (achado B3). Chamar apenas na inicialização, antes de a fila aceitar trabalho:
+  // removeria também um contêiner em execução.
+  let removed = 0;
+  for (const id of ids) if ((await docker(["rm", "--force", "--volumes", id])).status === 0) removed += 1;
+  return removed;
 }
 
 export async function runInSandbox(request: SandboxRequest): Promise<SandboxResult> {
   if (request.enabled !== true) throw new SandboxError("execution-disabled");
   const args = buildCreateArgs(request.image, request.command, request.limits);
   if (!Number.isSafeInteger(request.maxOutputBytes) || request.maxOutputBytes <= 0) throw new SandboxError("invalid-limits");
-  if (!sandboxAvailable(request.image)) throw new SandboxError("image-unavailable");
+  if (!(await sandboxAvailable(request.image))) throw new SandboxError("image-unavailable");
   const started = Date.now();
-  const created = docker(args);
+  const created = await docker(args);
   const id = created.stdout.trim();
   if (created.status !== 0 || !/^[0-9a-f]{64}$/.test(id)) throw new SandboxError("engine-failed");
 
   try {
     const run = await new Promise<{ stdout: Buffer; overflow: boolean; timedOut: boolean; spawnFailed: boolean; forced: boolean }>((resolve) => {
-      const child = spawn("docker", [...DOCKER_GLOBAL, "start", "--attach", "--interactive", id], { env: dockerEnv(), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+      const binary = resolveDockerBinary();
+      if (binary === null) {
+        resolve({ stdout: Buffer.alloc(0), overflow: false, timedOut: false, spawnFailed: true, forced: false });
+        return;
+      }
+      const child = spawn(binary, [...DOCKER_GLOBAL, "start", "--attach", "--interactive", id], { env: dockerEnv(), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let size = 0;
       let overflow = false;
@@ -257,8 +358,8 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
       // `engine-failed`: a Promise sempre termina e o `finally` sempre remove.
       const stop = (): void => {
         if (guard !== undefined) return;
-        const killer = spawn("docker", [...DOCKER_GLOBAL, "kill", id], { env: dockerEnv(), windowsHide: true, shell: false, stdio: "ignore" });
-        killer.on("error", () => {});
+        // `docker kill` também com tempo-limite (nunca fica órfão).
+        void docker(["kill", id], 15_000);
         guard = setTimeout(() => {
           forced = true;
           child.kill("SIGKILL");
@@ -295,7 +396,7 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
     let agentExitCode: number | null = null;
     const done = (status: SandboxStatus, output: TarReadResult | null = null): SandboxResult => Object.freeze({ status, agentExitCode, output, durationMs });
     if (run.spawnFailed || run.forced) return done("engine-failed");
-    const state = docker(["inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}}", id]);
+    const state = await docker(["inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}}", id]);
     const [oomText, exitText] = state.stdout.trim().split(" ");
     if (state.status !== 0) return done("engine-failed");
     if (oomText === "true") return done("memory-limit");
@@ -317,6 +418,7 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
     if (agentExitCode === 137) return done("timeout");
     return done(agentExitCode === 0 ? "completed" : "agent-failed", output);
   } finally {
-    docker(["rm", "--force", "--volumes", id]);
+    // Remoção sempre tentada; se o motor não responder, o contêiner rotulado é removido depois por removeOrphanSandboxes (S18).
+    await docker(["rm", "--force", "--volumes", id]);
   }
 }

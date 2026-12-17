@@ -5,9 +5,11 @@
  */
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 
-import { buildCreateArgs, DEFAULT_SANDBOX_LIMITS, parseFramedOutput, runInSandbox, SandboxError, WRAPPER } from "../src/sandbox/dockerRunner.ts";
+import { buildCreateArgs, DEFAULT_SANDBOX_LIMITS, parseFramedOutput, runInSandbox, runProcess, SandboxError, WRAPPER } from "../src/sandbox/dockerRunner.ts";
 
 const IMAGE = `node@sha256:${"a".repeat(64)}`;
 const code = async (fn: () => unknown): Promise<string> => {
@@ -107,4 +109,44 @@ test("enquadramento: só aceita saída que começa e termina com o MESMO nonce; 
   assert.equal(parseFramedOutput(Buffer.from(`AGENTES-BEGIN ${n}\n`)), null, "sem trailer");
   assert.equal(parseFramedOutput(Buffer.alloc(0)), null);
   assert.equal(parseFramedOutput(frame(n.toUpperCase(), "0")), null);
+});
+
+test("runProcess: nunca bloqueia o event loop, derruba no tempo-limite, limita a saída e falha fechada", async () => {
+  const node = process.execPath;
+  const env = { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "" };
+  // Processo que não termina: tempo-limite derruba e devolve status null; o event loop segue rodando.
+  let ticks = 0;
+  const ticker = setInterval(() => (ticks += 1), 10);
+  const started = Date.now();
+  const hung = await runProcess(node, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 300, env });
+  clearInterval(ticker);
+  assert.equal(hung.status, null);
+  assert.equal(hung.timedOut, true);
+  assert.ok(Date.now() - started < 5000);
+  assert.ok(ticks >= 5, `event loop bloqueado (ticks=${ticks})`);
+  // Sucesso normal.
+  const ok = await runProcess(node, ["-e", "process.stdout.write('ola')"], { timeoutMs: 10_000, env });
+  assert.deepEqual({ status: ok.status, stdout: ok.stdout, timedOut: ok.timedOut }, { status: 0, stdout: "ola", timedOut: false });
+  // Código de saída diferente de zero é repassado.
+  assert.equal((await runProcess(node, ["-e", "process.exit(3)"], { timeoutMs: 10_000, env })).status, 3);
+  // Saída acima do teto: status null (falha fechada) e nada além do teto guardado.
+  const big = await runProcess(node, ["-e", "process.stdout.write('x'.repeat(200000))"], { timeoutMs: 10_000, maxBytes: 1000, env });
+  assert.equal(big.status, null);
+  assert.ok(big.stdout.length <= 1000);
+  // Binário inexistente: status null, sem exceção.
+  assert.equal((await runProcess("binario-inexistente-agentes", [], { timeoutMs: 5000, env })).status, null);
+});
+
+test("runProcess não é usado por nenhum outro módulo do runtime (executor genérico fica restrito ao runner)", () => {
+  const root = path.resolve(import.meta.dirname, "../src");
+  const offenders: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts") && !full.endsWith(path.join("sandbox", "dockerRunner.ts")) && /\brunProcess\b/.test(readFileSync(full, "utf8"))) offenders.push(full);
+    }
+  };
+  walk(root);
+  assert.deepEqual(offenders, []);
 });

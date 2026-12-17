@@ -85,8 +85,8 @@ const leftovers = (): number => {
   return list.stdout.split(/\s+/).filter(Boolean).length;
 };
 
-test("pré-condição: Docker em execução e imagem fixada presente (sem pull)", () => {
-  assert.equal(sandboxAvailable(SANDBOX_TEST_IMAGE), true, "inicie o Docker e obtenha a imagem fixada antes de rodar esta suíte");
+test("pré-condição: Docker em execução e imagem fixada presente (sem pull)", async () => {
+  assert.equal(await sandboxAvailable(SANDBOX_TEST_IMAGE), true, "inicie o Docker e obtenha a imagem fixada antes de rodar esta suíte");
 });
 
 test("I01–I04, I11–I13: sem rede, sem socket, dispositivos mínimos, sem privilégios, sem .git, sem montagem nem variáveis do host", async () => {
@@ -191,10 +191,10 @@ test("D5 (fumaça, não prova a ausência de corrida): processos em segundo plan
   assert.equal(leftovers(), 0);
 });
 
-test("I18 (parcial): contêineres órfãos do sandbox são removidos na inicialização", () => {
+test("I18 (parcial): contêineres órfãos do sandbox são removidos na inicialização", async () => {
   const created = spawnSync("docker", ["create", "--network", "none", "--label", SANDBOX_LABEL, SANDBOX_TEST_IMAGE, "true"], { encoding: "utf8", windowsHide: true });
   assert.equal(created.status, 0, created.stderr);
-  assert.ok(removeOrphanSandboxes() >= 1);
+  assert.ok((await removeOrphanSandboxes()) >= 1);
   assert.equal(leftovers(), 0);
 });
 
