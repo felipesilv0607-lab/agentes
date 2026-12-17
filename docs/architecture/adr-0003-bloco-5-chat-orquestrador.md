@@ -979,7 +979,10 @@ Cada passo termina com testes, typecheck e build verdes, sem regressão nos test
 - `README.md`: linhas 19 e 138 (a cena 3D já exibe os nove agentes; a linha 19 ainda diz "somente quatro agentes", K18), 24 e 274 (Bloco 5 dividido em 5A/5B).
 - ADR 0001: tabela de blocos (Bloco 5 dividido). ADR 0002, linha 182: eventos de planejamento da 5A não dependem de A-M3/R-01–R-03; eventos de execução continuam dependendo.
 
-**Situação em 2026-12-17 (conferida nos arquivos):** proposta **aplicada em parte** no passo 10 da 5A. Aplicados: `docs/roadmap.md` (linhas da cena 3D, 5A e 5B), `docs/project-map.md` (entrada da ADR 0003), `README.md` (linha 19 sem "quatro agentes"; linha 138; 5A/5B separados na tabela) e a tabela de blocos da ADR 0001. **Pendente:** ADR 0002, seção "Consequências", ainda diz que a 5A está "ainda não implementado"; a correção depende de autorização própria, porque a ADR 0002 não faz parte da correção documental D1–D4.
+**Situação em 2026-12-17 (conferida nos arquivos):** proposta **aplicada integralmente**.
+- No passo 10 da 5A foram aplicados: `docs/roadmap.md` (linhas da cena 3D, 5A e 5B), `docs/project-map.md` (entrada da ADR 0003), `README.md` (linha 19 sem "quatro agentes"; linha 138; 5A/5B separados na tabela) e a tabela de blocos da ADR 0001.
+- Faltava a ADR 0002, seção "Consequências", que ainda dizia que a 5A estava "ainda não implementado". Na correção documental D1–D4 (`3da40c8`), esse item ficou registrado como pendente, porque a ADR 0002 estava fora daquele escopo.
+- A correção foi concluída com autorização própria no commit `9ced4d4`: o texto anterior foi preservado e a nota nova registra a 5A implementada e a falha fechada do Publisher.
 
 ## 17. Riscos abertos
 
@@ -1052,7 +1055,7 @@ Descartado: nenhum achado da auditoria anterior se mostrou falso; M9 foi reformu
 **Atualização de 2026-12-17 (só documental; a coluna "Disposição" acima fica como registro da revisão 5):**
 - **A6:** resolvido por H3 (G1–G4; seção 13.4).
 - **M8:** aceito formalmente em H2 (opção A), com K9–K11 implementados no passo 8.
-- **B10:** aplicado em parte; o que falta está em 16.3 (ADR 0002, "Consequências").
+- **B10:** resolvido; a proposta da seção 16.3 foi aplicada integralmente. O último item, a seção "Consequências" da ADR 0002, foi corrigido em `9ced4d4`. Na correção D1–D4 (`3da40c8`), ele havia sido registrado como pendente.
 - **N8:** resolvido; a `main` está protegida (Política A, G6) desde 2026-12-14, com os checks `verify-and-build` e `scope-checker-tests` obrigatórios em PR.
 - **N9:** resolvido por H6; chat DEMO só local e nenhum build com chat.
 
