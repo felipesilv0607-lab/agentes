@@ -90,6 +90,8 @@ export async function collect(config: PublisherConfig, fetchImpl: FetchLike = (i
   if (state.agents.map((agent) => agent.id).join(",") !== catalogIds.join(",")) throw new PublisherError("estado e catálogo do runtime divergem");
 
   const statusRaw = await getJson(config, fetchImpl, "/api/status");
+  // Seção 12.2 (V21): status 2.0 = chat ativo no runtime; falha fechada com a mensagem fixa.
+  if (statusRaw && typeof statusRaw === "object" && (statusRaw as { schemaVersion?: unknown }).schemaVersion === "2.0") throw new PublisherError(PLANNING_UNAVAILABLE);
   const status = validated("/api/status", () => parseRuntimeStatus(statusRaw));
 
   const events: StoredEventDto[] = [];

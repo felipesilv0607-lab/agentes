@@ -66,13 +66,18 @@ function MessageBubble({ message, sourceLabel }: { message: MessageDto; sourceLa
  * Tela de conversas (ADR 0003, seção 10). O orquestrador é um componente determinístico de
  * planejamento, não um agente: ele só propõe quais dos nove agentes fariam cada passo.
  */
+/** Alvo de foco para "a conversa que for criada". */
+const NEW_CONVERSATION = "#nova";
+
 export function ChatPanel({ chat }: { chat: ChatState }) {
   // Rascunho por conversa (N10): texto pensado para A nunca é enviado em B.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = chat.activeConversationId ?? "";
   const draft = drafts[draftKey] ?? "";
   // Foco só depois de uma ação explícita (criar ou escolher conversa), nunca ao abrir a aba (N9).
-  const focusRequested = useRef(false);
+  // Foco pedido para uma conversa específica (ou para a que for criada); limpo se a ação não mudar
+  // a conversa aberta, para uma troca posterior não pedida nunca mover o foco (N9; 3ª revisão, B8).
+  const focusTarget = useRef<string | null>(null);
   const [filter, setFilter] = useState<"all" | TaskState>("all");
   const [scope, setScope] = useState<"conversation" | "all">("conversation");
   const logRef = useRef<HTMLDivElement>(null);
@@ -94,8 +99,9 @@ export function ChatPanel({ chat }: { chat: ChatState }) {
   }, [chat.messages.length]);
 
   useEffect(() => {
-    if (focusRequested.current && chat.activeConversationId !== null) {
-      focusRequested.current = false;
+    const target = focusTarget.current;
+    if (target !== null && chat.activeConversationId !== null && (target === NEW_CONVERSATION || target === chat.activeConversationId)) {
+      focusTarget.current = null;
       inputRef.current?.focus();
     }
   }, [chat.activeConversationId]);
@@ -187,8 +193,11 @@ export function ChatPanel({ chat }: { chat: ChatState }) {
               type="button"
               className="button-primary chat-new"
               onClick={() => {
-                focusRequested.current = true;
-                void chatProvider.createConversation();
+                const before = chatProvider.getState().activeConversationId;
+                focusTarget.current = NEW_CONVERSATION;
+                void chatProvider.createConversation().finally(() => {
+                  if (chatProvider.getState().activeConversationId === before) focusTarget.current = null;
+                });
               }}
               disabled={!available}
             >
@@ -207,8 +216,14 @@ export function ChatPanel({ chat }: { chat: ChatState }) {
                         className={`chat-conversation${active ? " is-active" : ""}`}
                         aria-current={active ? "true" : undefined}
                         onClick={() => {
-                          focusRequested.current = true;
-                          void chatProvider.selectConversation(conversation.id);
+                          if (conversation.id === chatProvider.getState().activeConversationId) {
+                            inputRef.current?.focus();
+                            return;
+                          }
+                          focusTarget.current = conversation.id;
+                          void chatProvider.selectConversation(conversation.id).finally(() => {
+                            if (chatProvider.getState().activeConversationId !== conversation.id) focusTarget.current = null;
+                          });
                         }}
                       >
                         <strong>{conversation.title ?? "Conversa sem título"}</strong>

@@ -45,6 +45,16 @@ export const PENDING_MAX_AGE_MS = 14 * 60 * 1000;
 const INVALID_EVENT_RELOAD_MS = 5_000;
 const seg = encodeURIComponent;
 
+interface Pending {
+  conversationId: string;
+  text: string;
+  key: string;
+  createdAtMs: number;
+}
+
+/** Envio sem confirmação (rede ou proxy sem código do runtime): pode ter sido gravado (M1, 3ª revisão). */
+export const UNCONFIRMED_SEND = "Sem confirmação do runtime: a mensagem pode ter sido gravada. Use “Tentar de novo” (não duplica) ou confira o histórico.";
+
 /** Páginas por listagem: conversas (≤ 50) e mensagens (≤ 500) cabem; tarefas até 1 000. */
 const MAX_PAGES = 10;
 const MAX_TASK_PAGES = 20;
@@ -157,7 +167,11 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
    * Envio sem resposta: texto e chave, para repetir de forma idempotente. Existe enquanto o
    * envio está em voo e depois de uma falha SEM resposta; some com resposta (aceito ou recusado).
    */
-  #pending: { conversationId: string; text: string; key: string; createdAtMs: number } | null = null;
+  /**
+   * Envios sem resposta, POR CONVERSA (3ª revisão, M1): enviar em outra conversa não apaga o
+   * pendente desta; voltar e repetir o mesmo texto usa a mesma chave (nunca duplica).
+   */
+  readonly #pending = new Map<string, Pending>();
   /** Geração do estado: respostas de antes de uma reinicialização são descartadas. */
   #generation = 0;
 
@@ -170,7 +184,8 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       chatEvents: options.chatEvents,
       fetch: options.fetch ?? ((input, init) => fetch(input, init)),
       uuid: options.uuid ?? (() => crypto.randomUUID()),
-      now: options.now ?? (() => Date.now()),
+      // Relógio monotônico: ajuste do relógio do sistema não muda a validade do pendente.
+      now: options.now ?? (() => performance.now()),
     };
   }
 
@@ -189,8 +204,8 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
 
   /** Texto repetível só para a conversa aberta e só quando o envio falhou sem resposta. */
   #retryableFor(conversationId: string | null, sending: boolean): string | null {
-    const pending = this.#pending;
-    return pending !== null && !sending && pending.conversationId === conversationId ? pending.text : null;
+    const pending = conversationId === null ? undefined : this.#pending.get(conversationId);
+    return pending !== undefined && !sending ? pending.text : null;
   }
 
   // -------------------------------------------------------------------------
@@ -258,7 +273,7 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       // Runtime reiniciado: tudo em memória no runtime se perdeu; o cache também (inclusive o
       // envio pendente, cuja chave não existe no runtime novo).
       this.#generation += 1;
-      this.#pending = null;
+      this.#pending.clear();
       this.state = { ...initialChatState("local", "connecting"), notice: "O runtime foi reiniciado: o histórico anterior não existe mais (o chat fica só em memória)." };
     }
     if (health.startedAt !== null) this.#startedAt = health.startedAt;
@@ -367,27 +382,30 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       this.update({ error: "Mensagem recusada: vazia, longa demais ou com caracteres não permitidos." });
       return false;
     }
-    if (this.#pending !== null && this.#pending.conversationId === conversationId && this.#pending.text === normalized) {
+    const existing = this.#pending.get(conversationId);
+    if (existing !== undefined && existing.text === normalized) {
       // O mesmo texto ainda sem resposta: repete com a MESMA chave (nunca duplica).
-      return this.#expired() ? false : this.#sendPending();
+      return this.#expired(existing) ? false : this.#sendPending(existing);
     }
-    this.#pending = { conversationId, text: normalized, key: this.#options.uuid(), createdAtMs: this.#options.now() };
-    return this.#sendPending();
+    const pending: Pending = { conversationId, text: normalized, key: this.#options.uuid(), createdAtMs: this.#options.now() };
+    this.#pending.set(conversationId, pending);
+    return this.#sendPending(pending);
   }
 
   async retry(): Promise<boolean> {
-    if (this.#pending === null || this.state.sending || this.state.availability !== "available" || this.#pending.conversationId !== this.state.activeConversationId) return false;
-    return this.#expired() ? false : this.#sendPending();
+    const active = this.state.activeConversationId;
+    const pending = active === null ? undefined : this.#pending.get(active);
+    if (pending === undefined || this.state.sending || this.state.availability !== "available") return false;
+    return this.#expired(pending) ? false : this.#sendPending(pending);
   }
 
   /**
    * N2: pendente velho demais não é repetido (a chave pode ter expirado no runtime e gravar de
    * novo). Descarta o pendente e pede para conferir o histórico; nunca reenvia sozinho.
    */
-  #expired(): boolean {
-    const pending = this.#pending;
-    if (pending === null || this.#options.now() - pending.createdAtMs <= PENDING_MAX_AGE_MS) return false;
-    this.#pending = null;
+  #expired(pending: Pending): boolean {
+    if (this.#options.now() - pending.createdAtMs <= PENDING_MAX_AGE_MS) return false;
+    this.#dropPending(pending);
     this.update({
       retryableText: null,
       error: "O envio anterior ficou sem resposta por muito tempo e pode ter sido gravado. Confira o histórico (recarregue a conversa) antes de enviar de novo.",
@@ -396,9 +414,11 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
   }
 
   /** `true` quando o runtime aceitou o envio (201). Leituras posteriores não mudam isso (M2). */
-  async #sendPending(): Promise<boolean> {
-    const pending = this.#pending;
-    if (pending === null) return false;
+  #dropPending(pending: Pending): void {
+    if (this.#pending.get(pending.conversationId) === pending) this.#pending.delete(pending.conversationId);
+  }
+
+  async #sendPending(pending: Pending): Promise<boolean> {
     this.update({ sending: true, error: null, retryableText: null });
     const generation = this.#generation;
     let result;
@@ -409,14 +429,17 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       if (generation !== this.#generation) return false;
       // Sem resposta do RUNTIME (rede, ou erro do proxy sem código, como o 500 do Vite quando a
       // conexão cai depois da gravação; N1): o envio continua pendente, repetível com a mesma
-      // chave. Com resposta do runtime (código) ou fora do contrato: descartado.
-      if ((error instanceof ChatHttpError && error.code !== null) || error instanceof ChatIdentityError) this.#pending = null;
+      // chave. Recusa do runtime (com código) ou resposta de outra conversa: descartado. Resposta
+      // 2xx fora do contrato mantém o pendente: repetir com a mesma chave devolve a resposta gravada.
+      const refused = (error instanceof ChatHttpError && error.code !== null) || error instanceof ChatIdentityError;
+      if (refused) this.#dropPending(pending);
       const active = this.state.activeConversationId;
-      this.update({ sending: false, error: active === pending.conversationId ? chatErrorMessage(error) : null, retryableText: this.#retryableFor(active, false) });
+      const text = refused ? chatErrorMessage(error) : UNCONFIRMED_SEND;
+      this.update({ sending: false, error: active === pending.conversationId ? text : null, retryableText: this.#retryableFor(active, false) });
       return false;
     }
     if (generation !== this.#generation) return false;
-    if (this.#pending === pending) this.#pending = null;
+    this.#dropPending(pending);
     const isActive = this.state.activeConversationId === pending.conversationId;
     this.update({
       sending: false,

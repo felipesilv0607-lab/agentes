@@ -199,7 +199,7 @@ export function parseRuntimeStatus(value: unknown): RuntimeStatusDto {
 
 // ---------------------------------------------------------------------------
 // Status 2.0 (ADR 0003, seção 12.2): emitido somente com o chat ativado.
-// Nenhum emissor nesta etapa. A 1.0, `SECURITY_POSTURE` e `parseSecurityPosture`
+// Emitido pelo runtime (`server.ts`) só com `AGENTES_RUNTIME_CHAT_ENABLED=true`. A 1.0, `SECURITY_POSTURE` e `parseSecurityPosture`
 // não mudam; o snapshot público continua usando a postura 1.0.
 // ---------------------------------------------------------------------------
 

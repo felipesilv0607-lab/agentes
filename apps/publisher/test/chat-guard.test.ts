@@ -58,7 +58,7 @@ test("K10: a CLI real recusa iniciar, não contata o runtime e não imprime nenh
   }
 });
 
-test("12.2: status 2.0 (chat ativo) é recusado pelo contrato e nada é coletado", async (t) => {
+test("12.2/V21: status 2.0 (chat ativo) é recusado com a mensagem fixa de planejamento e nada é coletado", async (t) => {
   const runtime = await startRuntime(loadConfig({ AGENTES_RUNTIME_TOKEN: TOKEN, AGENTES_RUNTIME_PORT: "0" }, { allowEphemeralPort: true }));
   t.after(() => runtime.close());
   const config = loadPublisherConfig({ AGENTES_RUNTIME_TOKEN: TOKEN }, { runtimeUrl: runtime.url, outDir: tempDir(t) });
@@ -76,7 +76,8 @@ test("12.2: status 2.0 (chat ativo) é recusado pelo contrato e nada é coletado
     };
     return new Response(JSON.stringify(v2), { status: 200, headers: { "content-type": "application/json" } });
   };
-  await assert.rejects(collect(config, withStatusV2), (error: unknown) => error instanceof PublisherError && /\/api\/status rejeitada pelo contrato/.test(error.message));
+  const { PLANNING_UNAVAILABLE } = await import("../src/collect.ts");
+  await assert.rejects(collect(config, withStatusV2), (error: unknown) => error instanceof PublisherError && error.message === PLANNING_UNAVAILABLE);
   // Sem a simulação, o mesmo runtime (status 1.0) continua coletável.
   const data = await collect(config);
   assert.equal(data.status.schemaVersion, "1.0");

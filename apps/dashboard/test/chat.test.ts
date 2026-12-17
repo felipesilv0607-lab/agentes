@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 
 import { agentCatalog } from "../src/data/agentCatalog.ts";
 import { DemoChatProvider } from "../src/services/chat/DemoChatProvider.ts";
-import { ChatHttpError, chatErrorMessage, RuntimeChatProvider } from "../src/services/chat/RuntimeChatProvider.ts";
+import { ChatHttpError, chatErrorMessage, RuntimeChatProvider, UNCONFIRMED_SEND } from "../src/services/chat/RuntimeChatProvider.ts";
 import type { RuntimeHealthSignal } from "../src/services/chat/RuntimeChatProvider.ts";
 import { proposedAgentIds, tasksForAgent } from "../src/services/chat/types.ts";
 import { displayedAssignment } from "../src/features/chat/labels.ts";
@@ -286,7 +286,7 @@ test("LOCAL: sem resposta (rede), repetir usa a MESMA chave e não duplica; recu
   runtime.failNext("network");
   await provider.send("Revise o código do login.");
   assert.equal(provider.getState().retryableText, "Revise o código do login.");
-  assert.match(provider.getState().error ?? "", /Falha ao falar/);
+  assert.match(provider.getState().error ?? "", /Sem confirmação do runtime/);
   const firstKey = runtime.requests.at(-1)!.headers["idempotency-key"];
   await provider.retry();
   await flush();
@@ -577,5 +577,27 @@ test("N3: falha em \"Carregar plano\" não deixa o cartão \"carregando\" para s
   await provider.loadPlan(taskId);
   assert.deepEqual(provider.getState().plansLoading, []);
   assert.ok(provider.getState().error);
+  provider.stop();
+});
+
+test("3ª revisão M1: envio sem confirmação em A sobrevive a envio aceito em B; voltar e repetir não duplica", async () => {
+  const { runtime, provider } = makeLocal();
+  provider.start();
+  await flush();
+  await provider.createConversation();
+  const a = provider.getState().activeConversationId!;
+  runtime.failOn(/\/messages$/, "proxy-500-after-commit");
+  assert.equal(await provider.send("Corrija o bug do login."), false);
+  assert.equal(provider.getState().error, UNCONFIRMED_SEND, "texto diz que pode ter sido gravado");
+  await provider.createConversation();
+  assert.equal(await provider.send("Revise o código."), true);
+  await flush();
+  await provider.selectConversation(a);
+  await flush();
+  assert.equal(provider.getState().retryableText, "Corrija o bug do login.", "pendente de A preservado");
+  assert.equal(await provider.send("Corrija o bug do login."), true);
+  await flush();
+  const tasksInA = runtime.engine().getState().tasks.filter((t: { conversationId: string }) => t.conversationId === a);
+  assert.equal(tasksInA.length, 1, "um único plano em A");
   provider.stop();
 });
