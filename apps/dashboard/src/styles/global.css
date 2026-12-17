@@ -733,7 +733,10 @@ button {
   }
   .main-nav {
     height: 100%;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    /* Uma coluna por item: 5 com o chat (DEMO local e LOCAL), 4 no Pages (sem chat). */
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: var(--space-1);
   }
   .nav-item {

@@ -181,3 +181,16 @@
     max-width: 150px;
   }
 }
+
+/* Agente proposto no plano da conversa aberta. */
+.scene-agent-label.is-proposed {
+  border-style: dashed;
+  border-color: var(--agent-color, var(--accent));
+}
+.scene-agent-proposed {
+  display: block;
+  color: var(--agent-color, var(--accent));
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+}

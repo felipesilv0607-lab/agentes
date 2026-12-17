@@ -2,6 +2,7 @@ import type { Activity, Metric, PanelId } from "../types/dashboard";
 
 export const navigation: { id: PanelId; label: string; symbol: string }[] = [
   { id: "monitoring", label: "Monitoramento", symbol: "◫" },
+  { id: "chat", label: "Conversas", symbol: "✉" },
   { id: "security", label: "Segurança", symbol: "◇" },
   { id: "workflow", label: "Fluxo de trabalho", symbol: "⇄" },
   { id: "audit", label: "Logs e evidências", symbol: "≡" }

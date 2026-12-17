@@ -36,7 +36,13 @@ function files(dir) {
   });
 }
 
-const FORBIDDEN = ["/runtime-api", "x-agentes-dashboard", "AGENTES_RUNTIME_TOKEN", "AGENTES_RUNTIME_WRITE_TOKEN", "AGENTES_RUNTIME_CHAT_ENABLED", "AGENTES_ANTHROPIC_API_KEY", "AGENTES_OPENAI_API_KEY"];
+/**
+ * Chat (ADR 0003, seção 10; H6): nenhum build leva rotas de chat, cabeçalhos de escrita nem o
+ * orquestrador (o chat DEMO existe só em `npm run dev`). Marcas: rota, cabeçalho de
+ * idempotência e a resposta fixa do orquestrador (`packages/orchestrator/src/replies.ts`).
+ */
+const CHAT_FORBIDDEN = ["/api/conversations", "idempotency-key", "executores bloqueados (A-M3"];
+const FORBIDDEN = ["/runtime-api", "x-agentes-dashboard", "AGENTES_RUNTIME_TOKEN", "AGENTES_RUNTIME_WRITE_TOKEN", "AGENTES_RUNTIME_CHAT_ENABLED", "AGENTES_ANTHROPIC_API_KEY", "AGENTES_OPENAI_API_KEY", ...CHAT_FORBIDDEN];
 /** Qualquer endereço de loopback com porta (revisão S-10), não só 127.0.0.1:8787. */
 const LOOPBACK_WITH_PORT = /(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}/;
 const token = process.env.AGENTES_RUNTIME_TOKEN;

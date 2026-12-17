@@ -69,6 +69,8 @@ export class RuntimeAgentProvider implements DashboardDataProvider {
   #started = false;
   #lastRefreshMs = 0;
   #refreshing = false;
+  /** Assinantes dos eventos de chat do mesmo stream (ADR 0003, seção 10: sem segundo stream). */
+  readonly #chatListeners = new Set<(event: { name: string; data: unknown }) => void>();
 
   constructor(options: RuntimeProviderOptions) {
     this.#options = {
@@ -101,6 +103,16 @@ export class RuntimeAgentProvider implements DashboardDataProvider {
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  };
+
+  /**
+   * `chat.message` e `task.updated` recebidos no stream (só chegam com o chat ligado, quando o
+   * proxy abre o stream com o token de escrita). O dado é JSON ainda não validado: quem assina
+   * valida pelo contrato. Erro de um assinante não derruba o stream.
+   */
+  subscribeChatEvents = (listener: (event: { name: string; data: unknown }) => void): (() => void) => {
+    this.#chatListeners.add(listener);
+    return () => this.#chatListeners.delete(listener);
   };
 
   start(): void {
@@ -220,6 +232,20 @@ export class RuntimeAgentProvider implements DashboardDataProvider {
         this.#armWatchdog(controller);
         if (message.event === SSE_EVENT_NAMES.agentsSnapshot) {
           this.#applySnapshot(controller, parseAgentsSnapshot(JSON.parse(message.data), CATALOG_IDS));
+        } else if (message.event === SSE_EVENT_NAMES.chatMessage || message.event === SSE_EVENT_NAMES.taskUpdated) {
+          let data: unknown;
+          try {
+            data = JSON.parse(message.data);
+          } catch {
+            return;
+          }
+          for (const listener of [...this.#chatListeners]) {
+            try {
+              listener({ name: message.event, data });
+            } catch {
+              // Assinante com erro não interfere no stream.
+            }
+          }
         } else if (message.event === SSE_EVENT_NAMES.heartbeat) {
           this.#update({ lastHeartbeatAt: this.#nowIso() });
           if (this.#options.now() - this.#lastRefreshMs >= this.#options.refreshIntervalMs) this.#refreshInBackground(controller);

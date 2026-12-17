@@ -11,6 +11,8 @@ import { SourceBadge } from "../../components/SourceBadge";
 import { formatDateTime } from "../../services/observability/mapping.ts";
 import { SOURCE_LABELS } from "../../services/observability/labels.ts";
 import type { DashboardData } from "../../services/observability/types.ts";
+import type { TaskDto } from "../../../../../packages/contracts/src/chat.ts";
+import { ASSIGNMENT_STATE_LABELS, displayedAssignment, TASK_STATE_LABELS } from "../chat/labels";
 import type { AgentAccessMode, AgentTeam } from "../../types/agent";
 import "./VirtualOffice.css";
 
@@ -63,9 +65,32 @@ function agentStyle(agentId: string): CSSProperties {
   return (color ? { "--agent-color": color } : {}) as CSSProperties;
 }
 
-export function VirtualOffice({ data }: { data: DashboardData }) {
+const NO_PROPOSED: ReadonlySet<string> = new Set();
+
+/**
+ * `proposedAgentIds`: agentes propostos nos planos ativos da conversa aberta (ADR 0003,
+ * seção 10). É só destaque visual: o estado e a animação continuam vindo do runtime.
+ */
+/** Com o chat ativo no LOCAL, os textos deixam de dizer "somente leitura" (ADR 0003, seção 10). */
+const LOCAL_WITH_CHAT = {
+  floor: "Estados reais do runtime. O chat faz só planejamento sem execução: agentes propostos aparecem destacados, mas nenhum executa tarefas nesta etapa.",
+  summary: "Fonte: runtime local (leitura; chat de planejamento sem execução).",
+} as const;
+
+export function VirtualOffice({
+  data,
+  proposedAgentIds = NO_PROPOSED,
+  agentTasks,
+  chatPlanning = false,
+}: {
+  data: DashboardData;
+  proposedAgentIds?: ReadonlySet<string>;
+  /** Atribuições propostas por agente, com a conversa de origem (ausente sem chat). */
+  agentTasks?: (agentId: string) => Array<{ task: TaskDto; conversationTitle: string }>;
+  chatPlanning?: boolean;
+}) {
   const snapshot = data.agents;
-  const copy = HEADINGS[data.source];
+  const copy = data.source === "local" && chatPlanning ? { ...HEADINGS.local, ...LOCAL_WITH_CHAT } : HEADINGS[data.source];
   const [selectedAgentId, setSelectedAgentId] = useState<string>(
     snapshot.agents[0]?.id ?? "",
   );
@@ -117,6 +142,7 @@ export function VirtualOffice({ data }: { data: DashboardData }) {
             <VirtualOfficeScene
               agents={snapshot.agents}
               selectedAgentId={selectedAgent?.id ?? ""}
+              proposedAgentIds={proposedAgentIds}
               onSelect={setSelectedAgentId}
             />
           </Suspense>
@@ -127,16 +153,17 @@ export function VirtualOffice({ data }: { data: DashboardData }) {
           >
             {snapshot.agents.map((agent) => {
               const isSelected = agent.id === selectedAgent?.id;
+              const isProposed = proposedAgentIds.has(agent.id);
               return (
                 <button
                   key={agent.id}
                   type="button"
-                  className={`office-agent-option${isSelected ? " is-selected" : ""}`}
+                  className={`office-agent-option${isSelected ? " is-selected" : ""}${isProposed ? " is-proposed" : ""}`}
                   style={agentStyle(agent.id)}
                   // Seleção única: indica o agente atual (aria-pressed sugeriria
                   // um botão liga/desliga, mas clicar no selecionado não o desmarca).
                   aria-current={isSelected ? "true" : undefined}
-                  aria-label={`${agent.name}, ${agent.role}, estado: ${statusLabels[agent.status]}`}
+                  aria-label={`${agent.name}, ${agent.role}, estado: ${statusLabels[agent.status]}${isProposed ? ", proposto no plano da conversa" : ""}`}
                   onClick={() => setSelectedAgentId(agent.id)}
                 >
                   <span className="agent-chip" aria-hidden="true">{appearanceFor(agent.id).badge}</span>
@@ -146,6 +173,7 @@ export function VirtualOffice({ data }: { data: DashboardData }) {
                       <i aria-hidden="true" />
                       {statusLabels[agent.status]}
                     </span>
+                    {isProposed && <span className="office-agent-proposed">Proposto no plano</span>}
                   </span>
                 </button>
               );
@@ -169,6 +197,9 @@ export function VirtualOffice({ data }: { data: DashboardData }) {
                 <i aria-hidden="true" />
                 {statusLabels[selectedAgent.status]}
               </div>
+              {proposedAgentIds.has(selectedAgent.id) && (
+                <p className="inspector-proposed">Proposto no plano da conversa aberta (só planejamento; não executa).</p>
+              )}
 
               {definition && (
                 <dl className="inspector-meta">
@@ -213,13 +244,28 @@ export function VirtualOffice({ data }: { data: DashboardData }) {
                 )}
               </div>
 
-              <div className="inspector-reserved" aria-disabled="true">
-                <Icon name="chat" size={18} />
-                <div>
-                  <strong>Tarefas e conversa</strong>
-                  <p>Espaço reservado para uma etapa futura. Nesta versão não há chat, criação de tarefas nem execução de agentes.</p>
+              {agentTasks ? (
+                <div className="inspector-section">
+                  <h4>Tarefas deste agente <small>(propostas pelo chat)</small></h4>
+                  {agentTasks(selectedAgent.id).length === 0 ? (
+                    <p className="inspector-muted">Nenhum plano propõe este agente. Execução de agentes não existe nesta versão.</p>
+                  ) : (
+                    <ul className="inspector-events">
+                      {agentTasks(selectedAgent.id).slice(0, RELATED_EVENTS_LIMIT).map(({ task, conversationTitle }) => (
+                        <li key={task.id}><span>{conversationTitle}</span><strong>Plano {TASK_STATE_LABELS[task.state].toLowerCase()} · atribuição {ASSIGNMENT_STATE_LABELS[displayedAssignment(task.state, "proposed")].toLowerCase()}</strong></li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-              </div>
+              ) : (
+                <div className="inspector-reserved" aria-disabled="true">
+                  <Icon name="chat" size={18} />
+                  <div>
+                    <strong>Tarefas e conversa</strong>
+                    <p>O chat só existe localmente e só propõe planos. Execução de agentes não existe nesta versão.</p>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <p className="empty-state"><Icon name="info" size={16} /><span>Nenhum agente disponível.</span></p>

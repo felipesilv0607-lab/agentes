@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { navigation } from "./mocks/dashboard";
 import { VirtualOffice } from "./features/virtual-office/VirtualOffice";
+import { ChatPanel } from "./features/chat/ChatPanel";
+import { useChat } from "./services/chat/selectChatProvider.ts";
+import { proposedAgentIds, tasksForAgent } from "./services/chat/types.ts";
 import { EventsPanel } from "./features/observability/EventsPanel";
 import { RuntimeHealthPanel } from "./features/observability/RuntimeHealthPanel";
 import { Icon } from "./components/Icon";
@@ -20,6 +23,7 @@ const SOURCE_FOOTER = {
 
 const NAV_ICONS: Record<PanelId, IconName> = {
   monitoring: "monitoring",
+  chat: "chat",
   security: "security",
   workflow: "workflow",
   audit: "audit",
@@ -27,6 +31,7 @@ const NAV_ICONS: Record<PanelId, IconName> = {
 
 const panelCopy: Record<PanelId, { title: string; description: string }> = {
   monitoring: { title: "Monitoramento", description: "Visão demonstrativa dos agentes e das atividades do sistema." },
+  chat: { title: "Conversas", description: "Peça uma tarefa e veja o plano: quais dos nove agentes fariam cada passo. Só planejamento; nada é executado." },
   security: { title: "Segurança", description: "Acompanhamento ilustrativo dos controles e das 16 categorias do padrão." },
   workflow: { title: "Fluxo de trabalho", description: "Exemplo de tarefas, delegações, revisões e aprovações." },
   audit: { title: "Logs e evidências", description: "Exemplo de histórico e rastreabilidade. Nenhum evento é real." }
@@ -48,6 +53,14 @@ function App() {
   const now = useNow();
   const isDemo = data.source === "demo";
   const current = isDemo ? panelCopy[activePanel] : { ...panelCopy[activePanel], ...realPanelCopy[activePanel] };
+  const chat = useChat();
+  const proposed = useMemo(() => proposedAgentIds(chat), [chat]);
+  const agentTasks = useCallback((agentId: string) => tasksForAgent(chat, agentId), [chat]);
+  // Pages e builds: sem chat, o item "Conversas" não aparece (H6).
+  const navItems = chat.kind === "unavailable" ? navigation.filter((item) => item.id !== "chat") : navigation;
+  // ADR 0003, seção 10: com o chat ativo, o LOCAL deixa de ser só leitura (planejamento sem execução).
+  const chatActive = chat.availability === "available";
+  const environment = data.source === "local" && chatActive ? "Runtime local (leitura e chat de planejamento sem execução)" : SOURCE_ENVIRONMENT[data.source];
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -58,7 +71,7 @@ function App() {
       <nav aria-label="Navegação principal">
         <div className="nav-section-label">Workspace</div>
         <div className="main-nav">
-          {navigation.map(item => <button className={`nav-item ${activePanel === item.id ? "active" : ""}`}
+          {navItems.map(item => <button className={`nav-item ${activePanel === item.id ? "active" : ""}`}
             key={item.id} type="button" onClick={() => setActivePanel(item.id)}
             aria-label={item.label}
             aria-current={activePanel === item.id ? "page" : undefined}>
@@ -70,11 +83,11 @@ function App() {
       <div className="sidebar-bottom">
         <div className="sidebar-source">
           <SourceBadge source={data.source}>FONTE {SOURCE_LABELS[data.source]}</SourceBadge>
-          <p>{SOURCE_ENVIRONMENT[data.source]}</p>
+          <p>{environment}</p>
         </div>
         <div className="profile">
           <div className="profile-avatar" aria-hidden="true">FL</div>
-          <div className="profile-copy"><strong>Administrador</strong><small>Acesso somente leitura</small></div>
+          <div className="profile-copy"><strong>Administrador</strong><small>{chatActive ? "Leitura e chat de planejamento" : "Acesso somente leitura"}</small></div>
         </div>
       </div>
     </aside>
@@ -85,7 +98,7 @@ function App() {
         </a>
         <div className="breadcrumb">Workspace <span className="breadcrumb-sep" aria-hidden="true">/</span> <strong>{current.title}</strong></div>
         <div className="topbar-right">
-          <span className="environment">{SOURCE_ENVIRONMENT[data.source]} · fonte {SOURCE_LABELS[data.source]}</span>
+          <span className="environment">{environment} · fonte {SOURCE_LABELS[data.source]}</span>
           <span className="avatar-small" aria-hidden="true">FL</span>
         </div>
       </header>
@@ -100,8 +113,13 @@ function App() {
         </div>
 
         {activePanel === "monitoring" && <div className="monitoring-stack">
-          <VirtualOffice data={data} />
+          <VirtualOffice data={data} proposedAgentIds={proposed} agentTasks={chatActive ? agentTasks : undefined} chatPlanning={chatActive} />
           <RuntimeHealthPanel data={data} now={now} />
+        </div>}
+
+        {activePanel === "chat" && <div className="monitoring-stack">
+          <ChatPanel chat={chat} />
+          {chat.availability !== "unavailable" && <VirtualOffice data={data} proposedAgentIds={proposed} agentTasks={chatActive ? agentTasks : undefined} chatPlanning={chatActive} />}
         </div>}
 
         {activePanel === "security" && <section className="content-card panel-card" aria-labelledby="security-title">

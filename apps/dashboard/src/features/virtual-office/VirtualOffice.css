@@ -326,3 +326,19 @@
     flex-direction: column;
   }
 }
+
+/* Destaque do plano da conversa aberta (chat da 5A): só visual, sem mudar estado nem animação. */
+.office-agent-option.is-proposed {
+  border-style: dashed;
+  border-color: var(--agent-color, var(--accent));
+}
+.office-agent-proposed {
+  color: var(--agent-color, var(--accent));
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+}
+.inspector-proposed {
+  margin: var(--space-2) 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}

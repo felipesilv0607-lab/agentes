@@ -15,6 +15,8 @@ import { request as httpRequest } from "node:http";
 import { createServer } from "vite";
 
 import { PROXY_ERROR_LINE } from "../proxyGuard.ts";
+import { RuntimeChatProvider } from "../src/services/chat/RuntimeChatProvider.ts";
+import { CATALOG_IDS } from "../src/services/observability/mapping.ts";
 
 const READ_TOKEN = "teste-chatproxy-leitura-0123456789abcdefghijklmn";
 const WRITE_TOKEN = "teste-chatproxy-escrita-0123456789abcdefghijklmn";
@@ -161,6 +163,34 @@ test("proxy com chat: lista fechada, K9, tokens separados por rota e K11", async
     const local = await localStream;
     assert.equal(local.status, 200);
     assert.doesNotMatch(local.body, /chat\.message|task\.updated/, "stream fora da origem fixa não recebe eventos de chat");
+
+    // Passo 9: o provedor LOCAL do dashboard contra o runtime REAL pelo proxy REAL. O fetch
+    // acrescenta só o que o navegador acrescentaria sozinho (Origin e Sec-Fetch-Site).
+    const provider = new RuntimeChatProvider({
+      baseUrl: base,
+      knownAgentIds: CATALOG_IDS,
+      health: { get: () => ({ startedAt: "real", chatEnabled: true, online: true, failClosed: false }), subscribe: () => () => undefined },
+      chatEvents: { subscribe: () => () => undefined },
+      fetch: (input, init) => fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string>), origin, "sec-fetch-site": "same-origin" } }),
+    });
+    provider.start();
+    for (let i = 0; i < 50 && provider.getState().loading; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    await provider.createConversation("Provedor real");
+    await provider.send("Corrija o bug do login e escreva testes, sem publicar.");
+    for (let i = 0; i < 50 && Object.keys(provider.getState().plans).length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    let chatState = provider.getState();
+    assert.equal(chatState.error, null, "sem erro de contrato com o runtime real");
+    assert.equal(chatState.messages.length, 2);
+    const realTask = chatState.tasks.find((item) => item.conversationId === chatState.activeConversationId)!;
+    assert.ok(realTask && chatState.plans[realTask.id], "plano real validado pelo contrato no cliente");
+    assert.ok(chatState.plans[realTask.id]!.steps.every((step) => step.permissionPreview.executable === false));
+    await provider.cancel(realTask.id);
+    chatState = provider.getState();
+    assert.equal(chatState.error, null);
+    assert.equal(chatState.tasks.find((item) => item.id === realTask.id)!.state, "cancelled");
+    // Paridade com o DEMO (M4): o plano gravado no runtime não muda com o cancelamento.
+    assert.ok(chatState.plans[realTask.id]!.steps.every((step) => step.assignmentState === "proposed"));
+    provider.stop();
 
     // K11: runtime fora do ar → erro de proxy registrado sem URL (sem IDs).
     child.kill("SIGKILL");

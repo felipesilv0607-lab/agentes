@@ -20,6 +20,8 @@ import "./VirtualOfficeScene.css";
 interface VirtualOfficeSceneProps {
   agents: readonly Agent[];
   selectedAgentId: string;
+  /** Agentes propostos no plano da conversa aberta: anel no piso e rótulo (sem mudar animação). */
+  proposedAgentIds: ReadonlySet<string>;
   onSelect: (agentId: string) => void;
   htmlPortal: RefObject<HTMLElement>;
 }
@@ -64,6 +66,7 @@ function AgentStation({
   station,
   index,
   selected,
+  proposed,
   onSelect,
   htmlPortal,
 }: {
@@ -71,6 +74,7 @@ function AgentStation({
   station: OfficeStation;
   index: number;
   selected: boolean;
+  proposed: boolean;
   onSelect: () => void;
   htmlPortal: RefObject<HTMLElement>;
 }) {
@@ -109,6 +113,13 @@ function AgentStation({
         <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
       </mesh>
 
+      {proposed && (
+        // Anel estático no piso: destaque do plano, sem animação nova.
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0.25]}>
+          <ringGeometry args={[0.78, 0.9, 40]} />
+          <meshBasicMaterial color={accent} transparent opacity={0.85} depthWrite={false} />
+        </mesh>
+      )}
       <Workstation accent={accent} status={agent.status} deskProp={appearance.deskProp} selected={selected} hovered={hovered} />
       <AgentCharacter appearance={appearance} accent={accent} status={agent.status} index={index} selected={selected} />
       <StatusBeacon status={agent.status} selected={selected} />
@@ -128,7 +139,7 @@ function AgentStation({
           zIndexRange={selected ? [16777272, 16777272] : undefined}
         >
           <div
-            className={`scene-agent-label${selected ? " is-selected" : ""}${hovered ? " is-hovered" : ""}`}
+            className={`scene-agent-label${selected ? " is-selected" : ""}${hovered ? " is-hovered" : ""}${proposed ? " is-proposed" : ""}`}
             style={{ "--agent-color": accent } as CSSProperties}
           >
             <b className="scene-agent-initial" aria-hidden="true">{appearance.badge}</b>
@@ -138,6 +149,7 @@ function AgentStation({
             </strong>
             <span>{statusLabels[agent.status]}</span>
             <small>{agent.currentTask ?? "Sem tarefa informada"}</small>
+            {proposed && <em className="scene-agent-proposed">Proposto no plano</em>}
           </div>
         </Html>
       </group>
@@ -199,6 +211,7 @@ function CameraRig({ stations, resetKey }: { stations: readonly OfficeStation[];
 function SceneContents({
   agents,
   selectedAgentId,
+  proposedAgentIds,
   onSelect,
   htmlPortal,
   resetKey,
@@ -246,6 +259,7 @@ function SceneContents({
             station={station}
             index={index}
             selected={selectedAgentId === agent.id}
+            proposed={proposedAgentIds.has(agent.id)}
             onSelect={() => onSelect(agent.id)}
             htmlPortal={htmlPortal}
           />
