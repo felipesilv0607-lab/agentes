@@ -158,7 +158,7 @@ npm start                                    # http://127.0.0.1:8787
 
 Controles implementados e testados (`apps/runtime/test/`): escuta só em loopback; token obrigatório (32+ caracteres, comparação em tempo constante, nunca registrado); `Host` validado contra DNS rebinding; `Origin` e CORS só para origens de loopback configuradas (`AGENTES_RUNTIME_ALLOWED_ORIGINS`); somente `GET`; corpo, consulta não documentada e caminhos não canônicos recusados; limites de streams SSE, de buffer por stream (cliente que não lê é desconectado) e de conexões; erros sem detalhes internos. Permission Engine (decisões testadas, **não** aplicadas): ele decide, com negação por padrão, negar publicação, escrita no repositório original, execução de comandos, rede e modelos, e decide negar escrita em workspace isolado enquanto o isolamento (Arquitetura B) estiver desativado, o que não é configurável por ambiente. O Permission Engine decide negar operações não permitidas, mas ainda não existe executor que aplique essas decisões. Até a implementação e validação dessa integração, a execução de agentes escritores permanece desabilitada.
 
-Chat do Bloco 5A (em implementação; ADR 0003): `AGENTES_RUNTIME_CHAT_ENABLED` aceita só `true` ou `false` e vem **desligado** por padrão. Desligado, o runtime ignora `AGENTES_RUNTIME_WRITE_TOKEN` e se comporta exatamente como descrito acima. Ligado, exige `AGENTES_RUNTIME_WRITE_TOKEN` com a mesma política de formato do token de leitura e diferente dele. Ligado, o runtime expõe as rotas de chat (só planejamento: conversas, mensagens, planos e cancelamento; **nenhuma** rota de aprovação nem de execução) com o token de escrita; desligado, elas respondem 404. O Publisher recusa iniciar se `AGENTES_RUNTIME_WRITE_TOKEN` estiver no ambiente dele (K10) e aceita só o status 1.0.
+Chat do Bloco 5A (implementado e testado localmente, aguardando revisão humana; ADR 0003): `AGENTES_RUNTIME_CHAT_ENABLED` aceita só `true` ou `false` e vem **desligado** por padrão. Desligado, o runtime ignora `AGENTES_RUNTIME_WRITE_TOKEN` e se comporta exatamente como descrito acima. Ligado, exige `AGENTES_RUNTIME_WRITE_TOKEN` com a mesma política de formato do token de leitura e diferente dele. Ligado, o runtime expõe as rotas de chat (só planejamento: conversas, mensagens, planos e cancelamento; **nenhuma** rota de aprovação nem de execução) com o token de escrita; desligado, os caminhos de chat respondem como caminhos inexistentes (mesmas respostas de antes). O Publisher recusa iniciar se `AGENTES_RUNTIME_WRITE_TOKEN` estiver no ambiente dele (K10) e aceita só o status 1.0.
 
 Proxy do dashboard com o chat (passo 8): o processo do Vite só lê `AGENTES_RUNTIME_WRITE_TOKEN` com `AGENTES_RUNTIME_CHAT_ENABLED=true` no **próprio** ambiente. A guarda aceita só a lista fechada de rotas de chat, com `Host` e `Origin` fixos (`127.0.0.1:<porta>`; abra o dashboard por `http://127.0.0.1:5173/agentes/`, não por `localhost`), `Sec-Fetch-Site: same-origin` obrigatório em POST e caminho canônico; injeta o token de escrita só ali e no stream de eventos; erros do proxy são registrados sem URL. Runtime e dashboard precisam da **mesma** configuração de chat: com o chat ligado só no dashboard, o runtime recusa o stream (401) e o painel fica desconectado.
 
@@ -198,7 +198,16 @@ Pré-requisitos: Node 24; `npm ci` em `apps/dashboard` e `npm ci --ignore-script
 
    O navegador chama `/runtime-api/*` na mesma origem, sem token; o proxy acrescenta o token. Uma guarda antes do proxy recusa (403) pedidos que não sejam GET de mesma origem com o cabeçalho próprio do dashboard, para que outras páginas abertas no navegador não usem o token. O painel "Saúde do runtime" mostra conexão, versão, tempo ativo, agentes, eventos, streams, conexões, Model Gateway e a postura de segurança efetivamente configurada. Se o runtime cair, o dashboard mostra "offline", mantém o último estado conhecido rotulado como tal e reconecta sozinho.
 
-3. Sem runtime: `npm run dev` mostra a fonte DEMO (dados sintéticos rotulados).
+3. Opcional, chat de planejamento (Bloco 5A; **desligado por padrão**). Nos **dois** terminais, antes de iniciar, defina o mesmo par de variáveis; o token de escrita precisa ser diferente do de leitura:
+
+   ```text
+   $env:AGENTES_RUNTIME_CHAT_ENABLED = "true"
+   $env:AGENTES_RUNTIME_WRITE_TOKEN = "<outro token gerado como o primeiro>"
+   ```
+
+   Abra `http://127.0.0.1:5173/agentes/` (não `localhost`) e use a aba "Conversas". O orquestrador só propõe planos (quais dos nove agentes fariam cada passo); não há aprovação nem execução, e a única ação é cancelar o plano. O histórico fica só na memória do runtime. Com o chat ligado, o Publisher recusa iniciar se a variável do token de escrita estiver no ambiente dele: use outro terminal.
+
+4. Sem runtime: `npm run dev` mostra a fonte DEMO (dados sintéticos rotulados) e um chat DEMO que roda o orquestrador no próprio navegador, sem gravar nada. Nenhum build (inclusive o do GitHub Pages) inclui chat.
 
 Model Gateway (opcional, desativado por padrão): `docs/model-gateway.md`.
 

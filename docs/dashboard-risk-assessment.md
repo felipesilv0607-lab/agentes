@@ -248,3 +248,17 @@ Controles novos verificados:
 - A ameaça "Confusão DEMO/real" da seção 5 passa a ter controle técnico: rótulo da fonte em todas as telas, painéis sem fonte real mantidos como DEMO, e ausência de dados nunca preenchida com simulação (testes em `apps/dashboard/test/`).
 
 Riscos que continuam: clickjacking no Pages (seção 8.6; o site segue sem ações); proteção da `main` (seção 8.7); repositório de dados e sua credencial ainda não existem; inspeção visual feita só pelo implementador, em Edge headless (ADR 0002, "Inspeção visual"); inspeção humana pendente.
+
+## 10. Atualização de 2026-12-16: chat de planejamento (Bloco 5A, ADR 0003)
+
+O dashboard ganhou a tela "Conversas". Ela só planeja: o orquestrador determinístico propõe quais dos nove agentes fariam cada passo; não há aprovação nem execução, e a única ação de escrita é cancelar o plano. Desligado por padrão (`AGENTES_RUNTIME_CHAT_ENABLED=false`).
+
+Novas fronteiras e dados:
+
+- **Texto digitado pela pessoa** (dado potencialmente sensível): fica só na memória do runtime local (perdido ao reiniciar), nunca em eventos, logs, `/api/status`, snapshot público nem para o token de leitura. A interface o exibe como texto puro (sem HTML) e avisa para não colar segredos.
+- **Navegador → proxy do Vite → rotas de escrita do runtime** (só `npm run dev:local` com o chat ligado nos dois processos): token de escrita separado, só no processo do Vite; lista fechada de rotas; `Host`/`Origin` fixos em `127.0.0.1:<porta>`; `Sec-Fetch-Site: same-origin` obrigatório em POST; caminho canônico; logs de erro do proxy sem URL (ADR 0003, seção 13.5, passo 8).
+- **Chat DEMO**: só no servidor de desenvolvimento (`npm run dev`), em memória da aba. Nenhum build inclui código de chat; o `check-bundle` recusa rotas de chat, o cabeçalho de idempotência, a resposta fixa do orquestrador e os nomes e valores dos tokens; no Pages o item "Conversas" não aparece.
+
+Controles verificados (testes em `apps/dashboard/test/` e `apps/runtime/test/`): respostas validadas pelo contrato e conferidas contra o pedido; envio idempotente (mesma chave ao repetir, sem duplicar plano); eventos SSE validados e com versão que nunca regride; reinício do runtime detectado e informado; textos de erro fixos, sem o conteúdo da pessoa; acessibilidade (`role="log"`, `aria-live`, rótulos, IME); inspeção visual em desktop, tablet e celular (Edge headless).
+
+Riscos que continuam: processos locais podem forjar cabeçalhos e usar o proxy (M8, aceito no modelo de máquina de um único usuário); armazenamento só em memória (bloco 7); a configuração do chat precisa ser igual no runtime e no dashboard (senão o stream recebe 401; falha fechada); conversas criadas pela interface não têm título; revisão por IA não substitui revisão humana.

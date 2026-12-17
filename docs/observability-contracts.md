@@ -65,3 +65,11 @@ Não existe lugar no contrato para: `currentTask`, prompts, payloads, IDs de eve
 ## Correção R-04 (integridade de eventos)
 
 `cloneJson` (`packages/contracts/src/versionTracker.ts`) passou a definir chaves com `Object.defineProperty`. Antes, a chave `"__proto__"` vinda de JSON trocava o protótipo da cópia em vez de virar dado: o evento gravado diferia do validado e uma reentrega idêntica era rejeitada como conflito. Testes de regressão: `scripts/observability-contracts.test.mjs` e `apps/runtime/test/eventStore.test.ts`.
+
+## Status 2.0 e eventos de chat (Bloco 5A, ADR 0003)
+
+Só com `AGENTES_RUNTIME_CHAT_ENABLED=true`; desligado, o runtime continua emitindo o status 1.0 acima, sem nenhuma mudança.
+
+- `GET /api/status` → `RuntimeStatusV2Dto` (`schemaVersion: "2.0"`): os mesmos campos do 1.0, mais `rejected.writeForbidden` e `rejected.rateLimited`, `security.control: "planning-write-api"` (postura fixa `SECURITY_POSTURE_V2`) e o bloco `chat` (`mode: "normal" | "fail-closed"` e capacidades de conversas, bytes de texto e chaves de idempotência). Nunca contém texto, títulos nem IDs de conversa.
+- O dashboard LOCAL aceita 1.0 e 2.0 (`parseLocalRuntimeStatus`); o Publisher aceita **só** 1.0 e falha fechado com 2.0 ou com qualquer evento de planejamento (ADR 0003, seção 12.2). O snapshot público e o `SECURITY_POSTURE` 1.0 não mudam.
+- Stream SSE: `chat.message` e `task.updated` (DTOs do contrato de chat 1.0, `packages/contracts/src/chat.ts`) chegam **só** a streams abertos com o token de escrita, depois da publicação integral; o stream com o token de leitura nunca os recebe. O dashboard valida cada evento pelo contrato e ignora os inválidos.
