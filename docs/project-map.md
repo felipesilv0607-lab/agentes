@@ -13,7 +13,7 @@ Estado em 2026-12-16 (branch local `feat/block-5a`, sem push): Bloco 5A implemen
 | `packages/agent-catalog/adapters/codex/instruction-differences.json` | 14 diferenças aprovadas entre legado e neutro (parágrafo, SHA-256, justificativa) | Governança; temporário |
 | `packages/agent-catalog/adapters/codex/layout.json` | Cabeçalhos e final de arquivo dos TOMLs antigos, usados só pelo adaptador Codex | Temporário |
 | `packages/agent-catalog/src/` | Tipos, validação do catálogo e renderização dos adaptadores (puro, sem Node) | Implementado |
-| `packages/orchestrator/src/` | Orquestrador determinístico do Bloco 5A (ADR 0003, seção 7): vocabulário v2 com H1 (K2–K6), roteamento para `plan`/`clarification`/`forbidden` e plano de até 5 agentes; puro (sem Node, rede, relógio ou acaso), sem execução; usado pelo runtime (rotas de chat) e pelo chat DEMO local do dashboard | Implementado (5A, passos 4 e 13.5: `rulesVersion` 3); testes em `packages/orchestrator/test/`, executados diretamente pelo CI (passo "Orchestrator tests"); tipos dos testes verificados pelo typecheck do runtime |
+| `packages/orchestrator/src/` | Orquestrador determinístico do Bloco 5A (ADR 0003, seção 7): vocabulário v2 com H1 (K2–K6), roteamento para `plan`/`clarification`/`forbidden` e plano de até 5 agentes; puro (sem Node, rede, relógio ou acaso), sem execução; usado pelo runtime (rotas de chat) e pelo chat DEMO local do dashboard | Implementado (5A, passos 4 e 13.5: `rulesVersion` 4); testes em `packages/orchestrator/test/`, executados diretamente pelo CI (passo "Orchestrator tests"); tipos dos testes verificados pelo typecheck do runtime |
 | `packages/contracts/src/` | Contrato de eventos (envelope, hierarquia, versões), contrato da API REST/SSE, status do runtime (`status.ts`) e snapshot público e índice (`publicSnapshot.ts`) | Implementado; ainda sem produtor real de eventos |
 | `.gitattributes` | Força LF no catálogo neutro e nos adaptadores gerados (paridade byte a byte em clones Windows) | Implementado |
 | `scripts/generate-agent-adapters.mjs` | Gera/confere os adaptadores (`--check` / `--write`) | Implementado |
@@ -63,7 +63,7 @@ Estado em 2026-12-16 (branch local `feat/block-5a`, sem push): Bloco 5A implemen
 | `apps/publisher/test/*.test.ts` | Lista de permissão, conteúdo venenoso, falha fechada, histórico, cópia com confirmação, integração com o runtime real | Sim (executado no CI remoto desde a run `49417035013`) |
 | `apps/dashboard/test/*.test.ts` | Provedores DEMO/LOCAL/PUBLICADO, SSE, reconexão, offline, fonte, integração com o runtime real; guarda do proxy e proxy real com chat (passo 8); provedores e tela do chat (passo 9) | Sim (executado no CI remoto desde a run `49417035013`) |
 | `scripts/chat-contract.test.mjs` | Contrato de chat 1.0 (DTOs, limites, política de caracteres invisíveis A7) | Sim |
-| `packages/orchestrator/test/*.test.ts` | Matriz de casos e propriedades do orquestrador (`rulesVersion` 3) | Sim |
+| `packages/orchestrator/test/*.test.ts` | Matriz de casos e propriedades do orquestrador (`rulesVersion` 4) | Sim |
 | `apps/runtime/test/chat*.test.ts`, `eventStore.test.ts`, `forkBenchmark.test.ts` | Núcleo e rotas HTTP do chat, idempotência, concorrência, capacidade (A3), erros (A6), R-05, assinantes SSE | Sim |
 | `apps/dashboard/scripts/check-bundle.mjs` | Bundles DEMO e PUBLICADO sem proxy local, loopback ou token; CSP | Sim (executado no CI remoto desde a run `49417035013`) |
 | `node scripts/generate-agent-adapters.mjs --check` | Paridade dos adaptadores e diferenças aprovadas | Sim |

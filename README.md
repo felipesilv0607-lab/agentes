@@ -21,7 +21,7 @@ Legenda: **Implementado e testado** (código com testes automatizados executados
 | Observabilidade: `GET /api/status`, `RuntimeAgentProvider` (REST + SSE com reconexão), painel de saúde, eventos reais (Bloco 4) | Implementado e testado **localmente** (inclui integração com o runtime real) e no CI remoto (run `49417035013`) |
 | Publisher (`apps/publisher`): snapshot público por lista de permissão, em modo de ensaio; cópia para o repositório de dados só com confirmação humana; sem git e sem credencial | Implementado e testado **localmente** e no CI remoto (run `49417035013`); repositório de dados ainda não criado; **nada publicado** (`docs/public-snapshots.md`) |
 | Regras (`AGENTS.md`) e padrões (`standards/`) | Documentados; os testes verificam o texto, não a aplicação técnica |
-| Bloco 5A (chat, planejamento e orquestração determinística, sem execução), execução de tarefas e ferramentas (Bloco 5B), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | **Não concluídos**. A 5A está especificada na ADR 0003 (aceita em 2026-12-14; decisões H1–H6 registradas) e em implementação numa branch de trabalho (estado em `docs/roadmap.md`); o chat continuará desativado por padrão. A 5B está bloqueada por A-M3 e pelos achados R-01, R-02 e R-03 da auditoria humana. Docker desativado |
+| Bloco 5A (chat, planejamento e orquestração determinística, sem execução), execução de tarefas e ferramentas (Bloco 5B), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | **Não concluídos**. A 5A está especificada na ADR 0003 (aceita em 2026-12-14; decisões H1–H6 registradas) e implementada e testada localmente numa branch de trabalho, aguardando revisão humana (estado em `docs/roadmap.md`); o chat fica desativado por padrão. A 5B está bloqueada por A-M3 e pelos achados R-01, R-02 e R-03 da auditoria humana. Docker desativado |
 | Blocos 1 a 4 como um todo | Integrados em `feat/runtime-blocks-1-2` (merge commit `94add72`, PR #2) e validados no CI remoto (run `49417035013`); **pendentes de revisão humana** e de merge na `main` (PR #1) |
 
 ## Agentes
@@ -207,7 +207,7 @@ Pré-requisitos: Node 24; `npm ci` em `apps/dashboard` e `npm ci --ignore-script
 
    Abra `http://127.0.0.1:5173/agentes/` (não `localhost`) e use a aba "Conversas". O orquestrador só propõe planos (quais dos nove agentes fariam cada passo); não há aprovação nem execução, e a única ação é cancelar o plano. O histórico fica só na memória do runtime. Com o chat ligado, o Publisher recusa iniciar se a variável do token de escrita estiver no ambiente dele: use outro terminal.
 
-4. Sem runtime: `npm run dev` mostra a fonte DEMO (dados sintéticos rotulados) e um chat DEMO que roda o orquestrador no próprio navegador, sem gravar nada. Nenhum build (inclusive o do GitHub Pages) inclui chat.
+4. Sem runtime: `npm run dev` mostra a fonte DEMO (dados sintéticos rotulados) e um chat DEMO que roda o orquestrador no próprio navegador, sem gravar nada. Nenhum build (inclusive o do GitHub Pages) oferece chat: não há provedor, rota nem orquestrador no bundle, e o item "Conversas" não aparece.
 
 Model Gateway (opcional, desativado por padrão): `docs/model-gateway.md`.
 
@@ -284,6 +284,6 @@ Hoje: uso legado no Codex (ver "Uso legado com o Codex") e o runtime próprio so
 
 ## Próxima etapa
 
-Revisão humana dos Blocos 1 a 4 (já integrados e com CI remoto verde, run `49417035013`), por um revisor humano independente (a `main` está protegida desde 2026-12-14 e exige 1 aprovação, que o autor não pode dar), e merge da PR #1 na `main`. Depois, por decisão humana: criar o repositório público de dados, fazer a primeira publicação manual e passar o site do Pages para o modo PUBLICADO (`docs/public-snapshots.md`). O Bloco 5A (sem execução) está em implementação conforme a ADR 0003 (aceita; decisões H1–H6 na seção 13.4), com o portão Q4 antes de qualquer rota de chat; o Bloco 5B continua bloqueado por A-M3 (adiado por decisão humana) e pelos achados R-01, R-02 e R-03, e a capacidade `model` continua negada pelo Permission Engine.
+Revisão humana dos Blocos 1 a 4 (já integrados e com CI remoto verde, run `49417035013`), por um revisor humano independente (a `main` está protegida desde 2026-12-14 e exige 1 aprovação, que o autor não pode dar), e merge da PR #1 na `main`. Depois, por decisão humana: criar o repositório público de dados, fazer a primeira publicação manual e passar o site do Pages para o modo PUBLICADO (`docs/public-snapshots.md`). O Bloco 5A (sem execução) está implementado e testado localmente conforme a ADR 0003 (aceita; decisões H1–H6 na seção 13.4; portão Q4 cumprido) e aguarda revisão humana; o Bloco 5B continua bloqueado por A-M3 (adiado por decisão humana) e pelos achados R-01, R-02 e R-03, e a capacidade `model` continua negada pelo Permission Engine.
 
 Pendências que continuam abertas: revisão independente dos Blocos 1 e 2 (aceite humano), teste ponta a ponta do sandbox dos revisores no Codex (F0) e inspeção humana da interface em navegador comum (a inspeção automatizada feita pelo implementador em Edge headless está registrada no ADR 0002).
