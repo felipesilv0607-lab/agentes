@@ -73,6 +73,23 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
     "node:http": ["createServer", "type IncomingMessage", "type Server", "type ServerResponse"],
     "node:net": ["type AddressInfo"],
   },
+  // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
+  "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
+  // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
+  "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn", "spawnSync"] },
+  // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
+  "apps/runtime/src/workspace/gitTree.ts": { "node:child_process": ["spawnSync"] },
+  // Exportação para diretório novo fora do repositório (criação com wx; remoção sem seguir links).
+  "apps/runtime/src/workspace/workspaceManager.ts": {
+    "node:crypto": ["createHash"],
+    "node:fs": ["lstatSync", "mkdirSync", "mkdtempSync", "readdirSync", "realpathSync", "rmdirSync", "unlinkSync", "writeFileSync"],
+    "node:path": ["default:path"],
+  },
+  // Coleta com lstat/fstat (sem seguir links) depois que o agente parou.
+  "apps/runtime/src/workspace/changeset.ts": {
+    "node:fs": ["closeSync", "fstatSync", "lstatSync", "openSync", "readSync", "readdirSync"],
+    "node:path": ["default:path"],
+  },
 });
 
 /** Importação padrão permitida só destes módulos (sem E/S). */
@@ -93,6 +110,8 @@ const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   // Pontos de entrada de linha de comando: mensagens no terminal.
   "apps/runtime/src/main.ts": ["console"],
   "apps/runtime/src/models/smoke.ts": ["console"],
+  // Sandbox Runner (desligado por padrão, sem chamador de produção): limite rígido de tempo no host.
+  "apps/runtime/src/sandbox/dockerRunner.ts": ["clearTimeout", "setTimeout"],
 });
 
 /** `Object` só por acesso a estas propriedades (sem getPrototypeOf, getOwnPropertyDescriptor(s), setPrototypeOf). */
@@ -100,7 +119,7 @@ const ALLOWED_OBJECT_PROPS = new Set(["assign", "defineProperty", "entries", "fr
 
 /** Membros estáticos de globais permitidos (lista exata; sem escrita). Ex.: `Error.prepareStackTrace` fica fora. */
 const ALLOWED_STATIC_MEMBERS = new Set([
-  "AbortSignal.any", "AbortSignal.timeout", "Array.isArray", "Buffer.byteLength", "Buffer.concat", "Buffer.from", "Date.now",
+  "AbortSignal.any", "AbortSignal.timeout", "Array.isArray", "Buffer.alloc", "Buffer.byteLength", "Buffer.concat", "Buffer.from", "Date.now",
   "Date.parse", "JSON.parse", "JSON.stringify", "Math.ceil", "Math.floor", "Math.max", "Math.min", "Math.trunc", "Number.NaN",
   "Number.isInteger", "Number.isNaN", "Number.isSafeInteger", "Symbol.for",
 ]);

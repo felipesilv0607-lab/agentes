@@ -1,0 +1,130 @@
+/**
+ * Approval Service (ADR 0004, S1/S2; I25–I26): expirada, reutilizada, plano ou
+ * parâmetros alterados, agente ou orquestrador tentando aprovar.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { ApprovalError, APPROVAL_TTL_MS, createApprovalService, paramsHashOf, normalizeRequest } from "../src/approval/approvalService.ts";
+import type { ApprovalRequest } from "../src/approval/approvalService.ts";
+import { loadRuntimeCatalog } from "../src/catalog.ts";
+import { DEFAULT_REPO_ROOT } from "../src/config.ts";
+
+const ids = loadRuntimeCatalog(DEFAULT_REPO_ROOT).ids;
+const human = { kind: "human", id: "pessoa-local" } as const;
+
+const request = (overrides: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+  taskId: "task-1",
+  planHash: "a".repeat(64),
+  agentId: "code-reviewer",
+  baseCommit: "b".repeat(40),
+  tools: ["read_file", "list_dir"],
+  network: "none",
+  limits: { cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 },
+  restrictedGrants: [],
+  ...overrides,
+});
+
+const code = (fn: () => unknown): string => {
+  try {
+    fn();
+    return "ok";
+  } catch (error) {
+    return error instanceof ApprovalError ? error.code : `inesperado: ${String(error)}`;
+  }
+};
+
+test("aprovação humana válida é consumida uma única vez (I25: reutilizada)", () => {
+  const service = createApprovalService(ids);
+  const record = service.approve(request(), human);
+  assert.match(record.paramsHash, /^[0-9a-f]{64}$/);
+  assert.ok(Object.isFrozen(record));
+  assert.equal(service.consume(record.approvalId, request()).approvalId, record.approvalId);
+  assert.equal(code(() => service.consume(record.approvalId, request())), "approval-used");
+  assert.equal(service.pendingCount(), 0);
+});
+
+test("aprovação expirada é recusada (I25) e também não pode ser reutilizada", () => {
+  let clock = 1_000_000;
+  const service = createApprovalService(ids, { now: () => clock });
+  const record = service.approve(request(), human);
+  clock += APPROVAL_TTL_MS;
+  assert.equal(code(() => service.consume(record.approvalId, request())), "approval-expired");
+  assert.equal(code(() => service.consume(record.approvalId, request())), "approval-used");
+});
+
+test("qualquer parâmetro alterado invalida a aprovação (plano, agente, commit, ferramentas, limites, concessões)", () => {
+  const variants: Partial<ApprovalRequest>[] = [
+    { planHash: "c".repeat(64) },
+    { agentId: "security-reviewer" },
+    { baseCommit: "d".repeat(40) },
+    { tools: ["read_file", "list_dir", "write_file"] },
+    { limits: { cpus: 2, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 } },
+    { restrictedGrants: [".github/workflows/**"] },
+    { taskId: "task-2" },
+  ];
+  for (const variant of variants) {
+    const service = createApprovalService(ids);
+    const record = service.approve(request(), human);
+    assert.equal(code(() => service.consume(record.approvalId, request(variant))), "approval-mismatch", JSON.stringify(variant));
+    // Tentativa inválida consome: não há segunda chance com os parâmetros certos.
+    assert.equal(code(() => service.consume(record.approvalId, request())), "approval-used");
+  }
+  // Ordem de ferramentas não muda o hash (normalização), conteúdo sim.
+  assert.equal(paramsHashOf(normalizeRequest(request({ tools: ["list_dir", "read_file"] }), new Set(ids))), paramsHashOf(normalizeRequest(request(), new Set(ids))));
+});
+
+test("agente, orquestrador ou aprovador não humano nunca aprovam (I26)", () => {
+  const service = createApprovalService(ids);
+  assert.equal(code(() => service.approve(request({ agentId: "developer" }), { kind: "human", id: "developer" })), "self-approval");
+  for (const id of ids.filter((id) => id !== "code-reviewer")) {
+    assert.equal(code(() => service.approve(request(), { kind: "human", id })), "approver-not-human", id);
+  }
+  for (const id of ["orchestrator", "runtime", "system"]) assert.equal(code(() => service.approve(request(), { kind: "human", id })), "approver-not-human", id);
+  for (const approver of [{ kind: "agent", id: "x" }, { kind: "human", id: "" }, { kind: "human", id: "-x" }, null]) {
+    assert.equal(code(() => service.approve(request(), approver as never)), "approver-not-human", JSON.stringify(approver));
+  }
+  assert.equal(service.pendingCount(), 0);
+});
+
+test("requisição malformada é recusada (falha fechada)", () => {
+  const service = createApprovalService(ids);
+  const bad: unknown[] = [
+    { ...request(), extra: 1 },
+    request({ agentId: "agente-inexistente" }),
+    request({ planHash: "x" }),
+    request({ baseCommit: "HEAD" }),
+    request({ network: "bridge" as never }),
+    request({ tools: ["read_file", "read_file"] }),
+    request({ tools: ["rm -rf /"] }),
+    request({ limits: { cpus: 0, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 } }),
+    request({ limits: { cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600 } as never }),
+    request({ taskId: "../x" }),
+  ];
+  for (const item of bad) assert.equal(code(() => service.approve(item as ApprovalRequest, human)), "invalid-request", JSON.stringify(item));
+});
+
+test("cancelamento revoga aprovações pendentes da tarefa", () => {
+  const service = createApprovalService(ids);
+  const a = service.approve(request(), human);
+  const b = service.approve(request({ taskId: "task-2" }), human);
+  assert.equal(service.revokeTask("task-1"), 1);
+  assert.equal(code(() => service.consume(a.approvalId, request())), "approval-used");
+  assert.equal(service.consume(b.approvalId, request({ taskId: "task-2" })).taskId, "task-2");
+});
+
+test("revisão 2026-12-17: identidades comparadas sem caixa e requisição copiada uma única vez (getter não troca valor validado)", () => {
+  const service = createApprovalService(ids);
+  for (const id of ["Developer", "ORCHESTRATOR", "Coordinator", "Runtime"]) {
+    assert.ok(["approver-not-human", "self-approval"].includes(code(() => service.approve(request(), { kind: "human", id }))), id);
+  }
+  assert.equal(code(() => service.approve(request({ agentId: "developer" }), { kind: "human", id: "DEVELOPER" })), "self-approval");
+  // Getter que devolve um valor na validação e outro na cópia.
+  let reads = 0;
+  const limits = { memoryMiB: 512, pids: 64, timeoutSeconds: 60, workspaceMiB: 128, get cpus() { reads += 1; return reads === 1 ? 1 : 999; } };
+  const normalized = normalizeRequest({ ...request(), limits } as ApprovalRequest, new Set(ids));
+  assert.equal(normalized.limits.cpus, 1);
+  assert.equal(reads, 1);
+  assert.equal(code(() => normalizeRequest(undefined as never, new Set(ids))), "invalid-request");
+});

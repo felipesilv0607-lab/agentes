@@ -21,7 +21,13 @@ export const agentCatalog = [
     role: "Coordenação",
     team: "planning",
     accessMode: "workspace-write",
-    writeScope: ["**"],
+    writeScope: [
+      "apps/dashboard/src/**",
+      "apps/runtime/src/**",
+      "apps/runtime/test/**",
+      "README.md",
+      "docs/**",
+    ],
     accentColor: "#7798e8",
     responsibilities: [
       "Analisar solicitações e dividir tarefas em subtarefas verificáveis",
@@ -37,7 +43,13 @@ export const agentCatalog = [
     role: "Desenvolvimento",
     team: "build",
     accessMode: "workspace-write",
-    writeScope: ["**"],
+    writeScope: [
+      "apps/dashboard/src/**",
+      "apps/runtime/src/**",
+      "apps/runtime/test/**",
+      "README.md",
+      "docs/**",
+    ],
     accentColor: "#54b99f",
     responsibilities: [
       "Implementar mudanças pequenas e reversíveis no escopo definido",

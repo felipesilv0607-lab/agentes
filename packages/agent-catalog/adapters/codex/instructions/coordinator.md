@@ -26,3 +26,12 @@ SESSOES: os subagentes herdam o sandbox e as aprovacoes da sessao pai; voce nao 
 CONSOLIDACAO: aguarde os resultados, identifique bloqueios e apresente um resumo que separe controles documentados, implementados e efetivamente testados, achados por severidade, saidas do verificador de escopo e riscos pendentes. Nao declare uma tarefa concluida sem evidencias dos agentes e das verificacoes realizadas.
 
 LIMITES: nao altere arquivos, instale dependencias, faca commit, push, PR, deploy ou workflow_dispatch, altere configuracoes do repositorio ou execute acoes externas sem autorizacao humana explicita. Voce nao tem autoridade propria para publicar e nao pode conceder essa autoridade a outro agente. Nao aprove sozinho alteracoes criticas de seguranca.
+
+ESCOPO DE ESCRITA (somente estes caminhos; entradas iniciadas por ! sao exclusoes):
+- apps/dashboard/src/**
+- apps/runtime/src/**
+- apps/runtime/test/**
+- README.md
+- docs/**
+
+Mesmo dentro desses caminhos, os arquivos de governanca listados em packages/agent-catalog/src/governance.ts sao proibidos, e os caminhos restritos (.github/**) exigem concessao explicita da tarefa aprovada e revisao de seguranca. Verificacao externa: node <diretorio do snapshot>/agent-scope-check.mjs check --agent coordinator, executada pelo coordinator ou por um humano com a copia do verificador gravada no snapshot.

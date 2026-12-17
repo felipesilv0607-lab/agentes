@@ -13,7 +13,7 @@ const codexAgentsDir = path.join(repoRoot, ".codex", "agents");
 
 const REQUIRED_TOML_FIELDS = ["name", "description", "developer_instructions"];
 const READ_ONLY_INVOCATION = 'codex exec --sandbox read-only -c approval_policy="never"';
-const SCOPED_MODES = new Set(["tests-only", "ci-cd-without-publish", "docs-only"]);
+const SCOPED_MODES = new Set(["workspace-write", "tests-only", "ci-cd-without-publish", "docs-only"]);
 const scopeCheckCommand = (id) => `node <diretorio do snapshot>/agent-scope-check.mjs check --agent ${id}`;
 /** Forma proibida (N8): executar a cópia do verificador do workspace, que o agente pode ter alterado. */
 const WORKSPACE_CHECKER_COMMAND = "node scripts/agent-scope-check.mjs check";
@@ -63,9 +63,6 @@ function validateWriteScope(agent, tomlContent) {
   if (agent.accessMode === "read-only") {
     if (scope.length !== 0) errors.push(`${agent.id}: agente read-only não pode ter writeScope`);
     if (declared !== null && declared.length !== 0) errors.push(`${agent.id}: TOML de agente read-only declara escopo de escrita`);
-  }
-  if (agent.accessMode === "workspace-write" && !(scope.length === 1 && scope[0] === "**")) {
-    errors.push(`${agent.id}: agente workspace-write deve ter writeScope ["**"]`);
   }
   if (SCOPED_MODES.has(agent.accessMode)) {
     if (!scope.some((glob) => !glob.startsWith("!"))) {
@@ -237,10 +234,11 @@ test("campos do catálogo têm valores válidos", () => {
 // O validador detecta inconsistências (cenários sintéticos em memória)
 // ---------------------------------------------------------------------------
 
-const toml = (name, description = `Descricao de ${name}`, extra = "") =>
+// Padrão: agente somente leitura (desde a ADR 0005, G3, nenhum modo com escrita aceita escopo irrestrito).
+const toml = (name, description = `Descricao de ${name}`, extra = `#   ${READ_ONLY_INVOCATION} "<pedido>"\n`) =>
   `${extra}name = "${name}"\ndescription = "${description}"\n\ndeveloper_instructions = """\nInstrucoes de ${name}.\n"""\n`;
 const agent = (id, overrides = {}) => ({
-  id, name: id, role: id, team: "build", accessMode: "workspace-write", writeScope: ["**"], accentColor: "#123456",
+  id, name: id, role: id, team: "build", accessMode: "read-only", writeScope: [], accentColor: "#123456",
   responsibilities: ["x"], description: `Descricao de ${id}`, ...overrides,
 });
 const file = (name, content = toml(name)) => ({ fileName: `${name}.toml`, content });
@@ -278,13 +276,13 @@ test("detecta descrição divergente", () => {
 });
 
 test("detecta campo obrigatório ausente no TOML", () => {
-  const errors = validateCatalog([agent("a")], [{ fileName: "a.toml", content: 'name = "a"\ndescription = "Descricao de a"\n' }]);
+  const errors = validateCatalog([agent("a")], [{ fileName: "a.toml", content: `#   ${READ_ONLY_INVOCATION} "<pedido>"\nname = "a"\ndescription = "Descricao de a"\n` }]);
   assert.deepEqual(errors, ["a.toml: campo obrigatório ausente: developer_instructions"]);
 });
 
 test("detecta agente read-only sem a instrução de execução read-only no TOML", () => {
   const readOnly = agent("r", { accessMode: "read-only", writeScope: [] });
-  assert.deepEqual(validateCatalog([readOnly], [file("r")]), [
+  assert.deepEqual(validateCatalog([readOnly], [file("r", toml("r", "Descricao de r", ""))]), [
     "r: agente read-only sem a instrução de execução read-only em r.toml",
   ]);
   const documented = file("r", toml("r", "Descricao de r", `#   ${READ_ONLY_INVOCATION} "<pedido>"\n`));
@@ -325,10 +323,11 @@ test("detecta read-only com writeScope ou com escopo declarado no TOML", () => {
   assert.deepEqual(validateCatalog([declared], [file("rd", declaredToml)]), ["rd: TOML de agente read-only declara escopo de escrita"]);
 });
 
-test("detecta workspace-write sem escopo irrestrito explícito", () => {
-  assert.deepEqual(validateCatalog([agent("w", { writeScope: ["src/**"] })], [file("w")]), [
-    'w: agente workspace-write deve ter writeScope ["**"]',
-  ]);
+test("workspace-write exige lista explícita: escopo irrestrito é recusado (ADR 0005, G3)", () => {
+  const wide = agent("w", { accessMode: "workspace-write", writeScope: ["**"] });
+  assert.ok(validateCatalog([wide], [file("w", scopedToml("w", ["**"]))]).includes('w: modo workspace-write não pode usar "**" isolado'));
+  const explicit = agent("x", { accessMode: "workspace-write", writeScope: ["src/**"] });
+  assert.deepEqual(validateCatalog([explicit], [file("x", scopedToml("x", ["src/**"]))]), []);
 });
 
 test("detecta papel restrito com escopo vazio, só de exclusões, irrestrito ou inseguro", () => {
@@ -384,9 +383,9 @@ test("N8: TOML que instrui o check com a cópia do verificador do workspace é r
   assert.deepEqual(validateCatalog([devops], [file("e", content)]), [
     "e: TOML instrui o check com a cópia do verificador do workspace (node scripts/agent-scope-check.mjs check); use a cópia do snapshot",
   ]);
-  // O mesmo vale para papéis com escrita irrestrita (por exemplo, o coordinator).
-  const coord = agent("c", { accessMode: "workspace-write", writeScope: ["**"] });
-  assert.equal(validateCatalog([coord], [file("c", toml("c", "Descricao de c", "# Execute node scripts/agent-scope-check.mjs check depois.\n"))]).length, 1);
+  // O mesmo vale para papéis com escrita no workspace (por exemplo, o coordinator).
+  const coord = agent("c", { accessMode: "workspace-write", writeScope: ["src/**"] });
+  assert.equal(validateCatalog([coord], [file("c", "# Execute node scripts/agent-scope-check.mjs check depois.\n" + scopedToml("c", ["src/**"]))]).length, 1);
 });
 
 test("leitor do bloco ESCOPO DE ESCRITA: nenhum, ausente, exclusões e linha inválida", () => {

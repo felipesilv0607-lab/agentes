@@ -14,28 +14,28 @@ Legenda: **Implementado e testado** (código com testes automatizados executados
 | Adaptadores gerados: `.codex/agents/*.toml` (temporários; idênticos byte a byte aos TOMLs do working tree antes da migração, conforme SHA-256 registrados pelo implementador; só 3 deles têm referência independente no histórico do Git) e `apps/dashboard/src/data/agentCatalog.ts` | Implementado e testado |
 | Contratos (`packages/contracts`): eventos e API REST/SSE | Implementado e testado; nenhum produtor real de eventos |
 | Runtime (`apps/runtime`): API REST + SSE somente leitura em loopback, token local, Event Store em memória | Implementado e testado (uso local) |
-| Permission Engine (negação por padrão) | **Parcial**: decide e é testado, mas nenhum executor o consulta ainda; não é barreira comprovada para execução real. Listas de governança e de leitura com lacunas conhecidas (A-M3), **adiadas por decisão humana e não corrigidas** |
+| Permission Engine (negação por padrão) | **Parcial**: decide e é testado, mas nenhum executor o consulta ainda; não é barreira comprovada para execução real. Listas de governança e de leitura (A-M3) com fonte única e ampliadas em 2026-12-17 (ADR 0005); `coordinator` e `developer` com escrita só por lista explícita. Sem executor, ainda sem efeito operacional |
 | CI (`.github/workflows/deploy.yml`): testes, paridade, typecheck, auditoria e testes do runtime; executa em `push` na `main`, `pull_request` para a `main` (sem publicar) e `workflow_dispatch` | Implementado e validado localmente e no GitHub Actions: run [`45249410602`](https://github.com/felipesilv0607-lab/agentes/actions/runs/45249410602) (PR #1, evento `pull_request`, commit `47838f9`, 2026-11-23 19:29 UTC), `verify-and-build` e `scope-checker-tests` com sucesso e `deploy` ignorado (ver "Caminho de validação do CI"). Com os Blocos 1–4 integrados: run [`49417035013`](https://github.com/felipesilv0607-lab/agentes/actions/runs/49417035013) (PR #1, commit `94add72`, 2026-12-14), também com sucesso e com os passos do Publisher, dos testes do dashboard e da verificação de bundle |
 | Dashboard (`apps/dashboard`): escritório virtual 3D e seletor com os nove agentes; três fontes de dados identificadas (DEMO, LOCAL, PUBLICADO) | Implementado; a cena 3D tem uma estação para cada um dos nove agentes (teste `officeLayout.test.ts`; inspeção humana pendente). O site publicado continua em DEMO |
 | Model Gateway (Bloco 3, `apps/runtime/src/models`): Ollama, OpenAI e Anthropic, interface comum, desativado por padrão, sem rota HTTP e sem chamador | Implementado e testado **localmente** com provedores simulados; nenhuma chamada real feita; testado também no CI remoto (run `49417035013`) (`docs/model-gateway.md`) |
 | Observabilidade: `GET /api/status`, `RuntimeAgentProvider` (REST + SSE com reconexão), painel de saúde, eventos reais (Bloco 4) | Implementado e testado **localmente** (inclui integração com o runtime real) e no CI remoto (run `49417035013`) |
 | Publisher (`apps/publisher`): snapshot público por lista de permissão, em modo de ensaio; cópia para o repositório de dados só com confirmação humana; sem git e sem credencial | Implementado e testado **localmente** e no CI remoto (run `49417035013`); repositório de dados ainda não criado; **nada publicado** (`docs/public-snapshots.md`) |
 | Regras (`AGENTS.md`) e padrões (`standards/`) | Documentados; os testes verificam o texto, não a aplicação técnica |
-| Bloco 5A (chat, planejamento e orquestração determinística, sem execução), execução de tarefas e ferramentas (Bloco 5B), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | **Não concluídos**. A 5A está especificada na ADR 0003 (aceita em 2026-12-14; decisões H1–H6 registradas) e implementada e testada localmente numa branch de trabalho, aguardando revisão humana (estado em `docs/roadmap.md`); o chat fica desativado por padrão. A 5B está bloqueada por A-M3 e pelos achados R-01, R-02 e R-03 da auditoria humana. Docker desativado |
+| Bloco 5A (chat, planejamento e orquestração determinística, sem execução), execução de tarefas e ferramentas (Bloco 5B), isolamento Docker (Bloco 6), PostgreSQL e VPS (Bloco 7) | **Não concluídos**. A 5A está especificada na ADR 0003 (aceita em 2026-12-14; decisões H1–H6 registradas) e implementada e testada localmente numa branch de trabalho, aguardando revisão humana (estado em `docs/roadmap.md`); o chat fica desativado por padrão. A 5B está bloqueada (execução real desativada): as fundações (Approval Service, Workspace Manager, changeset) e o Sandbox Runner com Docker estão implementados e testados, sem rota nem chamador (ADR 0006, proposta); Docker desativado no runtime |
 | Blocos 1 a 4 como um todo | Integrados em `feat/runtime-blocks-1-2` (merge commit `94add72`, PR #2) e validados no CI remoto (run `49417035013`); **pendentes de revisão humana** e de merge na `main` (PR #1) |
 
 ## Agentes
 
 | Agente | Responsabilidade | Modo | Pode alterar | Sessão pai (Codex legado) |
 |---|---|---|---|---|
-| `coordinator` | Planeja, delega, evita conflitos de escrita e consolida evidências | Escrita no workspace | Somente com autorização explícita | Escrita no workspace |
-| `developer` | Implementa mudanças de escopo definido | Escrita no workspace | Escopo autorizado da tarefa | Escrita no workspace |
+| `coordinator` | Planeja, delega, evita conflitos de escrita e consolida evidências | Escrita no workspace | `apps/dashboard/src/**`, `apps/runtime/src/**`, `apps/runtime/test/**`, `README.md`, `docs/**`, sempre menos os arquivos de governança e os caminhos restritos (ADR 0005, G3) | Escrita no workspace |
+| `developer` | Implementa mudanças de escopo definido | Escrita no workspace | `apps/dashboard/src/**`, `apps/runtime/src/**`, `apps/runtime/test/**`, `README.md`, `docs/**`, sempre menos os arquivos de governança e os caminhos restritos (ADR 0005, G3) | Escrita no workspace |
 | `code-reviewer` | Revisa mudanças de forma independente | Somente leitura | Nada | Somente leitura |
 | `security-reviewer` | Revisa segurança conforme as 16 categorias do baseline | Somente leitura | Nada | Somente leitura |
 | `architect` | Avalia decisões técnicas, contratos e trade-offs | Somente leitura | Nada | Somente leitura |
 | `qa-engineer` | Projeta, escreve e executa testes | Somente testes | `scripts/**/*.test.mjs`, `scripts/fixtures/**`, `apps/dashboard/src/**/*.test.ts`, `apps/dashboard/src/**/*.test.tsx`, exceto os testes de governança `scripts/agent-catalog.test.mjs`, `scripts/agent-scope-check.test.mjs` e `scripts/security-baseline.test.mjs` | Escrita no workspace |
-| `devops-engineer` | Mantém os workflows de CI/CD; propõe, sem aplicar, mudanças fora do escopo | CI/CD sem publicação | `.github/workflows/**` | Escrita no workspace |
-| `documentation-engineer` | Mantém a documentação alinhada a evidências verificadas | Somente documentação | `README.md`, `docs/**` | Escrita no workspace |
+| `devops-engineer` | Mantém os workflows de CI/CD; propõe, sem aplicar, mudanças fora do escopo | CI/CD sem publicação | `.github/workflows/**` (caminho restrito: no runtime próprio, só com concessão explícita da tarefa e revisão de segurança, ainda não implementada; no verificador legado, sai como revisão de segurança obrigatória) | Escrita no workspace |
+| `documentation-engineer` | Mantém a documentação alinhada a evidências verificadas | Somente documentação | `README.md`, `docs/**`, exceto `docs/architecture/**` (governança) | Escrita no workspace |
 | `accessibility-ux-reviewer` | Revisa acessibilidade (WCAG) e UX | Somente leitura | Nada | Somente leitura |
 
 - **Nenhum agente tem autoridade própria para commit, push, PR, deploy ou `workflow_dispatch`.** O `devops-engineer` também não pode alterar `apps/dashboard/vite.config.ts`, dependências nem configurações do repositório.
@@ -54,7 +54,7 @@ Enquanto o runtime próprio não executa agentes, as nove definições continuam
 Os subagentes herdam o sandbox e as aprovações da sessão pai; um arquivo de agente não muda isso e o `coordinator` também não pode mudar.
 
 - **Somente leitura** (`architect`, `code-reviewer`, `security-reviewer`, `accessibility-ux-reviewer`): execute em sessão independente com `codex exec --sandbox read-only -c approval_policy="never" "..."` (ver "Revisões somente leitura"). Executados a partir de uma sessão com escrita, eles poderão escrever.
-- **Escritores** (`qa-engineer`, `devops-engineer`, `documentation-engineer`): `codex exec --sandbox workspace-write -c approval_policy="never" "..."`. Esse modo permite alterar **qualquer** arquivo do workspace; o escopo de cada papel é verificado depois da tarefa (ver "Verificação de escopo de escrita").
+- **Escritores** (`coordinator`, `developer`, `qa-engineer`, `devops-engineer`, `documentation-engineer`): `codex exec --sandbox workspace-write -c approval_policy="never" "..."`. Esse modo permite alterar **qualquer** arquivo do workspace; o escopo de cada papel é verificado depois da tarefa (ver "Verificação de escopo de escrita").
 
 ### Verificação de escopo de escrita
 
@@ -82,7 +82,7 @@ O que o verificador faz:
 - compara por leitura direta do disco, **antes de qualquer comando git**, `config`, `config.worktree`, `commondir`, `objects/info/alternates`, `objects/info/http-alternates`, `shallow` e, recursivamente, `hooks/`, `info/`, `worktrees/` e `modules/` de `.git/`. Se algo mudou, é violação e **nenhum comando git é executado** (o índice, as referências e os commits ficam sem verificação, com aviso);
 - com `.git/` inalterado, compara o índice e as referências (branches, tags, stash, `refs/replace`, HEAD) e lista os arquivos de commits feitos durante a tarefa. Os comandos git usados não aplicam filtros e rodam sem variáveis `GIT_*` herdadas, sem objetos de substituição e sem configuração global ou de sistema;
 - ao final, lê de novo `.git/` e o workspace; se algo mudou **durante** a verificação (processo concorrente), descarta o resultado (saída `2`). O snapshot faz a mesma revalidação;
-- trata como violação, para qualquer agente, alterações nos **arquivos de governança**: `AGENTS.md` e `AGENTS.override.md` em **qualquer nível** da árvore, `standards/**`, `apps/dashboard/src/data/agentCatalog.ts`, `apps/dashboard/src/types/agent.ts`, `scripts/agent-catalog.test.mjs`, `scripts/agent-scope-check.mjs`, `scripts/agent-scope-check.test.mjs`, `scripts/security-baseline.test.mjs` e `.codex/**` (sem diferenciar maiúsculas/minúsculas);
+- trata como violação, para qualquer agente, alterações nos **arquivos de governança**: a lista vem de uma **fonte única**, `packages/agent-catalog/src/governance.ts`, lida **do commit-base** como dado e somada a um piso fixo (`PROTECTED_PATHS`: `AGENTS.md`/`AGENTS.override.md` em qualquer nível, `standards/**`, catálogo e tipos do dashboard, verificador e testes de governança, `.codex/**` e o próprio `governance.ts`), sem diferenciar maiúsculas/minúsculas. O snapshot é da versão 3 (snapshots da versão 2 são recusados) e exige que `governance.ts` exista e seja válido no commit-base; alterações em caminho restrito (`.github/**`) dentro do escopo do papel não são violação, mas saem como **revisão de segurança obrigatória** (o código de saída continua 0; decisão pendente na ADR 0005, G4);
 - trata como violação caminhos inseguros (`..`, absolutos, barra invertida, componentes `.git` em qualquer caixa e variantes do Windows como `.git.` e `GIT~1`), diferenças de maiúsculas/minúsculas, links simbólicos ou junctions novos em qualquer ponto do caminho e repositórios Git aninhados (inclusive `.GIT`);
 - recusa (saída `2`) índice com `skip-worktree` ou `assume-unchanged`, snapshot com hash diferente ou de outro agente e commit-base que deixou de ser ancestral de `HEAD`;
 - não atribui ao agente alterações que já existiam no snapshot e não mudaram.
@@ -104,7 +104,7 @@ Saídas: `0` sem violações; `1` com violações; `2` diante de erro, estado n�
 - **falsos positivos possíveis no uso real** (tratados como violação ou erro até revisão humana): `fetch` automático de uma IDE (altera `refs/remotes`); extensões que escrevem em `.git/config`; arquivos temporários do Vite (`apps/dashboard/vite.config.ts.timestamp-*.mjs`) presentes durante um build; build ou testes executados durante a tarefa que gravem fora das exclusões técnicas; a configuração `safe.directory` global é ignorada, então um repositório de outro dono faz o verificador falhar (saída `2`);
 - o verificador só é válido a partir de um commit-base que já o contenha.
 
-Os testes do verificador (`scripts/agent-scope-check.test.mjs`) rodam no CI em job separado (`scope-checker-tests`), que **não** bloqueia a publicação enquanto a execução em Linux não for comprovadamente estável.
+Os testes do verificador (`scripts/agent-scope-check.test.mjs`) rodam no CI no job separado `scope-checker-tests` e, desde a revisão 2 da ADR 0005 (achado M3), também no passo de testes do job `verify-and-build`, que bloqueia a publicação. A execução no job `verify-and-build` ainda não foi observada no CI remoto.
 
 **Papel do verificador na migração:** o `agent-scope-check` é uma ferramenta de **detecção auxiliar** para tarefas executadas no Codex. Ele **não** é barreira de segurança do runtime próprio e não receberá novas responsabilidades de proteção; a aplicação de permissões caberá ao Permission Engine (negação por padrão) e ao isolamento da Arquitetura B. O catálogo neutro (`packages/agent-catalog/**`) não está na lista de arquivos protegidos do verificador (ver ADR 0001, "Consequências e riscos").
 
@@ -222,7 +222,7 @@ Na raiz do repositório:
 ```text
 node --test scripts/contract.test.mjs scripts/security-baseline.test.mjs scripts/encoding.test.mjs
 node --test scripts/agent-adapters.test.mjs scripts/contracts-package.test.mjs scripts/agent-catalog.test.mjs scripts/observability-contracts.test.mjs
-node --test scripts/agent-scope-check.test.mjs   # auxiliar; fora do requisito de publicação
+node --test scripts/governance.test.mjs scripts/agent-scope-check.test.mjs   # fonte única de governança e verificador de escopo
 node scripts/generate-agent-adapters.mjs --check
 node apps/dashboard/node_modules/typescript/bin/tsc -p packages/contracts/tsconfig.json
 node apps/dashboard/node_modules/typescript/bin/tsc -p packages/agent-catalog/tsconfig.json
@@ -258,7 +258,7 @@ npm run typecheck
 npm test
 ```
 
-O workflow de deploy executa essas verificações no job `verify-and-build` (exceto `agent-scope-check.test.mjs`, que roda no job separado `scope-checker-tests`) e só publica, a partir da `main`, se todas passarem.
+O workflow de deploy executa essas verificações no job `verify-and-build` (o `agent-scope-check.test.mjs` roda também no job separado `scope-checker-tests`) e só publica, a partir da `main`, se todas passarem.
 
 **Governança pendente:** a `main` ainda não está protegida e não há verificações obrigatórias em Pull Requests. Uma alteração pode chegar à `main` sem verificação (ela não é publicada, mas fica na branch). O procedimento exato (pré-requisito de verificação em Pull Requests e ruleset `protect-main`) está em `docs/dashboard-risk-assessment.md`, seção "Governança do repositório".
 

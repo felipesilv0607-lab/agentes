@@ -1,0 +1,211 @@
+/**
+ * Approval Service (ADR 0004, S1/S2; testes I25–I26).
+ *
+ * - Nada executa sem aprovação HUMANA explícita por tarefa.
+ * - A aprovação fica vinculada ao hash canônico de TODOS os parâmetros (tarefa,
+ *   hash do plano, agente, commit-base, ferramentas, rede, limites, concessões
+ *   de caminhos restritos): qualquer mudança invalida a aprovação.
+ * - Uso único (consumida atomicamente), validade curta (15 min por padrão).
+ * - Aprovador precisa ser humano: agente do catálogo, orquestrador ou o próprio
+ *   runtime nunca aprovam (S2). O registro guarda só metadados (sem conteúdo).
+ *
+ * Estado em memória: reinício do runtime descarta aprovações pendentes (S18:
+ * nada é retomado sem nova aprovação).
+ */
+
+import { createHash, randomUUID } from "node:crypto";
+
+export const APPROVAL_TTL_MS = 15 * 60 * 1000;
+const SHA256 = /^[0-9a-f]{64}$/;
+const SHA1 = /^[0-9a-f]{40}$/;
+const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** Identidades que nunca aprovam (S2). */
+const NON_HUMAN_IDS = new Set(["orchestrator", "runtime", "system", "coordinator"]);
+
+export interface ExecutionLimits {
+  readonly cpus: number;
+  readonly memoryMiB: number;
+  readonly pids: number;
+  readonly timeoutSeconds: number;
+  readonly workspaceMiB: number;
+}
+
+export interface ApprovalRequest {
+  readonly taskId: string;
+  /** SHA-256 do plano aprovado (prévia da 5A). */
+  readonly planHash: string;
+  readonly agentId: string;
+  /** SHA-1 resolvido do commit-base. */
+  readonly baseCommit: string;
+  /** Ferramentas da lista fechada do papel (ordenadas, sem repetição). */
+  readonly tools: readonly string[];
+  /** Rede do contêiner: só `none` nesta versão. */
+  readonly network: "none";
+  readonly limits: ExecutionLimits;
+  /** Globs de caminhos restritos concedidos à tarefa (ex.: `.github/workflows/**`); exige revisão de segurança. */
+  readonly restrictedGrants: readonly string[];
+}
+
+export interface Approver {
+  readonly kind: "human";
+  /** Identificador local da pessoa (nunca um agente). */
+  readonly id: string;
+}
+
+export interface ApprovalRecord {
+  readonly approvalId: string;
+  readonly paramsHash: string;
+  readonly taskId: string;
+  readonly agentId: string;
+  readonly approverId: string;
+  readonly approvedAt: number;
+  readonly expiresAt: number;
+}
+
+export type ApprovalErrorCode =
+  | "invalid-request"
+  | "approver-not-human"
+  | "self-approval"
+  | "unknown-approval"
+  | "approval-expired"
+  | "approval-used"
+  | "approval-mismatch";
+
+export class ApprovalError extends Error {
+  readonly code: ApprovalErrorCode;
+  constructor(code: ApprovalErrorCode) {
+    super(code);
+    this.name = "ApprovalError";
+    this.code = code;
+  }
+}
+
+/** JSON canônico (chaves ordenadas) dos parâmetros aprovados. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const isPositiveInt = (value: unknown, max: number): boolean => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= max;
+
+/** Valida e normaliza a requisição; lança `invalid-request` em qualquer desvio. */
+export function normalizeRequest(input: ApprovalRequest, agentIds: ReadonlySet<string>): ApprovalRequest {
+  const fail = (): never => {
+    throw new ApprovalError("invalid-request");
+  };
+  // Cópia única (achado S-C10): getters ou Proxy rodam UMA vez; a validação e o
+  // valor gravado vêm da mesma cópia de dados puros.
+  let raw: ApprovalRequest;
+  try {
+    raw = JSON.parse(JSON.stringify(input)) as ApprovalRequest;
+  } catch {
+    return fail();
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) fail();
+  const keys = ["agentId", "baseCommit", "limits", "network", "planHash", "restrictedGrants", "taskId", "tools"];
+  if (canonical(Object.keys(raw).sort()) !== canonical(keys)) fail();
+  if (typeof raw.taskId !== "string" || !ID.test(raw.taskId)) fail();
+  if (typeof raw.planHash !== "string" || !SHA256.test(raw.planHash)) fail();
+  if (typeof raw.agentId !== "string" || !agentIds.has(raw.agentId)) fail();
+  if (typeof raw.baseCommit !== "string" || !SHA1.test(raw.baseCommit)) fail();
+  if (raw.network !== "none") fail();
+  const lists = [raw.tools, raw.restrictedGrants];
+  for (const list of lists) {
+    if (!Array.isArray(list) || list.length > 32 || list.some((item) => typeof item !== "string" || !/^[A-Za-z0-9._*/-]{1,128}$/.test(item))) fail();
+    if (new Set(list).size !== list.length) fail();
+  }
+  const limits = raw.limits as unknown as Record<string, unknown>;
+  if (limits === null || typeof limits !== "object") fail();
+  if (canonical(Object.keys(limits).sort()) !== canonical(["cpus", "memoryMiB", "pids", "timeoutSeconds", "workspaceMiB"])) fail();
+  if (!isPositiveInt(limits.cpus, 4) || !isPositiveInt(limits.memoryMiB, 8192) || !isPositiveInt(limits.pids, 4096) || !isPositiveInt(limits.timeoutSeconds, 3600) || !isPositiveInt(limits.workspaceMiB, 4096)) fail();
+  return Object.freeze({
+    taskId: raw.taskId,
+    planHash: raw.planHash,
+    agentId: raw.agentId,
+    baseCommit: raw.baseCommit,
+    tools: Object.freeze([...raw.tools].sort()),
+    network: "none",
+    limits: Object.freeze({ cpus: raw.limits.cpus, memoryMiB: raw.limits.memoryMiB, pids: raw.limits.pids, timeoutSeconds: raw.limits.timeoutSeconds, workspaceMiB: raw.limits.workspaceMiB }),
+    restrictedGrants: Object.freeze([...raw.restrictedGrants].sort()),
+  });
+}
+
+export const paramsHashOf = (request: ApprovalRequest): string => createHash("sha256").update(canonical(request), "utf8").digest("hex");
+
+export interface ApprovalService {
+  approve(request: ApprovalRequest, approver: Approver): ApprovalRecord;
+  /** Consome a aprovação (uso único) se os parâmetros forem exatamente os aprovados. */
+  consume(approvalId: string, request: ApprovalRequest): ApprovalRecord;
+  /** Revoga aprovações ainda não usadas de uma tarefa (cancelamento). */
+  revokeTask(taskId: string): number;
+  pendingCount(): number;
+}
+
+export function createApprovalService(agentIds: readonly string[], options: { now?: () => number; ttlMs?: number } = {}): ApprovalService {
+  const now = options.now ?? Date.now;
+  const ttl = options.ttlMs ?? APPROVAL_TTL_MS;
+  const agents = new Set(agentIds);
+  const agentsFolded = new Set(agentIds.map((id) => id.toLowerCase()));
+  const pending = new Map<string, ApprovalRecord>();
+  const used = new Set<string>();
+
+  return Object.freeze({
+    approve(raw: ApprovalRequest, approver: Approver): ApprovalRecord {
+      const request = normalizeRequest(raw, agents);
+      // Identidade AUTODECLARADA: só vale como registro até existir sessão autenticada (rota não implementada).
+      const kind: unknown = approver !== null && typeof approver === "object" ? approver.kind : undefined;
+      const approverId: unknown = approver !== null && typeof approver === "object" ? approver.id : undefined;
+      if (kind !== "human" || typeof approverId !== "string" || !ID.test(approverId)) throw new ApprovalError("approver-not-human");
+      const folded = approverId.toLowerCase();
+      if (agentsFolded.has(folded) || NON_HUMAN_IDS.has(folded)) throw new ApprovalError(folded === request.agentId.toLowerCase() ? "self-approval" : "approver-not-human");
+      const approvedAt = now();
+      const record: ApprovalRecord = Object.freeze({
+        approvalId: randomUUID(),
+        paramsHash: paramsHashOf(request),
+        taskId: request.taskId,
+        agentId: request.agentId,
+        approverId,
+        approvedAt,
+        expiresAt: approvedAt + ttl,
+      });
+      pending.set(record.approvalId, record);
+      return record;
+    },
+    consume(approvalId: string, raw: ApprovalRequest): ApprovalRecord {
+      if (typeof approvalId !== "string") throw new ApprovalError("unknown-approval");
+      if (used.has(approvalId)) throw new ApprovalError("approval-used");
+      const record = pending.get(approvalId);
+      if (record === undefined) throw new ApprovalError("unknown-approval");
+      // Uso único: retirada antes de qualquer outra verificação (tentativa inválida também consome).
+      pending.delete(approvalId);
+      used.add(approvalId);
+      if (now() >= record.expiresAt) throw new ApprovalError("approval-expired");
+      let request: ApprovalRequest;
+      try {
+        request = normalizeRequest(raw, agents);
+      } catch {
+        throw new ApprovalError("approval-mismatch");
+      }
+      if (paramsHashOf(request) !== record.paramsHash || request.taskId !== record.taskId || request.agentId !== record.agentId) {
+        throw new ApprovalError("approval-mismatch");
+      }
+      return record;
+    },
+    revokeTask(taskId: string): number {
+      let count = 0;
+      for (const [id, record] of pending) {
+        if (record.taskId === taskId) {
+          pending.delete(id);
+          used.add(id);
+          count += 1;
+        }
+      }
+      return count;
+    },
+    pendingCount: () => pending.size,
+  });
+}

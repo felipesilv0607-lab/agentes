@@ -53,6 +53,13 @@
         "legacySha256": "71935f17055317c53f6f15c63e56bd80b584c30db5b0522a31260dbfbdfc131b",
         "neutralSha256": "e2fef940eb8c73f860db47a03297eadb4524354eff4f11ca7ebd180664489789",
         "reason": "\"Saidas do verificador de escopo\" (Codex) vira \"bloqueios de permissao\" do runtime."
+      },
+      {
+        "paragraph": 13,
+        "label": "ESCOPO DE ESCRITA (verificacao)",
+        "legacySha256": "00c3246bf347f681438cfb59a3c8720b371d8f47afcf90547f026028ba90ec4a",
+        "neutralSha256": "348b645e52331db9bdc310503821fedda89312fe08eda12e8d40ceddb69e2ed3",
+        "reason": "O legado descreve a verificacao de escopo do fluxo Codex (copia do verificador no snapshot); o runtime aplica as mesmas regras pelo Permission Engine (ADR 0005, decisao G3)."
       }
     ],
     "devops-engineer": [
@@ -110,6 +117,15 @@
         "legacySha256": "619a325b67ffa2a1213786765127eaf3faec296c09eeaa59680104d6a05f8058",
         "neutralSha256": "0e21ac606504df72600b34a25302360f04a1806a9285b80af21087d07295621e",
         "reason": "\"Sandbox somente leitura\" (Codex) vira \"permissao de leitura\", sem atribuir ao runtime uma concessao que ainda nao executa; restricao inalterada."
+      }
+    ],
+    "developer": [
+      {
+        "paragraph": 5,
+        "label": "ESCOPO DE ESCRITA (verificacao)",
+        "legacySha256": "e03abf37aa1eba2d3f745e4f9c5af3afcf002975e5b93b578d3172755789c372",
+        "neutralSha256": "348b645e52331db9bdc310503821fedda89312fe08eda12e8d40ceddb69e2ed3",
+        "reason": "O legado descreve a verificacao de escopo do fluxo Codex (copia do verificador no snapshot); o runtime aplica as mesmas regras pelo Permission Engine (ADR 0005, decisao G3)."
       }
     ]
   }

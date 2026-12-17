@@ -26,7 +26,8 @@ export const ACCESS_MODES = ["read-only", "workspace-write", "tests-only", "ci-c
 export type AccessMode = (typeof ACCESS_MODES)[number];
 
 /** Modos cujo `writeScope` é uma lista restrita de globs. */
-export const SCOPED_ACCESS_MODES: readonly AccessMode[] = ["tests-only", "ci-cd-without-publish", "docs-only"];
+/** Todos os modos com escrita usam lista explícita de caminhos (ADR 0005, decisão G3: nenhuma escrita por padrão). */
+export const SCOPED_ACCESS_MODES: readonly AccessMode[] = ["workspace-write", "tests-only", "ci-cd-without-publish", "docs-only"];
 
 export interface CatalogAgent {
   /** Identificador estável (kebab-case). Também nomeia `instructions/<id>.md`. */
@@ -37,8 +38,8 @@ export interface CatalogAgent {
   accessMode: AccessMode;
   /**
    * Globs relativos à raiz do repositório (`**` = qualquer subcaminho, `*` =
-   * trecho sem `/`; `!` inicial = exclusão). Vazio para `read-only`, `["**"]`
-   * para `workspace-write`.
+   * trecho sem `/`; `!` inicial = exclusão). Vazio para `read-only`; lista
+   * explícita, sem `**` isolado, para todos os modos com escrita.
    */
   writeScope: readonly string[];
   accentColor: string;
@@ -100,9 +101,6 @@ export function isSafeGlob(entry: unknown): boolean {
 export function validateWriteScope(id: string, accessMode: AccessMode, scope: readonly string[]): string[] {
   const errors: string[] = [];
   if (accessMode === "read-only" && scope.length !== 0) errors.push(`${id}: agente read-only não pode ter writeScope`);
-  if (accessMode === "workspace-write" && !(scope.length === 1 && scope[0] === "**")) {
-    errors.push(`${id}: agente workspace-write deve ter writeScope ["**"]`);
-  }
   if (SCOPED_ACCESS_MODES.includes(accessMode)) {
     if (!scope.some((glob) => !glob.startsWith("!"))) {
       errors.push(`${id}: modo ${accessMode} exige ao menos um caminho permitido no writeScope`);

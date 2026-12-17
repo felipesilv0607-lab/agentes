@@ -8,8 +8,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "start": "node src/main.ts",
+    "start": "node --disallow-code-generation-from-strings src/main.ts",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:sandbox": "node --test --test-concurrency=1 test/sandbox.docker.ts",
     "model:smoke": "node src/models/smoke.ts",
     "typecheck": "node ../dashboard/node_modules/typescript/bin/tsc -p tsconfig.json"
   },

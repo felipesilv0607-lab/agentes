@@ -90,16 +90,30 @@ test("escopos dos papéis restritos (com isolamento ativo)", () => {
     ["qa-engineer", "scripts/generate-agent-adapters.mjs", false],
     ["qa-engineer", "apps/dashboard/src/App.tsx", false],
     ["qa-engineer", "README.md", false],
-    ["devops-engineer", ".github/workflows/ci.yml", true],
+    // .github/** é caminho restrito (ADR 0005, G4): sem concessão da tarefa, negado mesmo no escopo.
+    ["devops-engineer", ".github/workflows/ci.yml", false],
     ["devops-engineer", "apps/dashboard/vite.config.ts", false],
     ["devops-engineer", "package.json", false],
     ["documentation-engineer", "README.md", true],
     ["documentation-engineer", "docs/a/b.md", true],
     ["documentation-engineer", "standards/AI-AGENT-POLICY.md", false],
     ["documentation-engineer", "AGENTS.md", false],
-    ["developer", "apps/runtime/src/http/server.ts", true],
+    // developer/coordinator: lista explícita (ADR 0005, G3); superfícies sensíveis são governança.
+    ["developer", "apps/runtime/src/http/server.ts", false],
+    ["developer", "apps/runtime/src/version.ts", true],
+    ["developer", "apps/runtime/test/novo.test.ts", true],
     ["developer", "apps/dashboard/src/App.tsx", true],
+    ["developer", "packages/orchestrator/src/intent.ts", false],
+    ["developer", "packages/orchestrator/src/rules.ts", false],
+    ["developer", "docs/guia.md", true],
+    ["developer", "docs/architecture/adr-0005-governanca-unificada.md", false],
+    ["developer", "scripts/x.mjs", false],
+    ["developer", "apps/publisher/src/collect.ts", false],
+    ["developer", "Dockerfile", false],
+    ["coordinator", "apps/runtime/package.json", false],
+    ["coordinator", ".github/workflows/deploy.yml", false],
   ];
+  assert.equal(isolated.evaluate("devops-engineer", write(".github/workflows/ci.yml")).rule, "restricted-path");
   for (const [id, p, allowed] of expectations) assert.equal(isolated.evaluate(id, write(p)).allowed, allowed, `${id} ${p}`);
 });
 

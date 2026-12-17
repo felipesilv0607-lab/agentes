@@ -60,8 +60,8 @@ export interface AgentDefinition {
    * Usado por `scripts/agent-scope-check.mjs`, que DETECTA alterações fora do
    * escopo depois da tarefa, mas não impede tecnicamente a escrita.
    * - `read-only`: lista vazia.
-   * - `workspace-write`: `["**"]` (qualquer caminho do repositório).
-   * - demais modos: globs específicos (`**` = qualquer subcaminho, `*` =
+   * - todos os modos com escrita (inclusive `workspace-write`, ADR 0005, G3):
+   *   lista explícita de globs específicos, sem `**` isolado (`**` = qualquer subcaminho, `*` =
    *   qualquer trecho sem `/`); entradas iniciadas por `!` são exclusões.
    * Independentemente do escopo, arquivos de governança (catálogo, tipos,
    * política, `.codex/` e o próprio verificador) são protegidos pelo verificador.

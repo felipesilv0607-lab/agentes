@@ -51,14 +51,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const EXIT_OK = 0;
 export const EXIT_VIOLATION = 1;
 export const EXIT_ERROR = 2;
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 
 export const CATALOG_PATH = "apps/dashboard/src/data/agentCatalog.ts";
 export const CHECKER_PATH = "scripts/agent-scope-check.mjs";
+/** Fonte única das listas de governança (ADR 0005, P1); lida do commit-base como dado. */
+export const GOVERNANCE_FILE = "packages/agent-catalog/src/governance.ts";
 export const SNAPSHOT_FILE = "snapshot.json";
 export const CHECKER_COPY_FILE = "agent-scope-check.mjs";
 
-/** Arquivos de governança: qualquer alteração é violação, para qualquer agente. */
+/**
+ * PISO fixo de arquivos de governança: vale mesmo que a lista do commit-base seja
+ * esvaziada. A lista efetiva é este piso unido a `governance` de GOVERNANCE_FILE
+ * no commit-base (gravada no snapshot).
+ */
 export const PROTECTED_PATHS = [
   "**/AGENTS.md",
   "**/AGENTS.override.md",
@@ -70,7 +76,70 @@ export const PROTECTED_PATHS = [
   "scripts/agent-scope-check.test.mjs",
   "scripts/security-baseline.test.mjs",
   ".codex/**",
+  GOVERNANCE_FILE,
 ];
+
+/** Remove espaços em branco fora de strings JSON (para comparação canônica). */
+function stripJsonWhitespace(json) {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const ch = json[i];
+    if (inString) {
+      out += ch;
+      if (ch === "\\") {
+        out += json[i + 1] ?? "";
+        i += 1;
+      } else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (!/\s/.test(ch)) out += ch;
+  }
+  return out;
+}
+
+/**
+ * Lê as listas do bloco JSON de GOVERNANCE_FILE (texto do commit-base), sem
+ * executar TypeScript. Formato estrito; qualquer desvio é erro (falha fechada).
+ */
+export function parseGovernanceSource(source) {
+  const text = String(source).replace(/\r\n/g, "\n");
+  const begin = "// governance-json:begin\nconst DATA = ";
+  const end = ";\n// governance-json:end";
+  const start = text.indexOf(begin);
+  const stop = text.indexOf(end);
+  if (start < 0 || stop < start || text.indexOf(begin, start + 1) >= 0 || text.indexOf(end, stop + 1) >= 0) {
+    throw new ScopeCheckError(`${GOVERNANCE_FILE}: marcadores governance-json ausentes ou duplicados`);
+  }
+  const block = text.slice(start + begin.length, stop);
+  let data;
+  try {
+    data = JSON.parse(block);
+  } catch {
+    throw new ScopeCheckError(`${GOVERNANCE_FILE}: bloco governance-json não é JSON estrito`);
+  }
+  // Chave repetida (vale a última no JSON.parse) engana a revisão humana: o texto
+  // sem espaços fora de strings precisa ser idêntico à reserialização.
+  if (stripJsonWhitespace(block) !== JSON.stringify(data)) {
+    throw new ScopeCheckError(`${GOVERNANCE_FILE}: bloco governance-json com chave repetida ou formato não canônico`);
+  }
+  const keys = ["schemaVersion", "governance", "restrictedWrite", "readDeny"];
+  if (data === null || typeof data !== "object" || Array.isArray(data) || JSON.stringify(Object.keys(data).sort()) !== JSON.stringify([...keys].sort())) {
+    throw new ScopeCheckError(`${GOVERNANCE_FILE}: chaves inesperadas`);
+  }
+  if (data.schemaVersion !== 1) throw new ScopeCheckError(`${GOVERNANCE_FILE}: schemaVersion não suportada`);
+  for (const key of keys.slice(1)) {
+    const list = data[key];
+    if (!Array.isArray(list) || list.length === 0 || list.some((glob) => typeof glob !== "string" || glob.length === 0 || glob.startsWith("!") || /[\0-\x1f\\]/.test(glob))) {
+      throw new ScopeCheckError(`${GOVERNANCE_FILE}: lista ${key} inválida`);
+    }
+  }
+  return { governance: data.governance, restrictedWrite: data.restrictedWrite, readDeny: data.readDeny };
+}
+
+/** Lista efetiva de caminhos protegidos: piso fixo ∪ governança do commit-base. */
+export const effectiveProtectedPaths = (governance) => [...new Set([...PROTECTED_PATHS, ...governance])];
 
 /** Diretórios recriáveis não inventariados (somente nestes caminhos exatos). */
 export const EXCLUDED_DIRS = ["node_modules", "apps/dashboard/node_modules", "apps/dashboard/dist"];
@@ -429,8 +498,9 @@ export function assertTrustedConfig(root) {
  * (conteúdo, índice, ausência ou arquivo novo), em que o índice tem submódulos
  * ou caminhos dentro de diretórios .git.
  */
-export function assertTrustedWorkspace(root, base, files, index) {
-  const isProtected = compileScope(PROTECTED_PATHS, { ignoreCase: true });
+export function assertTrustedWorkspace(root, base, files, index, protectedPaths) {
+  if (!Array.isArray(protectedPaths)) throw new ScopeCheckError("lista de governança do commit-base ausente");
+  const isProtected = compileScope(effectiveProtectedPaths(protectedPaths), { ignoreCase: true });
   const baseTree = {};
   for (const entry of git(root, ["ls-tree", "-r", "-z", "--full-tree", base], { root }).split("\0").filter(Boolean)) {
     const tab = entry.indexOf("\t");
@@ -502,6 +572,11 @@ export function createSnapshot({ cwd, agentId, out }) {
   if (normalizeEol(checkerBytes.toString("utf8")) !== normalizeEol(checkerAtBase)) {
     throw new ScopeCheckError(`o verificador em execução difere de ${CHECKER_PATH} no commit-base ${base}`);
   }
+  const governanceSource = blobAt(root, base, GOVERNANCE_FILE);
+  if (governanceSource === null) throw new ScopeCheckError(`${GOVERNANCE_FILE} não existe no commit-base ${base}`);
+  const governanceLists = parseGovernanceSource(governanceSource);
+  const protectedPaths = effectiveProtectedPaths(governanceLists.governance);
+  const restrictedPaths = governanceLists.restrictedWrite;
   const catalogSource = blobAt(root, base, CATALOG_PATH);
   if (catalogSource === null) throw new ScopeCheckError(`${CATALOG_PATH} não existe no commit-base ${base}`);
   const writeScopes = parseCatalogWriteScopes(catalogSource);
@@ -510,7 +585,7 @@ export function createSnapshot({ cwd, agentId, out }) {
 
   const files = scanWorkspace(root);
   const index = readIndex(root);
-  assertTrustedWorkspace(root, base, files, index);
+  assertTrustedWorkspace(root, base, files, index, protectedPaths);
   // Revalidação: nada pode ter mudado durante a criação do snapshot.
   const changedDuring = [];
   const compareInto = (before, after, prefix) => {
@@ -535,7 +610,9 @@ export function createSnapshot({ cwd, agentId, out }) {
     base,
     catalogSha256: sha256(catalogSource),
     checker: { file: CHECKER_COPY_FILE, sha256: checkerSha256 },
-    protectedPaths: PROTECTED_PATHS,
+    governanceSha256: sha256(governanceSource),
+    protectedPaths,
+    restrictedPaths,
     technicalExclusions: TECHNICAL_EXCLUSIONS,
     refs,
     gitState: gitStateBefore,
@@ -574,16 +651,23 @@ export function readSnapshot({ file, expectedSha256, agentId }) {
   if (snapshot.version !== SNAPSHOT_VERSION || snapshot.tool !== "agent-scope-check") throw new ScopeCheckError("versão de snapshot não suportada");
   if (snapshot.agent !== agentId) throw new ScopeCheckError(`snapshot criado para outro agente: ${snapshot.agent}`);
   if (!Array.isArray(snapshot.writeScope) || typeof snapshot.root !== "string") throw new ScopeCheckError("snapshot incompleto");
+  if (!Array.isArray(snapshot.protectedPaths) || snapshot.protectedPaths.some((glob) => typeof glob !== "string")) throw new ScopeCheckError("snapshot sem lista de governança");
+  if (!Array.isArray(snapshot.restrictedPaths) || snapshot.restrictedPaths.some((glob) => typeof glob !== "string")) throw new ScopeCheckError("snapshot sem lista de caminhos restritos");
   return snapshot;
 }
 
 /** Verifica as alterações contra o escopo do agente e os caminhos protegidos. */
-export function checkScope({ agent, changes, symlinkSegmentOf = () => null }) {
+export function checkScope({ agent, changes, symlinkSegmentOf = () => null, protectedPaths, restrictedPaths }) {
   if (!agent || !Array.isArray(agent.writeScope)) throw new ScopeCheckError("agente sem writeScope definido");
+  // Sem padrão: omitir as listas do commit-base falharia aberto (achado L3).
+  if (!Array.isArray(protectedPaths) || !Array.isArray(restrictedPaths)) throw new ScopeCheckError("listas de governança do commit-base ausentes");
+  const isRestricted = compileScope(restrictedPaths, { ignoreCase: true });
+  const securityReview = [];
   const inScope = compileScope(agent.writeScope);
   const inScopeIgnoringCase = compileScope(agent.writeScope, { ignoreCase: true });
-  const isProtected = compileScope(PROTECTED_PATHS);
-  const isProtectedIgnoringCase = compileScope(PROTECTED_PATHS, { ignoreCase: true });
+  const allProtected = effectiveProtectedPaths(protectedPaths);
+  const isProtected = compileScope(allProtected);
+  const isProtectedIgnoringCase = compileScope(allProtected, { ignoreCase: true });
   const violations = [];
   const seen = new Set();
 
@@ -616,14 +700,18 @@ export function checkScope({ agent, changes, symlinkSegmentOf = () => null }) {
       add(`link simbólico ou junction no caminho (${link})`);
       continue;
     }
-    if (inScope(change.path)) continue;
+    if (inScope(change.path)) {
+      // Caminho restrito (ex.: .github/**): aceito no escopo, mas a revisão de segurança é obrigatória.
+      if (isRestricted(change.path)) securityReview.push({ path: change.path, source: where });
+      continue;
+    }
     add(
       inScopeIgnoringCase(change.path)
         ? "diferença de maiúsculas/minúsculas em relação ao escopo (ambíguo no Windows)"
         : "fora do escopo de escrita",
     );
   }
-  return { violations, checked: seen.size };
+  return { violations, securityReview, checked: seen.size };
 }
 
 /**
@@ -748,13 +836,14 @@ export async function main(argv = process.argv.slice(2), { cwd = process.cwd(), 
     }
     const agent = { id: snapshot.agent, accessMode: snapshot.accessMode, writeScope: snapshot.writeScope };
     const { head, changes, warnings } = collectChangesSince({ root, snapshot });
-    const result = checkScope({ agent, changes, symlinkSegmentOf: (p) => symlinkSegment(root, p) });
+    const result = checkScope({ agent, changes, symlinkSegmentOf: (p) => symlinkSegment(root, p), protectedPaths: snapshot.protectedPaths, restrictedPaths: snapshot.restrictedPaths });
     const report = { agent: agent.id, accessMode: agent.accessMode, writeScope: agent.writeScope, base: snapshot.base, head, warnings, ...result };
     if (json) out.log(JSON.stringify(report, null, 2));
     else {
       out.log(`Agente: ${agent.id} (${agent.accessMode}) | escopo (commit-base): ${agent.writeScope.length ? agent.writeScope.join(", ") : "nenhum (somente leitura)"}`);
       out.log(`Base: ${snapshot.base} | HEAD: ${head ?? "não verificado"} | alterações verificadas: ${result.checked}`);
       for (const v of result.violations) out.log(`VIOLAÇÃO: ${v.path} [${v.source}] — ${v.reason}`);
+      for (const r of result.securityReview) out.log(`REVISÃO DE SEGURANÇA OBRIGATÓRIA: ${r.path} [${r.source}] — caminho restrito; exige autorização da tarefa e revisão de segurança antes de qualquer merge`);
       for (const w of warnings) out.log(`AVISO: ${w}`);
       out.log(result.violations.length ? `RESULTADO: ${result.violations.length} violação(ões)` : "RESULTADO: nenhuma violação");
       out.log("Aviso: este verificador detecta alterações fora do escopo; ele não impede tecnicamente a escrita.");

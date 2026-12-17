@@ -65,6 +65,8 @@ jobs:
           scripts/contracts-package.test.mjs
           scripts/observability-contracts.test.mjs
           scripts/chat-contract.test.mjs
+          scripts/governance.test.mjs
+          scripts/agent-scope-check.test.mjs
 
       - name: Agent adapters parity
         # Os adaptadores (.codex/agents e o catálogo do dashboard) precisam ser

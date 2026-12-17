@@ -8,7 +8,11 @@
       "team": "planning",
       "accessMode": "workspace-write",
       "writeScope": [
-        "**"
+        "apps/dashboard/src/**",
+        "apps/runtime/src/**",
+        "apps/runtime/test/**",
+        "README.md",
+        "docs/**"
       ],
       "accentColor": "#7798e8",
       "responsibilities": [
@@ -25,7 +29,11 @@
       "team": "build",
       "accessMode": "workspace-write",
       "writeScope": [
-        "**"
+        "apps/dashboard/src/**",
+        "apps/runtime/src/**",
+        "apps/runtime/test/**",
+        "README.md",
+        "docs/**"
       ],
       "accentColor": "#54b99f",
       "responsibilities": [

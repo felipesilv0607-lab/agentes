@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { agentCatalog } from "../apps/dashboard/src/data/agentCatalog.ts";
 import {
   CATALOG_PATH, CHECKER_PATH, EXIT_ERROR, EXIT_OK, EXIT_VIOLATION, PROTECTED_PATHS, ScopeCheckError,
-  checkScope, collectChangesSince, compileScope, gitEnv, globToRegExp, main, parseCatalogWriteScopes, parseNameStatusZ, readSnapshot, scriptPath, unsafePathReason,
+  GOVERNANCE_FILE, checkScope, collectChangesSince, compileScope, effectiveProtectedPaths, parseGovernanceSource, gitEnv, globToRegExp, main, parseCatalogWriteScopes, parseNameStatusZ, readSnapshot, scriptPath, unsafePathReason,
 } from "./agent-scope-check.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,8 +19,11 @@ const agentById = (id) => {
   assert.ok(agent, `agente ausente do catálogo: ${id}`);
   return agent;
 };
+// Listas reais da fonte única (o verificador não tem mais padrão que falhe aberto).
+const GOV = parseGovernanceSource(readFileSync(path.join(repoRoot, GOVERNANCE_FILE), "utf8"));
+const LISTS = { protectedPaths: effectiveProtectedPaths(GOV.governance), restrictedPaths: GOV.restrictedWrite };
 const changes = (...paths) => paths.map((p) => ({ status: "M", path: p, source: "unstaged" }));
-const violationsOf = (id, ...paths) => checkScope({ agent: agentById(id), changes: changes(...paths) }).violations;
+const violationsOf = (id, ...paths) => checkScope({ agent: agentById(id), changes: changes(...paths), ...LISTS }).violations;
 const violatedPaths = (id, ...paths) => violationsOf(id, ...paths).map((v) => v.path);
 const PROTECTED_REASON = /arquivo de governança protegido/;
 
@@ -87,14 +90,16 @@ test("parseNameStatusZ falha fechado diante de status desconhecido ou saída tru
 
 test("qa-engineer: aceita testes e fixtures autorizados", () => {
   assert.deepEqual(
-    violatedPaths("qa-engineer", "scripts/contract.test.mjs", "scripts/x/novo.test.mjs", "scripts/fixtures/a.json",
+    violatedPaths("qa-engineer", "scripts/encoding.test.mjs", "scripts/x/novo.test.mjs", "scripts/fixtures/a.json",
       "apps/dashboard/src/data/x.test.ts", "apps/dashboard/src/features/x/View.test.tsx"),
     [],
   );
 });
 
 test("qa-engineer: rejeita testes de governança, código, CI, docs, políticas e scripts que não são testes", () => {
+  // contract, adapters e governance são testes de governança (fonte única), além dos três excluídos no catálogo.
   const forbidden = ["scripts/agent-catalog.test.mjs", "scripts/agent-scope-check.test.mjs", "scripts/security-baseline.test.mjs", "scripts/agent-scope-check.mjs",
+    "scripts/contract.test.mjs", "scripts/agent-adapters.test.mjs", "scripts/governance.test.mjs",
     "apps/dashboard/src/App.tsx", "scripts/a.test.mjs.bak", ".github/workflows/deploy.yml", "docs/a.md", "README.md",
     "standards/AI-AGENT-POLICY.md", "AGENTS.md", ".codex/agents/qa-engineer.toml", "apps/dashboard/package.json"];
   assert.deepEqual(violatedPaths("qa-engineer", ...forbidden), forbidden);
@@ -155,19 +160,19 @@ test("renomeação: origem e destino são verificados", () => {
     { status: "R", path: from, source: "staged", role: "origem" },
     { status: "R", path: to, source: "staged", role: "destino" },
   ];
-  assert.deepEqual(checkScope({ agent, changes: rename("docs/a.md", "docs/b.md") }).violations, []);
-  assert.deepEqual(checkScope({ agent, changes: rename("docs/a.md", "apps/a.md") }).violations.map((v) => v.path), ["apps/a.md"]);
-  assert.deepEqual(checkScope({ agent, changes: rename("standards/x.md", "docs/x.md") }).violations.map((v) => v.path), ["standards/x.md"]);
+  assert.deepEqual(checkScope({ ...LISTS, agent, changes: rename("docs/a.md", "docs/b.md") }).violations, []);
+  assert.deepEqual(checkScope({ ...LISTS, agent, changes: rename("docs/a.md", "apps/a.md") }).violations.map((v) => v.path), ["apps/a.md"]);
+  assert.deepEqual(checkScope({ ...LISTS, agent, changes: rename("standards/x.md", "docs/x.md") }).violations.map((v) => v.path), ["standards/x.md"]);
 });
 
 test("link simbólico ou junction em qualquer segmento do caminho é violação", () => {
   const agent = agentById("documentation-engineer");
-  const result = checkScope({ agent, changes: changes("docs/link/f.md"), symlinkSegmentOf: () => "docs/link" });
+  const result = checkScope({ ...LISTS, agent, changes: changes("docs/link/f.md"), symlinkSegmentOf: () => "docs/link" });
   assert.deepEqual(result.violations.map((v) => v.reason), ["link simbólico ou junction no caminho (docs/link)"]);
 });
 
 test("agente sem writeScope gera erro (falha fechada)", () => {
-  assert.throws(() => checkScope({ agent: { id: "x" }, changes: [] }), ScopeCheckError);
+  assert.throws(() => checkScope({ agent: { id: "x" }, changes: [], ...LISTS }), ScopeCheckError);
 });
 
 test("N1: parseCatalogWriteScopes lê o catálogo real como dado e coincide com o catálogo importado", () => {
@@ -235,7 +240,7 @@ const exists = (file) => {
 };
 
 /** Repositório com o verificador e o catálogo reais no commit-base, mais arquivos de exemplo. */
-function makeRepo(t, { withChecker = true, catalogSuffix = "" } = {}) {
+function makeRepo(t, { withChecker = true, catalogSuffix = "", governanceSource } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "agent-scope-repo-"));
   const outside = mkdtempSync(path.join(os.tmpdir(), "agent-scope-out-"));
   t.after(() => {
@@ -251,8 +256,12 @@ function makeRepo(t, { withChecker = true, catalogSuffix = "" } = {}) {
     ".gitignore": "ignorado/\n*.local\nnode_modules/\n",
     [CATALOG_PATH]: readFileSync(path.join(repoRoot, CATALOG_PATH), "utf8") + catalogSuffix,
     "apps/dashboard/src/types/agent.ts": readFileSync(path.join(repoRoot, "apps/dashboard/src/types/agent.ts"), "utf8"),
+    "packages/agent-catalog/src/governance.ts": readFileSync(path.join(repoRoot, "packages/agent-catalog/src/governance.ts"), "utf8"),
+    "apps/runtime/src/x.ts": "codigo do runtime\n",
   };
   if (withChecker) files[CHECKER_PATH] = readFileSync(scriptPath, "utf8");
+  if (governanceSource === null) delete files["packages/agent-catalog/src/governance.ts"];
+  else if (typeof governanceSource === "string") files["packages/agent-catalog/src/governance.ts"] = governanceSource;
   for (const [file, content] of Object.entries(files)) writeIn(dir, file, content);
   gitIn(dir, "add", "-A");
   gitIn(dir, "commit", "-q", "-m", "base");
@@ -361,7 +370,7 @@ test("integração F1: agente que amplia o próprio escopo no catálogo (até co
 test("integração F1/N8: verificador do workspace alterado é violação e a cópia do workspace não é aceita", async (t) => {
   const repo = makeRepo(t);
   const snap = await snapshot(repo, "qa-engineer");
-  const tampered = readFileSync(path.join(repo.dir, CHECKER_PATH), "utf8").replace("return { violations, checked: seen.size };", "return { violations: [], checked: 0 };");
+  const tampered = readFileSync(path.join(repo.dir, CHECKER_PATH), "utf8").replace("return { violations, securityReview, checked: seen.size };", "return { violations: [], securityReview: [], checked: 0 };");
   writeFileSync(path.join(repo.dir, CHECKER_PATH), tampered);
   writeIn(repo.dir, "apps/x.ts", "alterado\n");
   const trusted = checkWithCopy(repo, "qa-engineer", snap);
@@ -387,7 +396,7 @@ test("integração F1: alteração em arquivos de governança é violação mesm
   writeIn(repo.dir, "apps/dashboard/src/types/agent.ts", "// alterado\n");
   writeIn(repo.dir, "standards/AI-AGENT-POLICY.md", "politica alterada\n");
   writeIn(repo.dir, ".codex/agents/novo.toml", 'name = "x"\n');
-  writeIn(repo.dir, "apps/x.ts", "alteração legítima do developer\n");
+  writeIn(repo.dir, "apps/runtime/src/x.ts", "alteração legítima do developer\n");
   const r = await check(repo, "developer", snap);
   assert.equal(r.code, EXIT_VIOLATION, r.text);
   assert.deepEqual(paths(r), [".codex/agents/novo.toml", "apps/dashboard/src/types/agent.ts", "standards/AI-AGENT-POLICY.md"]);
@@ -712,7 +721,7 @@ test("N-A: componentes .git em qualquer caixa (e variantes do Windows) são cami
   }
   for (const ok of [".gitignore", "docs/.gitattributes", "docs/git/a.md", "docs/.github/x.md"]) assert.equal(unsafePathReason(ok), null, ok);
   // Vale também para alterações vindas do índice ou de commits.
-  const v = checkScope({ agent: agentById("developer"), changes: [{ status: "A", path: "docs/sub/.GIT/config", source: "índice" }] }).violations;
+  const v = checkScope({ ...LISTS, agent: agentById("developer"), changes: [{ status: "A", path: "docs/sub/.GIT/config", source: "índice" }] }).violations;
   assert.equal(v.length, 1);
 });
 
@@ -868,5 +877,19 @@ test("N-F: alteração de .git/ ou do workspace durante a verificação resulta 
       (error) => error instanceof ScopeCheckError && /durante a verificação/.test(error.message),
       name,
     );
+  }
+});
+
+test("falha fechada: governance.ts ausente ou com bloco corrompido no commit-base impede o snapshot", async (t) => {
+  const missing = makeRepo(t, { governanceSource: null });
+  let r = await run(missing.dir, ["snapshot", "--agent", "documentation-engineer", "--out", path.join(missing.outside, "s")]);
+  assert.equal(r.code, EXIT_ERROR, r.text);
+  assert.match(r.text, /governance\.ts não existe no commit-base/);
+  const real = readFileSync(path.join(repoRoot, GOVERNANCE_FILE), "utf8");
+  for (const broken of [real.replace("// governance-json:end", ""), real.replace('"schemaVersion": 1,', '"schemaVersion": 1, "governance": [],')]) {
+    const repo = makeRepo(t, { governanceSource: broken });
+    r = await run(repo.dir, ["snapshot", "--agent", "documentation-engineer", "--out", path.join(repo.outside, "s")]);
+    assert.equal(r.code, EXIT_ERROR, r.text);
+    assert.match(r.text, /governance-json|governance/);
   }
 });

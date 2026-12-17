@@ -11,7 +11,8 @@
  * - escrita no repositório original → sempre negada, para qualquer agente;
  * - escrita em workspace isolado → negada enquanto o isolamento estiver
  *   desativado (Arquitetura B ainda não aprovada). Quando ativado, exige papel
- *   com escrita, caminho seguro, caminho no `writeScope` e fora da governança;
+ *   com escrita, caminho seguro, caminho no `writeScope`, fora da governança e
+ *   fora dos caminhos restritos (`.github/**`, que exigem concessão da tarefa);
  * - leitura → permitida a qualquer agente do catálogo para caminho seguro, fora
  *   de segredos e metadados;
  * - execução de comandos, rede e chamada de modelos → negadas (capacidades ainda
@@ -22,6 +23,7 @@
  * EXATAMENTE o caminho devolvido em `decision.path` (lido uma única vez da ação).
  */
 
+import { GOVERNANCE_GLOBS, READ_DENY_GLOBS, RESTRICTED_WRITE_GLOBS } from "../../../../packages/agent-catalog/src/governance.ts";
 import { compileScope, unsafePathReason } from "./paths.ts";
 
 export const PUBLISH_OPERATIONS = ["commit", "push", "pull-request", "deploy", "workflow-dispatch", "release"] as const;
@@ -44,43 +46,8 @@ export interface PermissionDecision {
   path?: string;
 }
 
-/** Arquivos de governança: escrita sempre negada, inclusive para `workspace-write` (sem diferenciar caixa). */
-export const GOVERNANCE_GLOBS: readonly string[] = Object.freeze([
-  "**/AGENTS.md",
-  "**/AGENTS.override.md",
-  "standards/**",
-  "packages/agent-catalog/**",
-  "packages/contracts/**",
-  ".codex/**",
-  "apps/dashboard/src/data/agentCatalog.ts",
-  "apps/dashboard/src/types/agent.ts",
-  "apps/runtime/src/permissions/**",
-  "apps/runtime/src/config.ts",
-  "scripts/agent-catalog.test.mjs",
-  "scripts/agent-adapters.test.mjs",
-  "scripts/agent-scope-check.mjs",
-  "scripts/agent-scope-check.test.mjs",
-  "scripts/security-baseline.test.mjs",
-  "scripts/generate-agent-adapters.mjs",
-  "apps/runtime/test/permissions.test.ts",
-]);
-
-/** Leitura negada: segredos, credenciais e metadados (sem diferenciar caixa). */
-export const READ_DENY_GLOBS: readonly string[] = Object.freeze([
-  "**/.env",
-  "**/.env.*",
-  "**/*.pem",
-  "**/*.key",
-  "**/*.p12",
-  "**/*.pfx",
-  "**/id_rsa*",
-  "**/id_ed25519*",
-  "**/.npmrc",
-  "**/.netrc",
-  "**/credentials*",
-  "**/secrets*",
-  "**/node_modules/**",
-]);
+// Listas de governança: FONTE ÚNICA em packages/agent-catalog/src/governance.ts (ADR 0005, P1).
+export { GOVERNANCE_GLOBS, READ_DENY_GLOBS, RESTRICTED_WRITE_GLOBS } from "../../../../packages/agent-catalog/src/governance.ts";
 
 export interface PermissionAgent {
   id: string;
@@ -108,6 +75,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createPermissionEngine(agents: readonly PermissionAgent[], options: PermissionEngineOptions): PermissionEngine {
   const isGovernance = compileScope(GOVERNANCE_GLOBS, true);
   const isReadDenied = compileScope(READ_DENY_GLOBS, true);
+  const isRestricted = compileScope(RESTRICTED_WRITE_GLOBS, true);
   const byId = new Map(
     agents.map((agent) => [
       agent.id,
@@ -155,6 +123,7 @@ export function createPermissionEngine(agents: readonly PermissionAgent[], optio
         const reason = unsafePathReason(rawPath);
         if (reason) return deny("unsafe-path", reason);
         if (isGovernance(rawPath)) return deny("governance-path", "arquivo de governança: alteração só por humano");
+        if (isRestricted(rawPath)) return deny("restricted-path", "caminho restrito (CI/CD): exige concessão explícita da tarefa aprovada e revisão de segurança");
         if (agent.inScope(rawPath)) return allow("write-in-scope", "caminho dentro do escopo do papel, em workspace isolado", rawPath);
         if (agent.inScopeIgnoringCase(rawPath)) return deny("case-mismatch", "caminho difere do escopo só em maiúsculas/minúsculas");
         return deny("out-of-scope", `caminho fora do escopo de escrita de ${agent.id}`);

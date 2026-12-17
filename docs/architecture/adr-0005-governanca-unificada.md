@@ -1,6 +1,10 @@
 # ADR 0005 — Governança unificada, leitura por permissão e segurança de caminhos (A-M3, R-01, R-02, R-03)
 
-**Status:** **proposta, revisão 1 (2026-12-17). Não aceita. Nada desta proposta foi aplicado às permissões, às listas de governança, à política nem ao catálogo.** A única mudança de código feita junto com este documento é um teste estático (`apps/runtime/test/ioBoundary.test.ts`, seção 2, G-05), que não altera nenhuma permissão.
+**Status:** **proposta, revisão 2 (2026-12-17)**, não aceita. Por decisão humana de 2026-12-17, a ADR permanece como proposta até a conclusão das correções, dos testes e da revisão final; o aceite (G1) é humano. As diretrizes do mandato de 2026-12-17 ("Adote uma fonte única de governança. Prefira listas explícitas de permissões de escrita. Classifique documentos de arquitetura como governança. Proteja `.github/workflows/**` com autorização por tarefa e revisão de segurança. Restrinja leitura a arquivos autorizados…") orientaram a implementação parcial registrada na seção 5A, que separa o que foi implementado do que continua proposto.
+- **Implementado na revisão 2:** P1 (fonte única), P2 (governança ampliada; escrita por lista explícita; `.github/**` restrito) e a parte de P3 que cabe ao motor (lista de leitura negada ampliada).
+- **Implementado depois, sem executor (ADR 0006):** universo de leitura = árvore Git do commit-base (P3) e R-03 por construção na exportação e na coleta (P4), no Workspace Manager e no Sandbox Runner.
+- **Pendente:** `readScope` por papel (P3), a concessão por tarefa para caminhos restritos (G4) e P5 (`authorize` como ponto único), que dependem do executor.
+- Revisão 1 (proposta, mesma data) preservada abaixo; a seção 5 continua como registro das alternativas.
 **Escopo:** análise de impacto e proposta para corrigir A-M3 e R-01–R-03, pré-requisitos de qualquer executor (Bloco 5B, ADR 0004) e de qualquer envio de conteúdo a provedores.
 **Relacionado:** ADR 0001 (A-M3; auditoria R-01–R-06), ADR 0003 (seções 12.3 e 12.4; H4 excluiu A-M3/K19), relatório `adr-0003-revisao-tecnica.md` (seção 7, proposta H4), ADR 0004 (proposta, no branch local `docs/adr-0004-execucao-5b`: S4, S8, S9, S12, Z3–Z6), `standards/AI-AGENT-POLICY.md`, `standards/SECURITY-BASELINE.md`.
 **Natureza:** redigida pelo mesmo modelo que implementou os Blocos 1–5A. Não é revisão independente e não substitui decisão humana.
@@ -48,7 +52,7 @@ Avaliação feita com o motor real, instanciado em cópia com `isolationEnabled:
 | Model Gateway | `apps/runtime/src/models/**` (10) | — |
 | Proxy, CSP e bundle do dashboard | `apps/dashboard/proxyGuard.ts`, `apps/dashboard/vite.config.ts`, `apps/dashboard/scripts/check-bundle.mjs`, `apps/dashboard/package.json`, `apps/dashboard/package-lock.json` | — |
 | Publisher (fronteira de publicação) | `apps/publisher/src/*` (8), `apps/publisher/package.json` | — |
-| Orquestrador | `packages/orchestrator/src/rules.ts` (decide revisões obrigatórias), `packages/orchestrator/package.json` | — |
+| Orquestrador | `packages/orchestrator/src/rules.ts` (vocabulário), `plan.ts` (decide revisões obrigatórias), `route.ts`/`normalize.ts`/`index.ts` (termos proibidos, rota), testes de matriz, `packages/orchestrator/package.json`. Revisão 2: o diretório inteiro (`packages/orchestrator/**`) é governança (achado M2 da revisão adversarial) | — |
 | CI e atributos do Git | `.github/workflows/deploy.yml`, `.gitattributes`, `.gitignore` | `devops-engineer` (workflows) |
 | Teste de contrato | `scripts/contract.test.mjs` | `qa-engineer` |
 
@@ -223,6 +227,53 @@ Todos: `publish`, `execute`, `network` e `model` continuam negados pelo motor at
 | G6 | Autorizar a mudança dos arquivos de governança necessários (`engine.ts`, `paths.ts`, `permissions.test.ts`, `agents.json`, adaptadores, `agent-catalog.test.mjs`, `agent-scope-check.mjs`, `ioBoundary.test.ts` (entrada na governança), `AI-AGENT-POLICY.md`) | autorizar por etapa / tudo de uma vez | Por etapa: P1 → P2/P3 → P4 com o Workspace Manager |
 | G7 | `docs/architecture/**` como governança | sim / não | Sim (decisões humanas registradas não devem ser editadas por agente) |
 
+## 5A. Decisões registradas (2026-12-17) e estado de implementação
+
+| ID | Decisão | Estado |
+|---|---|---|
+| G1 | Aceite da ADR | **PENDENTE** (decisão humana de 2026-12-17: manter como proposta até a revisão final) |
+| G2 | Fonte única: `packages/agent-catalog/src/governance.ts`. O bloco JSON é lido como dado pelo verificador de escopo **do commit-base** e unido a um piso fixo; o Permission Engine (runtime e chat DEMO do dashboard) importa as listas; a política remete ao arquivo | **IMPLEMENTADO e TESTADO** localmente (`scripts/governance.test.mjs`, `agent-scope-check.test.mjs`); os dois testes entram no CI nesta revisão (achado M3), ainda não executados no CI remoto |
+| G3 | B: `coordinator` e `developer` com lista explícita (`apps/dashboard/src/**`, `apps/runtime/src/**`, `apps/runtime/test/**`, `README.md`, `docs/**`; `packages/orchestrator/**` retirado por decisão humana de 2026-12-17), sempre menos governança e caminhos restritos. Os dois têm o mesmo escopo, como na matriz da seção 4 | **IMPLEMENTADO e TESTADO** (catálogo, adaptadores, política, matriz efetiva) |
+| G4 | `.github/**` é caminho restrito (`restrictedWrite`): o motor nega com `restricted-path` até existir concessão explícita da tarefa aprovada (Approval Service, Fase E) e revisão de segurança obrigatória | **IMPLEMENTADO** (negação); concessão **PENDENTE**. Divergência registrada (revisão de 2026-12-17, rodada 3): no verificador de escopo do fluxo legado, a mesma alteração dentro do escopo do `devops-engineer` sai com código 0 e só marca `securityReview`. **Decisão humana pendente:** código de saída próprio (ex.: 3) ou violação até a concessão existir |
+| G5 | Leitura: árvore Git do commit-base + `readDeny` ampliada + `readScope` por papel | `readDeny` **IMPLEMENTADA**; universo de leitura pela árvore Git **IMPLEMENTADO e TESTADO** no Workspace Manager (ADR 0006, D9), sem executor; `readScope` por papel **PENDENTE** (o catálogo não tem o campo) |
+| G6 | Mudança dos arquivos de governança autorizada pelo mandato, por etapa e com revisão | **Em uso** nesta revisão |
+| G7 | `docs/architecture/**` é governança | **IMPLEMENTADO** |
+
+**Consequência para o fluxo legado do Codex:** o verificador de escopo passa a tratar como violação qualquer alteração em arquivo da lista ampliada, inclusive para `developer` e `coordinator`. O snapshot (versão 3) grava a lista efetiva e o SHA-256 de `governance.ts` no commit-base.
+
+### Revisão adversarial independente da revisão 2 (2026-12-17)
+
+Revisão por subagente (não equivale a revisão humana): nenhum achado crítico ou alto; 3 médios e 6 baixos; 8 tratados antes do commit e 1 (L6) aceito como risco pendente.
+
+| Achado | Correção |
+|---|---|
+| M1 — `node_modules` aninhado em pasta gravável sombreia dependências e é ignorado pelo Git | `**/node_modules/**` na governança |
+| M2 — revisões obrigatórias e detecção de publicação proibida em arquivos graváveis do orquestrador | `packages/orchestrator/**` na governança; retirado do escopo de `coordinator`/`developer` (decisão humana) |
+| M3 — testes da fonte única fora do CI | `scripts/governance.test.mjs` e `scripts/agent-scope-check.test.mjs` acrescentados ao passo de testes do workflow (alteração em caminho restrito, sob esta revisão) |
+| L1 — instruções de assistentes aninhadas | `**/CLAUDE.local.md`, `**/GEMINI.md`, `**/.cursorrules`, `**/.mcp.json`, `**/.claude/**`, `**/.codex/**`, `**/.cursor/**`, `**/.vscode/**` |
+| L2 — `restrictedWrite` ignorado pelo verificador | O snapshot grava `restrictedPaths`; alteração em caminho restrito dentro do escopo sai como **revisão de segurança obrigatória** |
+| L3 — padrão do verificador falhava aberto | `checkScope` e `assertTrustedWorkspace` exigem as listas; teste do qa corrigido |
+| L4 — chave JSON repetida aceita | Comparação canônica do bloco; chave repetida é recusada |
+| L5 — teste de A-M3 permissivo | Toda oração que diga "corrigido" precisa citar executor/efeito operacional |
+| L6 — testes graváveis executam código | **Risco aceito por papel, pendente**: depende do sandbox (Bloco 6) |
+
+### Rodada 3 de revisão (2026-12-17, subagentes isolados somente leitura; não equivale a revisão humana)
+
+Revisão de código e revisão adversarial de segurança sobre as alterações não commitadas (governança, catálogo, Workspace Manager, Sandbox Runner, Approval Service). Nenhum achado crítico. Tratamento:
+
+| Achado | Severidade | Tratamento |
+|---|---|---|
+| Testes novos de sandbox, workspace e aprovação fora da governança (graváveis por `developer`/`coordinator`) | Média | `apps/runtime/test/approval.test.ts`, `sandbox*.ts` e `workspace.test.ts` na governança |
+| `.gitattributes` aninhado esconde diff da revisão humana (`-diff`, `linguist-generated`) | Média | `**/.gitattributes`, `**/.gitignore` e `**/.gitmodules` na governança |
+| Motor × verificador divergem em `.github/**` | Média | Registrado em G4; **decisão humana pendente** |
+| README e ADRs contraditórios (tabela de papéis, P3, contagem de achados, CI) | Média/Baixa | Corrigidos |
+| Comentário de `types/agent.ts` e lista de testes de governança na política desatualizados | Baixa | Corrigidos |
+| `governance.ts` ausente/corrompido no commit-base sem teste de integração | Baixa | Teste acrescentado em `agent-scope-check.test.mjs` |
+| `governanceSha256`/`catalogSha256` gravados e nunca conferidos | Informativa | Mantidos como registro (o conteúdo vem do commit-base, que é conferido) |
+| Dobra de caixa Unicode (`ſ`, `K`) escapando da governança | Baixa (plausível) | **Refutado nesta máquina**: NTFS criou `permissions.txt` e `permiſſions.txt` como arquivos distintos; o Git só dobra caixa ASCII |
+
+Achados do Sandbox Runner, do changeset e do Approval Service: ADR 0006, seção 7.
+
 ## 6. Testes previstos quando aprovado
 
 - Para cada categoria de caminho (governança, configuração, segredo, contrato, CI, código, teste, documentação, fora da árvore): casos positivos e negativos por agente, inclusive caixa, nomes curtos, `:`, ponto final e Unicode.
@@ -233,4 +284,4 @@ Todos: `publish`, `execute`, `network` e `model` continuam negados pelo motor at
 
 ## 7. Fora do escopo desta revisão
 
-Nenhuma permissão, lista, política, catálogo ou adaptador foi alterado. Docker não foi iniciado. Nenhum executor foi criado.
+Revisão 1 (texto original): nenhuma permissão, lista, política, catálogo ou adaptador foi alterado. Docker não foi iniciado. Nenhum executor foi criado.

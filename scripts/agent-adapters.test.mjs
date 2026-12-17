@@ -106,7 +106,7 @@ test("existe exatamente um arquivo de instruções neutras e um legado por agent
 // ---------------------------------------------------------------------------
 
 const base = (overrides = {}) => ({
-  id: "a", name: "A", role: "Papel", team: "build", accessMode: "workspace-write", writeScope: ["**"],
+  id: "a", name: "A", role: "Papel", team: "build", accessMode: "workspace-write", writeScope: ["src/**"],
   accentColor: "#123456", responsibilities: ["Fazer algo"], description: "Descricao", ...overrides,
 });
 const data = (...agents) => ({ schemaVersion: 1, agents });
@@ -142,7 +142,7 @@ test("validador rejeita id, nome, textos, equipe, cor e responsabilidades invál
 
 test("validador exige writeScope coerente com o modo de acesso", () => {
   assert.ok(validateCatalogData(data(base({ accessMode: "read-only", writeScope: ["docs/**"] }))).includes("a: agente read-only não pode ter writeScope"));
-  assert.ok(validateCatalogData(data(base({ writeScope: ["src/**"] }))).includes('a: agente workspace-write deve ter writeScope ["**"]'));
+  assert.ok(validateCatalogData(data(base({ writeScope: ["**"] }))).includes('a: modo workspace-write não pode usar "**" isolado'));
   assert.ok(validateCatalogData(data(base({ accessMode: "docs-only", writeScope: ["!docs/x.md"] }))).includes("a: modo docs-only exige ao menos um caminho permitido no writeScope"));
   assert.ok(validateCatalogData(data(base({ accessMode: "docs-only", writeScope: ["docs/**", "**"] }))).includes('a: modo docs-only não pode usar "**" isolado'));
   assert.ok(validateCatalogData(data(base({ accessMode: "docs-only", writeScope: ["docs/**", "docs/**"] }))).includes("a: writeScope com entradas duplicadas"));
@@ -384,11 +384,11 @@ test("bloco ESCOPO DE ESCRITA das instruções neutras coincide com o writeScope
   }
 });
 
-test("diferenças aprovadas: 14 parágrafos, todos justificados; agentes sem referência ao Codex ficam idênticos", () => {
+test("diferenças aprovadas: 16 parágrafos, todos justificados; agentes sem referência ao Codex ficam idênticos", () => {
   const differences = JSON.parse(readFileSync(path.join(DEFAULT_ROOT, CATALOG_DIR, "adapters/codex/instruction-differences.json"), "utf8"));
-  assert.equal(Object.values(differences.agents).flat().length, 14);
+  assert.equal(Object.values(differences.agents).flat().length, 16);
   const { agents, legacyInstructions } = loadCatalog();
-  for (const id of ["developer", "code-reviewer", "accessibility-ux-reviewer"]) {
+  for (const id of ["code-reviewer", "accessibility-ux-reviewer"]) {
     assert.equal(agents.find((agent) => agent.id === id).instructions, legacyInstructions.get(id), id);
   }
 });
@@ -438,7 +438,7 @@ test("B-M1: instruções neutras tratam o Permission Engine como decisão, sem e
       assert.match(agent.instructions, /a execucao de agentes escritores permanece desabilitada/, agent.id);
     }
   }
-  assert.equal(citing, 4, "coordinator, qa-engineer, devops-engineer e documentation-engineer citam o Permission Engine");
+  assert.equal(citing, 5, "coordinator, developer, qa-engineer, devops-engineer e documentation-engineer citam o Permission Engine");
 });
 
 test("B-M1: documentação não apresenta o Permission Engine como proteção aplicada", () => {
@@ -471,36 +471,36 @@ test("B-M1: o detector reconhece afirmações incompatíveis e aceita a redaçã
   }
 });
 
-test("documentação comunica o estado real: decisão sem executor, escritores desabilitados, A-M3 adiado, Docker não implementado", () => {
+test("documentação comunica o estado real: decisão sem executor, escritores desabilitados, A-M3 com fonte única, Docker não implementado", () => {
   const required = {
     "Permission Engine decide": /decide negar|decididas pelo Permission Engine|só decide|decide e é testado|decide, com negação/i,
     "sem executor": /não existe executor|nenhum executor|sem executor/i,
     "escritores desabilitados": /escritores permanece desabilitad/i,
-    "A-M3 adiado": /A-M3[^\n]{0,200}adiad|adiad[^\n]{0,200}A-M3/i,
+    "A-M3 com fonte única": /A-M3[^\n]{0,300}(ADR 0005|governance\.ts)/i,
     "Docker não implementado": /Docker[^\n]{0,200}(não implementad|desativad|não iniciad)|(não implementad|planejad)[^\n]{0,200}Docker/i,
   };
   for (const doc of ["README.md", "standards/AI-AGENT-POLICY.md", "docs/project-map.md", "docs/architecture/adr-0001-runtime-proprio.md"]) {
     const text = readFileSync(path.join(DEFAULT_ROOT, doc), "utf8");
     for (const [label, pattern] of Object.entries(required)) assert.match(text, pattern, `${doc}: ${label}`);
-    // Em prosa, toda oração que cita A-M3 junto de "corrigido"/"resolvido" precisa negá-lo
-    // ("não corrigido"). Linhas da tabela de achados são verificadas no teste da tabela.
+    // Em prosa, toda oração que cita A-M3 como corrigido precisa limitar a correção às
+    // listas/regras (não à aplicação, que depende de executor). Linhas da tabela: teste próprio.
     const prose = text.split("\n").filter((l) => !/^\| [AB]-[A-Z]+\d+ \|/.test(l)).join("\n");
     for (const clause of prose.split(/[.;]\s|\n/).filter((c) => /A-M3/.test(c) && /corrigid|resolvid/i.test(c))) {
-      assert.match(clause, /n[ãa]o (?:corrigid|resolvid)/i, `${doc}: A-M3 não pode constar como corrigido: ${clause.slice(0, 120)}`);
+      assert.match(clause, /n[ãa]o (?:corrigid|resolvid)|(?:listas|regras)[^\n]*(?:executor|efeito operacional)|(?:executor|efeito operacional)[^\n]*(?:listas|regras)/i, `${doc}: A-M3 só pode constar como corrigido nas listas/regras, dizendo que falta o executor: ${clause.slice(0, 120)}`);
     }
   }
 });
 
-test("tabela de achados do ADR: uma única linha por achado; A-M3 adiado e B-M1 corrigido", () => {
+test("tabela de achados do ADR: uma única linha por achado; A-M3 com listas corrigidas e B-M1 corrigido", () => {
   const adr = readFileSync(path.join(DEFAULT_ROOT, "docs/architecture/adr-0001-runtime-proprio.md"), "utf8");
   const ids = [...adr.matchAll(/^\| ([AB]-[A-Z]+\d+) \|/gm)].map((m) => m[1]);
   assert.ok(ids.length >= 10, "tabela de achados encontrada");
   assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], "IDs duplicados na tabela");
   const row = (id) => adr.split("\n").find((line) => line.startsWith(`| ${id} |`));
-  assert.match(row("A-M3"), /Adiado por decisão humana; NÃO corrigido/);
+  assert.match(row("A-M3"), /Listas corrigidas em 2026-12-17[^|]*Efetividade depende do executor/);
   assert.match(row("B-M1"), /\*\*Corrigido por decisão humana\*\*/);
-  assert.match(adr, /### Pendência adiada: A-M3/);
-  for (const item of ["Situação: adiado, não corrigido", "Lacunas na lista de governança", "Lacunas na leitura", "Impacto da correção", "Efeito hoje", "Antes de qualquer mudança"]) {
+  assert.match(adr, /### Pendência A-M3/);
+  for (const item of ["Situação (2026-12-17): listas corrigidas", "Situação anterior (2026-11-23 a 2026-12-17)", "Lacunas na lista de governança", "Lacunas na leitura", "Impacto da correção", "Efeito hoje", "Antes de qualquer mudança"]) {
     assert.ok(adr.includes(item), `seção A-M3 sem: ${item}`);
   }
 });
