@@ -35,7 +35,7 @@ Ambiente real: Windows 11 Pro, usuário sem privilégio de administrador; Docker
 - `apps/runtime/src/sandbox/dockerRunner.ts`, `apps/runtime/src/sandbox/tar.ts`
 - `apps/runtime/src/workspace/gitTree.ts`, `workspaceManager.ts`, `changeset.ts`
 - `apps/runtime/src/approval/approvalService.ts`
-- Testes: `apps/runtime/test/{sandboxTar,sandboxRunner,workspace,approval}.test.ts` (suíte padrão) e `apps/runtime/test/sandbox.docker.ts` (`npm run test:sandbox`, explícita, exige Docker; sem Docker os testes **falham**, não são pulados).
+- Testes: `apps/runtime/test/{sandboxTar,sandboxRunner,workspace,approval}.test.ts` (suíte padrão) e `apps/runtime/test/sandbox.docker.ts` (`npm run test:sandbox`, explícita, exige Docker) e `apps/runtime/test/sandbox.toctou.ts` (`node --test test/sandbox.toctou.ts`, explícita, corrida de ~10 s; sem Docker; sem Docker os testes **falham**, não são pulados).
 - Todos são governança (`apps/runtime/src/{approval,sandbox,workspace}/**`); as capacidades de E/S novas foram liberadas uma a uma na guarda estática `ioBoundary.test.ts` (complementar, não é barreira).
 
 ## 4. Testes I01–I30 (ADR 0004, seção 12)
@@ -45,7 +45,7 @@ Ambiente real: Windows 11 Pro, usuário sem privilégio de administrador; Docker
 | I01–I04 rede, socket, dispositivos, privilégios | **TESTADO** | `sandbox.docker.ts`: só `lo`; DNS, TCP, UDP e `host.docker.internal` bloqueados; sem `docker.sock`; `/dev` mínimo (sem `shm`); uid 10001, `CapEff` 0, `NoNewPrivs` 1, seccomp 2, raiz somente leitura, nenhum setuid |
 | I05–I08 links, hardlinks, junctions, especiais | **TESTADO** | Contêiner: symlink, hardlink, FIFO e link de diretório chegam como violação no tar. Host: junction e hardlink no workspace recusados pela coleta; remoção não segue junction (`workspace.test.ts`) |
 | I09 nomes reservados do Windows | **TESTADO** | `sandboxTar.test.ts`, `unsafePathReason` |
-| I10 TOCTOU | **Parcial** | Por construção: nada do agente se materializa no host; o tar é gerado após `kill -9 -1` e só é aceito com o enquadramento por nonce (antes da correção, o agente conseguia escrever no fluxo de saída: seção 7). Na coleta pelo sistema de arquivos, `fstat` × `lstat` recusa troca. A corrida em si **não** foi exercitada |
+| I10 TOCTOU | **TESTADO** (corrida real; suíte opcional `sandbox.toctou.ts`) — **vulnerabilidade V-I10 confirmada** | Contêiner: por construção (nada do agente se materializa no host; tar após `kill -9 -1`, enquadramento por nonce, leitor estrito). **Host (`collectChangeset`):** um processo concorrente alterna `docs` entre diretório real e junction para fora; em 2026-12-17, 19–28 coletas por rodada (≈0,1%) trouxeram conteúdo de FORA como `modified docs/a.md` **sem nenhuma violação**. Causa: o coletor confere o arquivo final (`lstat` + `fstat`, mesmo inode), mas percorre diretórios por caminho. Ver seção 5 |
 | I11–I13 `.git`, repositório, host, variáveis | **TESTADO** | Sem `.git`, sem montagem do host, ambiente = variáveis da imagem + `HOME` + `OLDPWD`/`PWD`/`SHLVL` do shell |
 | I14–I17 memória, processos, disco, tempo | **TESTADO** | `memory-limit`; bomba de processos com recusas; `dd` além do tmpfs falha; `timeout` em 3 s |
 | I18–I20 cancelamento, reinício, órfãos | **Parcial** | Remoção de órfãos por rótulo **TESTADA**; cancelamento por estado e reinício **PENDENTES** (dependem do Execution Coordinator, não implementado) |
@@ -59,18 +59,20 @@ Ambiente real: Windows 11 Pro, usuário sem privilégio de administrador; Docker
 ## 5. Limitações e riscos
 
 - **O limite real é a VM do Docker Desktop**, que compartilha um kernel com todos os contêineres. Fuga de contêiner não é eliminável (ADR 0004, seção 17).
-- A imagem `node:24-alpine` contém `wget` e `nc` (applets do BusyBox). Sem rede, eles não alcançam nada, mas a ADR 0004 pede imagem sem ferramentas de rede. **PENDENTE:** imagem mínima própria, construída e fixada por digest.
+- A imagem `node:24-alpine` contém `wget` e `nc` (applets do BusyBox). Sem rede, eles não alcançam nada, mas a ADR 0004 pede imagem sem ferramentas de rede. **Diretriz aprovada (2026-12-17):** imagem mínima própria com BusyBox (o wrapper precisa de `sh`, `timeout` e `tar`), sem ferramentas de rede, fixada por digest e com dependências controladas, **requisito antes de liberar comandos**. Download, build e criação da imagem **não autorizados** agora.
 - Disco limitado só pelo tmpfs, ou seja, pela memória do contêiner. Isso é adequado para o primeiro uso; workspaces maiores exigem outra estratégia.
-- **HIPÓTESE:** comportamento idêntico em Docker Engine nativo no Linux ou no CI. A suíte `test:sandbox` não roda no CI.
+- **HIPÓTESE:** comportamento idêntico em Docker Engine nativo no Linux ou no CI. **Política aprovada (2026-12-17):** `test:sandbox` roda só localmente, com **evidência obrigatória** (comando, versão do Docker, digest da imagem, resultado) a cada mudança no Docker, na imagem ou no runner. Os testes sem Docker do runner, do tar e da guarda D6 rodam no CI (`npm test`).
 - **HIPÓTESE:** atualizações do Docker Desktop podem mudar o perfil padrão (seccomp, `/dev`). A suíte deve ser executada de novo a cada atualização.
 - A busca de segredos no conteúdo é **heurística** (7 padrões); codificação ou concatenação passam. A contenção real é o workspace sem segredos e sem rede.
 - O agente e o wrapper compartilham o uid 10001. O enquadramento por nonce fecha a falsificação provada, mas o agente ainda pode estragar a própria saída (resultado `invalid-output`, falha fechada). Separar os uids exigiria `CAP_SETUID`/`CAP_SETGID`/`CAP_KILL` no wrapper; não adotado (alternativa registrada).
+- **V-I10 (Baixa, latente; revisão independente concorda):** `collectChangeset` (coleta do workspace no host) aceita conteúdo de fora do workspace quando outro processo do host troca um diretório intermediário por junction durante a coleta. Hoje **não tem chamador** fora dos testes; o caminho previsto é `collectChangesetFromTar` (leitor estrito). Explorar exige processo do host com escrita no workspace. Sobe para Média se o coletor do host for ligado enquanto outro processo escreve no workspace. **Requisito para a ADR 0004:** o processo filho do laço (Z19) não pode ter escrita no diretório do workspace; o diretório de workspaces (Z24) com ACL só do usuário do runtime. Opções de correção (não implementadas, exigem autorização): (a) restringir `collectChangeset` a testes ou removê-lo, mantendo só o caminho por tar (recomendada); (b) reconferir ancestrais e `lstat` final após a leitura (estreita a janela, não fecha); (c) travessia relativa a handle via addon nativo (custo alto).
+- **Risco residual aceito formalmente (decisão humana de 2026-12-17, Z14):** wrapper e agente compartilham o uid 10001 na v1. Mitigação: enquadramento por nonce lido do kernel depois da morte de todos os outros processos, leitor de tar estrito, código do agente só pelo trailer. Efeito residual: o agente só consegue estragar a própria saída (`invalid-output`, falha fechada). **Reavaliar** se surgir qualquer canal novo de saída do contêiner (Z18) ou se o modelo de saída mudar.
 - Ainda não implementados: Tool Registry e lista fechada de ferramentas por papel, Execution Coordinator (fila, estados, cancelamento, recuperação, eventos), concessão por tarefa para caminhos restritos, aplicação em branch nova e rotas HTTP. **Sem esses componentes não há execução real**, e ela não deve ser liberada.
 
 ## 6. Decisões humanas pendentes
 
 1. Aceitar esta ADR (e a ADR 0004).
-2. Imagem mínima própria em vez de `node:24-alpine`.
+2. Imagem mínima própria em vez de `node:24-alpine`: **diretriz aprovada em 2026-12-17** (BusyBox, sem rede); criação **não autorizada** ainda.
 3. Liberação gradual (ADR 0004, S20) depois do Execution Coordinator, do Tool Registry, de I18–I20, I27–I29 e de revisão de segurança independente humana.
 
 ## 7. Revisão adversarial de 2026-12-17 (rodada 2; subagentes isolados somente leitura, mais provas no motor real; não equivale a revisão humana)
@@ -79,7 +81,7 @@ Ambiente real: Windows 11 Pro, usuário sem privilégio de administrador; Docker
 |---|---|---|---|
 | Agente falsifica o código de saída (`AGENTES-EXIT 0` escrito em `/proc/1/fd/12`, o stderr real guardado pelo `ash`) | Média | **Provado** no Docker: agente com `exit 5` resultava em `completed`, inclusive com 6 kB de preenchimento | Enquadramento por nonce (D5); stderr ignorado; teste de regressão Docker para os fd 1, 2, 11 e 12 |
 | Agente injeta bytes no fluxo tar (`/proc/1/fd/11`) | Média | **Provado** (`invalid-output` com lixo; um tar bem formado substituiria a saída) | Idem; prefixo injetado → `invalid-output` (teste Docker) |
-| Host trava se `docker kill` falhar; `spawnSync` dentro de handler bloqueia o event loop por até 30 s | Alta | Leitura do código | `kill` assíncrono + derrube do cliente em 15 s → `engine-failed` (D6). Caminho não exercitado em teste |
+| Host trava se `docker kill` falhar; `spawnSync` dentro de handler bloqueia o event loop por até 30 s | Alta | Leitura do código | `kill` assíncrono + derrube do cliente em 15 s → `engine-failed` (D6). **Testado em 2026-12-17** sem Docker (cliente simulado que ignora SIGKILL e `docker kill` travado; relógio simulado; caminho feliz sem guarda); 5 mutações detectadas |
 | `create` podia fazer pull se a imagem sumisse entre `inspect` e `create` | Média | Leitura do código | `--pull never` (teste de unidade) |
 | Contexto do cliente Docker do usuário podia apontar outro motor | Baixa | Leitura do código | `--context default` em todas as chamadas |
 | Changeset aceitava como `added` caminho excluído do workspace (link, submódulo, leitura negada) ou abaixo dele | Média | Leitura do código | Violação `excluded-path` (teste) |

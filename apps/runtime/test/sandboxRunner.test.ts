@@ -5,9 +5,14 @@
  */
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 
 import { buildCreateArgs, DEFAULT_SANDBOX_LIMITS, parseFramedOutput, runInSandbox, runProcess, SandboxError, WRAPPER } from "../src/sandbox/dockerRunner.ts";
 
@@ -149,4 +154,195 @@ test("runProcess não é usado por nenhum outro módulo do runtime (executor gen
   };
   walk(root);
   assert.deepEqual(offenders, []);
+});
+
+// ADR 0006, D6 (autorizado em 2026-12-17: somente teste, sem executor e sem execução real).
+// Uma instância NOVA do runner é importada com `node:child_process` substituído só para ela
+// (`module.registerHooks`): o "cliente Docker" é simulado em memória, nada é executado e o
+// código do runner não muda. Simula o pior caso de D6: o cliente ignora SIGKILL e nunca fecha,
+// e o próprio `docker kill` trava. Os relógios são simulados (`mock.timers`).
+// ATENÇÃO: estes testes trocam `process.env.PATH`. Não ative concorrência neste arquivo e não
+// chame `sandboxAvailable`/`runInSandbox` na instância REAL do runner (importada no topo): o
+// cache do caminho do cliente poderia capturar o binário falso.
+interface FakeChild extends EventEmitter {
+  stdin: PassThrough;
+  stdout: PassThrough;
+  stderr: PassThrough;
+  kill(signal?: string): boolean;
+}
+interface FakeDocker {
+  calls: string[][];
+  signals: string[];
+  start: FakeChild | null;
+  files: string[];
+  prefixes: string[];
+}
+const CONTAINER_ID = "c".repeat(64);
+
+interface FakeOptions {
+  /** O cliente de `start` fecha quando recebe `docker kill` (caminho feliz). */
+  readonly killCloses?: boolean;
+  /** Resposta de `docker inspect`; ausente = trava. */
+  readonly inspect?: string;
+}
+
+async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
+  const fake: FakeDocker = { calls: [], signals: [], start: null, files: [], prefixes: [] };
+  const fakeSpawn = (file: string, args: readonly string[]): FakeChild => {
+    fake.files.push(file);
+    fake.prefixes.push(args.slice(0, 2).join(" "));
+    const cmd = args.slice(2); // depois de `--context default`
+    fake.calls.push(cmd);
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }) as FakeChild;
+    child.kill = (signal?: string) => {
+      fake.signals.push(`${cmd[0]}:${signal}`);
+      return true; // ignora o sinal: nunca fecha
+    };
+    child.stdin.resume();
+    const reply = (stdout: string, code: number) => setImmediate(() => {
+      child.stdout.end(stdout);
+      child.stderr.end();
+      child.emit("close", code);
+    });
+    if (cmd[0] === "image") reply("sha256:imagem\n", 0);
+    else if (cmd[0] === "create") reply(`${CONTAINER_ID}\n`, 0);
+    else if (cmd[0] === "rm") reply("", 0);
+    else if (cmd[0] === "inspect" && options.inspect !== undefined) reply(`${options.inspect}\n`, 0);
+    else if (cmd[0] === "kill" && options.killCloses === true) {
+      reply("", 0);
+      setImmediate(() => {
+        fake.start?.stdout.end();
+        fake.start?.stderr.end();
+        fake.start?.emit("close", 137);
+      });
+    }
+    else if (cmd[0] === "start") {
+      fake.start = child;
+      setImmediate(() => startBehavior(child));
+    }
+    // `kill` e `inspect`: travam (nunca respondem).
+    return child;
+  };
+  const key = `__agentesFakeSpawn_${process.hrtime.bigint()}`;
+  (globalThis as Record<string, unknown>)[key] = fakeSpawn;
+  const tag = `fake-docker-${key}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "node:child_process" && context.parentURL?.includes(tag)) return { url: `agentes-fake:child_process?${key}`, shortCircuit: true };
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === `agentes-fake:child_process?${key}`) return { format: "module", source: `export const spawn = globalThis[${JSON.stringify(key)}];`, shortCircuit: true };
+      return next(url, context);
+    },
+  });
+  // O cliente é procurado só por caminho absoluto no PATH: um arquivo vazio basta, porque nunca é executado.
+  const binDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "fake-docker-")));
+  writeFileSync(path.join(binDir, process.platform === "win32" ? "docker.exe" : "docker"), "");
+  const savedPath = process.env.PATH;
+  process.env.PATH = binDir;
+  t.after(() => {
+    process.env.PATH = savedPath;
+    hooks.deregister();
+    delete (globalThis as Record<string, unknown>)[key];
+    rmSync(binDir, { recursive: true, force: true });
+  });
+  const runner = (await import(`../src/sandbox/dockerRunner.ts?${tag}`)) as typeof import("../src/sandbox/dockerRunner.ts");
+  t.after(() => {
+    // Toda chamada usou o cliente por caminho absoluto no diretório falso e o contexto fixo.
+    assert.ok(fake.files.length > 0 && fake.files.every((file) => file === path.join(binDir, process.platform === "win32" ? "docker.exe" : "docker")));
+    assert.ok(fake.prefixes.every((prefix) => prefix === "--context default"));
+  });
+  return { runner, fake };
+}
+
+const settle = async (rounds = 20): Promise<void> => {
+  for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+function fakeRequest(limits = DEFAULT_SANDBOX_LIMITS) {
+  return {
+    enabled: true, // só a trava do runner; o "Docker" é simulado e nada executa
+    image: IMAGE,
+    input: Buffer.from("workspace"),
+    command: ["node", "-e", "0"],
+    limits,
+    maxOutputBytes: 1024,
+    readLimits: { maxEntries: 10, maxFileBytes: 1024, maxTotalBytes: 4096 },
+  };
+}
+
+test("D6: saída acima do teto, docker kill travado e cliente que ignora SIGKILL → engine-failed em 15 s, sem saída e com remoção tentada", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, (child) => child.stdout.write(Buffer.alloc(4096, 0x41)));
+  let settled = false;
+  const pending = runner.runInSandbox(fakeRequest()).then((result) => {
+    settled = true;
+    return result;
+  });
+  await settle();
+  assert.ok(fake.start, "o cliente de `start` deve ter sido criado");
+  assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start", "kill"], "estouro de saída dispara `docker kill` imediatamente");
+  assert.deepEqual(fake.calls[3], ["kill", CONTAINER_ID]);
+  t.mock.timers.tick(14_999);
+  await settle();
+  assert.equal(settled, false, "antes de 15 s a guarda ainda não age");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(settled, true, "aos 15 s a guarda encerra a Promise");
+  const result = await pending;
+  assert.equal(result.status, "engine-failed");
+  assert.equal(result.output, null);
+  assert.equal(result.agentExitCode, null);
+  assert.ok(fake.signals.includes("start:SIGKILL"), "o cliente local é derrubado");
+  assert.ok(fake.signals.includes("kill:SIGKILL"), "o `docker kill` travado também é derrubado pelo próprio tempo-limite");
+  assert.ok(fake.start.stdout.destroyed && fake.start.stderr.destroyed, "os pipes do cliente são destruídos");
+  assert.deepEqual(fake.calls.at(-1), ["rm", "--force", "--volumes", CONTAINER_ID], "o `finally` sempre tenta remover");
+  assert.ok(!fake.calls.some((c) => c[0] === "inspect"), "resultado forçado não consulta o motor");
+});
+
+test("D6: cliente mudo além do tempo do agente + 30 s → docker kill; sem resposta em 15 s → engine-failed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const limits = { ...DEFAULT_SANDBOX_LIMITS, timeoutSeconds: 1 };
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {});
+  let settled = false;
+  const pending = runner.runInSandbox(fakeRequest(limits)).then((result) => {
+    settled = true;
+    return result;
+  });
+  await settle();
+  assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start"]);
+  t.mock.timers.tick(30_999);
+  await settle();
+  assert.ok(!fake.calls.some((c) => c[0] === "kill"), "antes de tempo + 30 s não há kill");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.ok(fake.calls.some((c) => c[0] === "kill"), "no limite rígido o host manda `docker kill`");
+  t.mock.timers.tick(15_000);
+  await settle();
+  assert.equal(settled, true);
+  const result = await pending;
+  assert.equal(result.status, "engine-failed");
+  assert.equal(result.output, null);
+  assert.ok(fake.signals.includes("start:SIGKILL"));
+  assert.ok(fake.start?.stdout.destroyed && fake.start.stderr.destroyed);
+  assert.ok(!fake.calls.some((c) => c[0] === "inspect"));
+  assert.deepEqual(fake.calls.at(-1), ["rm", "--force", "--volumes", CONTAINER_ID]);
+});
+
+test("D6 (caminho feliz): o cliente fecha após docker kill → output-too-large, guarda não dispara, sem SIGKILL local", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, (child) => child.stdout.write(Buffer.alloc(4096, 0x41)), { killCloses: true, inspect: "false 137" });
+  let settled = false;
+  const pending = runner.runInSandbox(fakeRequest()).then((result) => {
+    settled = true;
+    return result;
+  });
+  await settle(40);
+  assert.equal(settled, true, "termina sem avançar o relógio: a guarda de 15 s não é necessária");
+  const result = await pending;
+  assert.equal(result.status, "output-too-large");
+  assert.equal(result.output, null);
+  assert.ok(!fake.signals.includes("start:SIGKILL"), "o cliente local não é derrubado");
+  assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start", "kill", "inspect", "rm"]);
 });
