@@ -3,6 +3,7 @@
 **Status:** proposta, **revisão 2 (2026-12-17)**. **Não aceita.** O aceite (Z1) é decisão humana; até lá, Tool Registry e Execution Coordinator **não** são implementados, e a execução real continua desativada (`isolationEnabled: false`, trava `enabled` do Sandbox Runner, nenhuma rota de aprovação ou execução).
 **Revisão 1:** 2026-12-14, commit `4261e32` na branch local `docs/adr-0004-execucao-5b` (nunca enviada). O texto integral da revisão 1 está preservado no **Anexo A** deste arquivo, dentro de um bloco cercado (blob `fb2cedf2a61454941dc4d57a8d26257230c53801`). Os identificadores S, Z e I do Anexo A são os da revisão 1; onde divergirem, valem as seções R1–R8.
 **Relacionado:** ADR 0001, ADR 0003 (seção 12.4), ADR 0005 (governança; proposta), ADR 0006 (sandbox Docker, Approval Service, Workspace Manager, changeset; proposta), `docs/event-contract.md`, `standards/AI-AGENT-POLICY.md`, `standards/SECURITY-BASELINE.md`.
+**Decisões humanas de 2026-12-17:** Z13, Z14, Z15, Z18, Z19, Z21, Z22, Z23, Z24 aprovadas **como diretrizes arquiteturais**; Z20 aprovada como princípio; Z16 decidida (manter a branch). Ver **R9**. Aprovar uma diretriz **não** é aceite da ADR e **não** autoriza implementação.
 **Natureza:** revisão redigida pelo mesmo modelo que implementou o código citado. Não é revisão independente e não substitui aceite humano. A revisão independente desta revisão 2 está na seção R8.
 
 Legenda: **[IMPL]** existe com testes; **[PARCIAL]**; **[PROP]** proposto, sem código; **[DECIDIR]** decisão humana; **[HIP]** hipótese.
@@ -196,6 +197,30 @@ Revisão por subagente isolado e somente leitura, em 2026-12-17, sobre o rascunh
 | R7 podia ser lida como autorização implícita | Média | Frase explícita em R7 |
 | SR-1 citava K11 (log do proxy) em vez de K9 | Baixa | Corrigido |
 | Commitar a revisão em `feat/block-5a` ampliaria a PR da 5A; anexo "byte a byte" geraria H1 e IDs duplicados | Baixa | Branch filha `docs/adr-0004-rev2`; anexo em bloco cercado com o SHA do blob |
+
+## R9. Decisões humanas registradas (2026-12-17)
+
+**A ADR continua proposta e não aceita** (Z1 pendente). As linhas abaixo são **diretrizes** aprovadas pela pessoa responsável: orientam o desenho, mas **nenhuma autoriza implementação**, download, build, execução de comandos, provedor externo ou mudança de permissão dos nove agentes. Cada implementação exige autorização própria, por etapa (Z20).
+
+| ID | Decisão humana | Natureza | Consequência registrada |
+|---|---|---|---|
+| Z13 | Patch gerado pelo runtime e aplicado **manualmente pela pessoa**; o runtime **não modifica** o repositório original | Diretriz arquitetural | A3 e I29 revisado passam a ser o alvo; worktree e `commit-tree` descartados |
+| Z14 | Manter a configuração atual de usuários na v1; **risco residual aceito formalmente**, mitigado pelo nonce, pela espera da morte dos processos e pelo leitor estrito. **Reavaliar** se o modelo de saída mudar (Z18) | Diretriz + aceite de risco | ADR 0006, seção 5: risco aceito; gatilho de reavaliação = qualquer canal de saída novo |
+| Z15 | **Nenhuma execução de comandos na v1.** Imagem própria, fixada por digest e com dependências controladas, é **requisito** antes da liberação de comandos. **Não iniciar download nem build** | Diretriz | A v1 tem só ferramentas de arquivo (Z8 reduzida); comandos fixos ficam fora até nova decisão |
+| Z16 | **Manter** `docs/adr-0004-execucao-5b`. Não excluir, não renomear, não criar tag de arquivo neste momento | Operacional | Branch intacta; citações nas ADRs 0005 e 0006 continuam válidas |
+| Z17 (= G5) | **Não aprovada.** Exigida matriz exata de leitura dos nove agentes antes de nova solicitação | Pendente | Tratada na ADR 0005 |
+| Z18 | **Não** retornar saída de comandos ao laço na v1; só código de saída | Diretriz | Mantém S16; como a v1 não executa comandos (Z15), vale para a primeira liberação de comandos |
+| Z19 | Laço em **processo filho**, ambiente mínimo, **sem tokens** do runtime; implementação exige autorização própria | Diretriz | Tokens e Permission Engine ficam no processo principal |
+| Z20 | Autorização **por etapa**; nunca autorização geral para os arquivos de governança | Governança | Cada passo da R7 pede um "sim" próprio |
+| Z21 | Hash da aprovação inclui **digest da imagem** e **lista exata de comandos**; aprovação **por tarefa** | Diretriz | Mudança futura no Approval Service (não implementada) |
+| Z22 | Confirmação adicional do aprovador por **código de uso único exibido no terminal** | Diretriz | Requisito da rota de aprovação (R7, passo 5) |
+| Z23 | Orçamentos iniciais: **30 passos, 60 chamadas de ferramenta, 5 rodadas de sandbox, 30 minutos**; teto de tokens **pendente**, a definir com Z9 | Diretriz | Estouro → falha fechada, sem changeset |
+| Z24 | Destino: `%LOCALAPPDATA%\agentes\workspaces`, com validação de caminhos e limpeza segura; implementação exige autorização própria | Diretriz | SR-9 e SR-12 apontam para esse diretório |
+
+**Ainda pendentes antes de reapresentar esta ADR para decisão final (ordem definida pela pessoa):**
+1. ADR 0005: G4 (código de saída do verificador), matriz G5, Z5 (escopo do qa), Z6 (concessão do devops), demais pendências e aceite (G1).
+2. ADR 0006: lacunas de teste, política de CI para `test:sandbox`, decisões de imagem, aceite.
+3. Depois: Z1 (aceite desta ADR), Z8–Z12 e o teto de tokens de Z23.
 
 ## Anexo A — Revisão 1 (2026-12-14), texto integral preservado
 
