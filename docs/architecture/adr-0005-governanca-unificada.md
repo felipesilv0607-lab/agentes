@@ -1,0 +1,236 @@
+# ADR 0005 — Governança unificada, leitura por permissão e segurança de caminhos (A-M3, R-01, R-02, R-03)
+
+**Status:** **proposta, revisão 1 (2026-12-17). Não aceita. Nada desta proposta foi aplicado às permissões, às listas de governança, à política nem ao catálogo.** A única mudança de código feita junto com este documento é um teste estático (`apps/runtime/test/ioBoundary.test.ts`, seção 2, G-05), que não altera nenhuma permissão.
+**Escopo:** análise de impacto e proposta para corrigir A-M3 e R-01–R-03, pré-requisitos de qualquer executor (Bloco 5B, ADR 0004) e de qualquer envio de conteúdo a provedores.
+**Relacionado:** ADR 0001 (A-M3; auditoria R-01–R-06), ADR 0003 (seções 12.3 e 12.4; H4 excluiu A-M3/K19), relatório `adr-0003-revisao-tecnica.md` (seção 7, proposta H4), ADR 0004 (proposta, no branch local `docs/adr-0004-execucao-5b`: S4, S8, S9, S12, Z3–Z6), `standards/AI-AGENT-POLICY.md`, `standards/SECURITY-BASELINE.md`.
+**Natureza:** redigida pelo mesmo modelo que implementou os Blocos 1–5A. Não é revisão independente e não substitui decisão humana.
+
+Legenda: **[VERIF]** verificado nesta revisão por execução ou leitura do código; **[PROP]** proposto, sem código; **[HIP]** hipótese ainda não testada; **[DEC]** depende de decisão humana.
+
+## 1. Estado verificado (2026-12-17, `feat/block-5a`, base `88bec93`)
+
+| Item | Estado | Evidência |
+|---|---|---|
+| Executor, Tool Registry, Workspace Manager, Event Engine | **Não existem** no código **[VERIF]** | Nenhum módulo ou símbolo em `apps/`, `packages/`, `scripts/`; ADR 0004 os marca [PROP] |
+| Permission Engine | Só decide. Chamadores, todos só para exibição: a prévia do chat no runtime (`apps/runtime/src/chat/chatService.ts:181`) e o chat DEMO do dashboard (`apps/dashboard/src/services/chat/DemoChatProvider.ts`) **[VERIF]** | `grep -rn "evaluate(\|createPermissionEngine"` |
+| Isolamento | Fixo em desativado; toda escrita responde `isolation-unavailable` **[VERIF]** | `engine.ts`, `config.ts` |
+| Leitura | Permitida por padrão para caminho lexicalmente seguro fora de `READ_DENY_GLOBS` **[VERIF]** | `engine.ts`, caso `read` |
+| Validação de caminhos | Só léxica (`paths.ts`, `unsafePathReason`) **[VERIF]** | — |
+
+**Consequência:** hoje A-M3 e R-01–R-03 não têm efeito operacional (nenhuma ação passa pelo motor). Passam a ter efeito no primeiro executor.
+
+## 2. Achados
+
+### G-01 — Três listas de governança divergentes **[VERIF]**
+
+Comparação gerada a partir das fontes (não à mão):
+
+| Caminho | `GOVERNANCE_GLOBS` (motor) | `PROTECTED_PATHS` (verificador de escopo) | `AI-AGENT-POLICY.md` (linha 41) |
+|---|---|---|---|
+| `**/AGENTS.md`, `**/AGENTS.override.md`, `standards/**`, `.codex/**` | sim | sim | sim |
+| `apps/dashboard/src/data/agentCatalog.ts`, `apps/dashboard/src/types/agent.ts` | sim | sim | sim |
+| `scripts/agent-catalog.test.mjs`, `scripts/agent-scope-check.mjs`, `scripts/agent-scope-check.test.mjs`, `scripts/security-baseline.test.mjs` | sim | sim | sim |
+| `packages/agent-catalog/**` (inclui `agents.json`: os próprios escopos) | sim | — | — |
+| `packages/contracts/**` | sim | — | — |
+| `apps/runtime/src/permissions/**`, `apps/runtime/src/config.ts`, `apps/runtime/test/permissions.test.ts` | sim | — | — |
+| `scripts/agent-adapters.test.mjs`, `scripts/generate-agent-adapters.mjs` | sim | — | — |
+
+A política e o verificador coincidem (10 entradas); o motor tem 17. **Efeito:** no fluxo legado do Codex, o verificador de escopo **não** acusa como violação de governança uma alteração de um agente `workspace-write` em `packages/agent-catalog/agents.json` (escopos dos agentes), em `packages/contracts/**` ou no próprio Permission Engine. Controles compensatórios existentes: `scripts/agent-catalog.test.mjs` fixa a coerência entre `accessMode`, `writeScope` e instruções; a verificação de paridade dos adaptadores falha no CI se o catálogo divergir dos TOMLs; a `main` exige revisão humana (Política A; configuração do GitHub registrada em `docs/roadmap.md`, não verificável a partir do repositório). Gravidade: **média hoje; alta com executor**.
+
+### G-02 — Arquivos sensíveis fora de qualquer lista **[VERIF]**
+
+Avaliação feita com o motor real, instanciado em cópia com `isolationEnabled: true` (hipótese de executor ligado), sobre os arquivos rastreados em `88bec93`. **Pelo menos** 47 arquivos sensíveis não estão em nenhuma lista. A classificação é editorial: o critério foi configuração, dependências, superfícies HTTP/proxy/publicação, armazenamento, gateway, regras de revisão e CI. Ficaram fora da contagem outros arquivos discutíveis, como `apps/runtime/tsconfig.json`, os demais arquivos de `packages/orchestrator/src/` e `apps/runtime/src/{version,state/agentState}.ts`. Os 47 arquivos não estão em nenhuma lista e seriam graváveis por `coordinator` e `developer` (`writeScope ["**"]`):
+
+| Grupo | Arquivos | Outros escritores |
+|---|---|---|
+| Composição e configuração do runtime | `apps/runtime/src/{app,catalog,main}.ts`, `apps/runtime/package.json`, `apps/runtime/package-lock.json`, `apps/runtime/test/helpers.ts` | — |
+| Superfície HTTP, chat, armazenamento, eventos | `apps/runtime/src/http/server.ts`, `apps/runtime/src/chat/*` (6), `apps/runtime/src/storage/unitOfWork.ts`, `apps/runtime/src/tasks/*` (2), `apps/runtime/src/events/eventStore.ts` | — |
+| Model Gateway | `apps/runtime/src/models/**` (10) | — |
+| Proxy, CSP e bundle do dashboard | `apps/dashboard/proxyGuard.ts`, `apps/dashboard/vite.config.ts`, `apps/dashboard/scripts/check-bundle.mjs`, `apps/dashboard/package.json`, `apps/dashboard/package-lock.json` | — |
+| Publisher (fronteira de publicação) | `apps/publisher/src/*` (8), `apps/publisher/package.json` | — |
+| Orquestrador | `packages/orchestrator/src/rules.ts` (decide revisões obrigatórias), `packages/orchestrator/package.json` | — |
+| CI e atributos do Git | `.github/workflows/deploy.yml`, `.gitattributes`, `.gitignore` | `devops-engineer` (workflows) |
+| Teste de contrato | `scripts/contract.test.mjs` | `qa-engineer` |
+
+### G-03 — Leitura permitida por padrão, com lista de bloqueio incompleta **[VERIF]**
+
+Resultado do motor para caminhos candidatos (todos lexicalmente válidos):
+
+| Negados hoje | Permitidos hoje (deveriam ser negados) |
+|---|---|
+| `.env`, `**/.env.*`, `.ssh/id_rsa`, `.aws/credentials`, `.npmrc`, `secrets.json` | `.ssh/config`, `.git-credentials`, `.pgpass`, `.docker/config.json`, `*.kdbx`, `*.jks`, `.claude/**`, `.gnupg/**`, `.kube/config`, `token.txt` |
+
+Lista de bloqueio nunca é completa (nomes livres como `token.txt`); por isso a proposta é **leitura por permissão** (seção 3, P3).
+
+### G-04 — Comportamento real do sistema de arquivos no Windows (R-03) **[VERIF]**
+
+Ensaio feito em 2026-12-17 nesta máquina (Windows 11 Pro, NTFS, Node 24.15.0, usuário **sem** privilégio de administrador), em diretório temporário fora do repositório:
+
+| Teste | Resultado | Consequência |
+|---|---|---|
+| Link simbólico de arquivo / de diretório | `EPERM` (sem privilégio nem Modo de Desenvolvedor) | Não depender disso: outro ambiente pode permitir |
+| **Junction** para diretório externo | **Criada** sem privilégio; leitura através dela retorna o conteúdo externo; `lstat().isSymbolicLink()` = `true`; `realpath` aponta para fora | Detectável com `lstat`; perigosa se seguida |
+| **Hardlink** para arquivo externo | **Criado**; `isSymbolicLink()` = `false`, `nlink` = 2, `realpath` fica **dentro**; escrever nele **altera o arquivo externo** | `realpath` não detecta; só `nlink > 1` |
+| `fs.cpSync(..., { recursive: true, verbatimSymlinks: true })` | **Seguiu a junction e copiou o arquivo externo** para a cópia; o hardlink virou arquivo comum com o conteúdo externo | **Cópia da árvore de trabalho não serve para exportar workspace** |
+| TOCTOU: validar `realpath`, trocar o diretório por junction, escrever | Validação passou; o arquivo foi gravado **fora** | Validação antes do uso não basta no host |
+| `fs.constants.O_NOFOLLOW` | `undefined` no Windows | Não há abertura sem seguir links no Node/Windows |
+| Caixa: `standards/p.md` com diretório `Standards` | Mesmo arquivo | Comparações já usam caixa ignorada para governança |
+| Nome curto 8.3 (`NOMECO~1.TXT`) | **Habilitado** no volume; resolve para o nome longo | A regra léxica `~N` já recusa |
+| Fluxo alternativo `a.txt:s` | Gravado e oculto (tamanho visível 3 bytes) | A regra léxica `:` já recusa |
+| Ponto/espaço final (`p.md.`, `p.md `) | Não resolveu para `p.md` neste build | A regra léxica recusa de qualquer forma |
+| `nul.txt` | Criado como arquivo comum neste build | A regra léxica recusa de qualquer forma |
+| `ſtandards` (U+017F), `K` Kelvin (U+212A) | Não resolveram para `standards` / `k` | Sem alias observado; a governança usa `i` do JS, que só amplia a negação |
+
+### G-05 — Não há barreira comprovada; guarda estática de mudanças acidentais **implementada**
+
+Como nenhuma ação passa pelo motor, qualquer módulo novo do runtime poderia ler arquivos, abrir processos ou acessar a rede sem consultá-lo. **Implementado e testado junto com esta proposta**, sem alterar nenhuma permissão: `apps/runtime/test/ioBoundary.test.ts`, executado pelo `npm test` do runtime e, portanto, pelo CI (`deploy.yml` instala o dashboard antes dos testes do runtime). Usa o compilador e o *type checker* do TypeScript já empregado no typecheck (`apps/dashboard/node_modules/typescript`), não expressões regulares.
+
+- **Grafo de importações:** parte de todos os arquivos de `apps/runtime/src`, segue as importações relativas e analisa todo arquivo alcançado (inclui `packages/{contracts,orchestrator,agent-catalog}/src`). Falham:
+  - arquivo fora dessas raízes;
+  - extensão diferente de `.ts` (inclui `.d.ts`, `.mts`, `.cts`);
+  - caminho cujo `realpath` difere (link, junction, nome curto);
+  - especificador relativo com caracteres fora de `[A-Za-z0-9_.-]` por segmento (`%XX`, `#`, `?`), ou cuja resolução como URL (como faz o Node) difere da resolução como caminho;
+  - `import x = require(...)`;
+  - diretivas `/// <reference>`;
+  - qualquer arquivo que não seja `.ts` dentro das raízes (um `package.json` com `"type":"commonjs"` deixaria o código não estrito) e arquivo cujo formato não seja ESM;
+  - `@ts-ignore`, `@ts-expect-error` e `@ts-nocheck`.
+- **Módulos do Node:** lista **exata de símbolos** por arquivo (por exemplo, `catalog.ts` só `lstatSync`, `readdirSync`, `readFileSync`, `realpathSync`). São proibidos importação de namespace, importação padrão (exceto `node:path`), importação de efeito colateral e reexportação. Importações de tipo são conferidas pela AST. O vínculo importado só pode ser usado como chamada, para que a função não seja repassada a outro arquivo. A única exceção, também em lista exata, é `randomUUID` como padrão injetável em `chatService.ts`.
+- **Globais:** todo identificador em posição de valor que tenha **alguma** declaração fora do projeto (ou nenhuma) precisa estar numa lista exata de globais puros. A lista é exata nos dois sentidos: global permitido e não usado também falha. Por arquivo, só:
+  - `fetch` em `models/gateway.ts`;
+  - `console` nos pontos de entrada de linha de comando;
+  - `globalThis` em `packages/contracts/src/events.ts`, e só na forma `(globalThis as ...).URL`.
+
+  Globais permitidos só aparecem em `new`, chamada, `extends`, `instanceof` ou como membro estático de uma lista exata (por exemplo `JSON.parse`, `Buffer.from`), sem escrita; `Error.prepareStackTrace` fica fora. Valor solto só `undefined` e `Number` como argumento de chamada (`.map(Number)`). Um valor que referencia importação só de tipo falha: o tipo some na execução e o global real reaparece.
+- **Declarações ambiente** (`declare`, `declare global`, `namespace`/`module`) são proibidas, porque poderiam fazer um global parecer declarado no projeto.
+- **Posições de tipo:** só tipos de fato. A expressão de `class X extends <expr>` e as expressões de instanciação (`f<T>`) são analisadas como valor.
+- **`process`:** só acesso por ponto a `argv`, `env`, `exitCode`, `once`, `platform`, `stderr`. `stderr` só na forma `process.stderr.write(...)`; `once` só como instrução isolada com ouvinte arrow (o retorno é o próprio `process`; uma `function` receberia `this === process`). Acesso computado ou repasse do objeto falham.
+- **`Object`:** só `assign`, `defineProperty`, `entries`, `freeze`, `fromEntries`, `hasOwn`, `is`, `isFrozen`, `keys`, `values`. Sem `getPrototypeOf`, `getOwnPropertyDescriptor(s)` nem repasse.
+- **Proibidos:**
+  - `import()`;
+  - os nomes `constructor` e `__proto__` em qualquer acesso, desestruturação ou chave literal (declarações de construtor de classe são permitidas);
+  - `import.meta` além de `url`.
+- **Controle negativo dentro do próprio teste:** 48 casos de contorno mais o de `import type, { valor }`, analisados num diretório temporário (inclui uma junction real), precisam ser recusados, cada um pela regra esperada.
+
+**Revisões independentes (2026-12-17), por subagentes isolados e somente leitura:**
+1. A **1ª versão**, baseada em expressões regulares, foi contornada por 14 desvios confirmados por execução real. Entre eles:
+   - código fora de `src`;
+   - `/*` dentro de string apagando código real;
+   - `Function` sem `new` e `eval` indireto;
+   - `process["getBuiltinModule"]`;
+   - `export * as`;
+   - `import type, { valor }`.
+2. A **2ª versão**, a primeira com AST, foi contornada por 5 desvios confirmados com E/S real (arquivo criado ou conexão TCP recebida):
+   - `declare` mascarando globais;
+   - expressão em `extends` e expressões de instanciação vistas como tipo;
+   - `constructor` por desestruturação e por `getOwnPropertyDescriptor`;
+   - a classe `net.Socket` alcançada a partir de `process.stderr`;
+   - junction dentro de raiz permitida.
+
+   A mesma revisão apontou ainda `import = require` em `.cts`, sem E/S hoje.
+3. A **3ª versão** foi contornada por 2 classes de desvio, ambas de severidade alta e confirmadas com E/S real:
+   - `process.once(...)` devolve o próprio `process`;
+   - especificadores com `%XX`, `#` ou `%2e%2e`, que a guarda resolve como caminho e o Node como URL. A guarda analisava um arquivo isca e o Node carregava outro.
+
+   Também foi apontado um achado baixo: `globalThis` era aceito além de `.URL`.
+4. A **4ª versão** foi contornada por:
+   - 2 desvios altos, confirmados com E/S real:
+     - `import type { x as process }` com `@ts-expect-error`, em que a guarda via um símbolo do projeto e o Node via o global;
+     - `package.json` com `"type":"commonjs"` numa subpasta, que deixa o código não estrito, de modo que `this` vira `globalThis`;
+   - 1 desvio médio: repasse de `readFileSync` importado por `catalog.ts` para outro arquivo;
+   - 1 desvio baixo: `__proto__`/apelido de `Number` para alcançar `Error.prepareStackTrace`, sem E/S.
+
+A versão atual mata, cada um pela regra esperada, os 14 mutantes da 1ª revisão, os 11 da 2ª, as 5 variantes da 3ª e as 4 provas da 4ª. As sondas da 3ª revisão foram reexecutadas, e a base passa (execução em cópia descartável). Uma sonda continua passando: `super["constru" + "ctor"]`, dentro do limite de chave calculada. `Error.prepareStackTrace`, que nenhuma revisão conseguiu explorar, é recusado por acesso direto, por `__proto__` e por apelido de `Number`. Os fechamentos da 4ª rodada foram verificados reexecutando as provas do revisor, **sem uma 5ª revisão independente**.
+
+**Limites que continuam:**
+- acesso computado com chave calculada (`obj["con" + "structor"]`) sobre objetos já existentes não é detectável estaticamente em geral;
+- objetos de E/S recebidos por injeção não são rastreados;
+- o teste depende do TypeScript instalado pelo dashboard;
+- o arquivo de teste não está protegido por governança (ver P2.1);
+- revisões adversariais encontraram desvios novos em cada uma das 4 rodadas, inclusive altos na 3ª e na 4ª. A ausência de desvio conhecido não prova ausência de desvio. Por isso, nenhuma liberação de execução pode se apoiar neste teste.
+
+Por isso é **detector de mudanças acidentais e de contornos conhecidos**, não barreira contra código intencionalmente hostil. As contramedidas dinâmicas propostas (P5) **não estão aplicadas**:
+- iniciar o runtime com `--disallow-code-generation-from-strings`. Testado pela 2ª revisão: bloqueia o caminho via `Function`/`eval`, mas não `process.getBuiltinModule` nem a classe `Socket`;
+- avaliar o modelo de permissões do Node (`--permission`);
+- quando houver executor, o teste I27 da ADR 0004.
+
+### G-06 — Restrição embutida em teste de governança **[VERIF]**
+
+`scripts/agent-catalog.test.mjs` exige `writeScope ["**"]` para `workspace-write`. Qualquer lista de permissão para `coordinator`/`developer` (P2, opção B) exige mudar esse teste de governança, o catálogo e os adaptadores gerados.
+
+## 3. Proposta **[PROP]**
+
+### P1 — Fonte única de governança
+
+Um único arquivo de dados versionado, `packages/agent-catalog/governance.json` (LF; já coberto por `packages/agent-catalog/**`), com as listas `governance` (escrita negada) e `readDeny`. O motor (`GOVERNANCE_GLOBS`, `READ_DENY_GLOBS`) e o verificador (`PROTECTED_PATHS`) passam a ler dele; `AI-AGENT-POLICY.md` remete a ele em vez de repetir a lista; um teste garante igualdade e que nenhuma das três fontes tenha cópia própria. Condições de segurança:
+- motor e verificador leem a lista **do commit-base ou do snapshot** inicial, nunca da árvore de trabalho; assim, um agente não edita a lista que o avalia;
+- o caminho `packages/agent-catalog/governance.json` fica fixo no código do verificador e entra em `PROTECTED_PATHS` (hoje o verificador não cobre `packages/agent-catalog/**`; ver G-01).
+
+Alternativa: manter o motor como fonte e um teste exigir que `PROTECTED_PATHS` ⊇ `GOVERNANCE_GLOBS` e que a política cite cada entrada. Mais simples, mas mantém três textos.
+
+### P2 — Escrita (R-01): negada por padrão, permitida só por lista explícita
+
+1. **Ampliar a governança** com os grupos de G-02 (inclui os da proposta H4 do relatório da revisão 6) e com `**/.env*`, `**/.npmrc`, `.claude/**`, `**/package.json`, `**/package-lock.json`, `.gitattributes`, `.gitignore`, `apps/runtime/test/helpers.ts`, `apps/runtime/test/ioBoundary.test.ts` (guarda de G-05; um agente não pode afrouxá-la no mesmo commit em que adiciona E/S), `scripts/contract.test.mjs`. `.github/workflows/**` depende de Z6/G4 abaixo.
+2. **Escopo de `coordinator` e `developer`** **[DEC]**:
+   - **A:** manter `["**"]`, com a governança ampliada como lista de negação. Escrita continua permitida por padrão fora da governança.
+   - **B (recomendada):** lista de permissão explícita, por exemplo `apps/*/src/**`, `apps/*/test/**`, `packages/orchestrator/src/**`, `packages/orchestrator/test/**`, `README.md`, `docs/**`, sempre menos a governança. Atende ao requisito "permitir somente caminhos expressamente autorizados"; exige mudar `agent-catalog.test.mjs`, `agents.json` e adaptadores (G-06).
+3. Uma permissão nunca se transfere: a decisão é sempre `evaluate(agentId, ação)` com o agente da tarefa aprovada (ADR 0004, S1–S3); o executor não aceita `agentId` vindo do conteúdo da tarefa.
+
+### P3 — Leitura (R-02): negada por padrão fora da árvore rastreada e da lista do papel
+
+1. **Universo de leitura = árvore Git do commit-base**, nunca a árvore de trabalho: arquivos não rastreados ou ignorados (`.env` local, `node_modules`, `dist`, chaves soltas) nunca são legíveis.
+2. Dentro desse universo, `readDeny` ampliada (G-03) **e** lista de permissão por papel (`readScope` no catálogo; padrão proposto para a primeira versão: todos os papéis leem a árvore rastreada menos `readDeny`. Esse padrão ainda é permissivo **dentro** do universo rastreado; a decisão G5 pode fixar listas menores por papel; papéis podem ser restringidos depois).
+3. **Fluxo de dados:** um agente só recebe, ou envia ao Model Gateway, conteúdo que passou pela decisão de leitura **da mesma tarefa aprovada**; saída de um agente só chega a outro como changeset revisado; nada vai a provedores antes de Z9 da ADR 0004 e de varredura de segredos.
+
+### P4 — Caminhos (R-03) resolvidos por construção, não por validação no host
+
+Com base em G-04:
+
+1. **Exportação a partir dos objetos Git** do commit-base, com `git ls-tree -r -z` + `git cat-file --batch` e configuração neutra: sem filtros (`filter.*`), sem `export-subst`, sem LFS e sem `checkout`/`archive`, que aplicam atributos. Nunca com `cpSync` da árvore de trabalho: elimina junctions, hardlinks, fluxos alternativos e arquivos não rastreados na origem. Entradas de árvore com modo `120000` (link) ou `160000` (submódulo) são recusadas; cada caminho passa por `unsafePathReason`.
+2. **Workspace em sistema de arquivos sob controle do runtime**, de preferência dentro da VM/contêiner (volume Linux) e não montado do NTFS, porque o Node no Windows não oferece `O_NOFOLLOW` **[HIP]** até I05–I10.
+3. **Coleta só com o agente parado** (contêiner encerrado): sem processo concorrente não há troca durante a coleta; cada entrada por `lstat`, recusando link, junction, `nlink > 1`, arquivo especial, nome inseguro, mudança de modo e binário (S12).
+4. **Aplicação** só por ação humana com `git apply --check` numa branch nova (S11); o comportamento do `git apply` com caminhos que atravessam links precisa ser confirmado por teste **[HIP]**.
+5. O runtime **nunca** grava em caminho dentro de diretório gravável pelo agente enquanto o agente executa.
+
+### P5 — Permission Engine como barreira efetiva
+
+Um único ponto de decisão (`authorize`) no Execution Coordinator/Tool Gateway da ADR 0004; toda ferramenta registrada declara a ação correspondente (`read`, `write`, `execute`, `network`, `model`) e não tem acesso direto a `fs`, processos ou rede fora do contêiner. Guardas:
+- o teste estático de G-05, já ativo, detecta mudanças acidentais e contornos conhecidos; não é barreira contra código hostil;
+- contramedidas dinâmicas propostas: runtime iniciado com `--disallow-code-generation-from-strings` (bloqueia `eval`/`Function` mesmo por acesso computado) e avaliação do modelo de permissões do Node (`--permission`, com leitura do sistema de arquivos liberada só onde necessário);
+- quando houver executor, o teste dinâmico I27.
+
+## 4. Matriz de permissões: atual × proposta
+
+| Agente | Atual (`accessMode` / `writeScope`) | Proposta | Impacto |
+|---|---|---|---|
+| coordinator | `workspace-write` / `**` | A: `**` menos governança ampliada; **B:** lista explícita (P2) | Perde escrita em configuração, CI, dependências, superfícies de segurança; B também em áreas não listadas |
+| developer | `workspace-write` / `**` | Igual ao coordinator | Idem |
+| qa-engineer | `tests-only` / `scripts/**/*.test.mjs` (menos 3), `scripts/fixtures/**`, `apps/dashboard/src/**/*.test.ts(x)` | Z5: incluir `apps/*/test/**` menos testes de governança e `helpers.ts` | **Amplia** escrita (testes reais ficam em `apps/*/test`); perde `scripts/contract.test.mjs` |
+| devops-engineer | `ci-cd-without-publish` / `.github/workflows/**` | Z6: manter, com revisão de segurança e aprovação humana por tarefa; ou proteger e deixar o papel sem escrita | Ver G4 |
+| documentation-engineer | `docs-only` / `README.md`, `docs/**` | Sem mudança; `docs/architecture/**` (ADRs) pode virar governança **[DEC]** | Possível perda de escrita em ADRs |
+| code-reviewer, security-reviewer, architect, accessibility-ux-reviewer | `read-only` | Sem escrita; leitura restrita à árvore rastreada menos `readDeny` | Leitura menor (P3) |
+
+Todos: `publish`, `execute`, `network` e `model` continuam negados pelo motor até decisão própria.
+
+## 5. Decisões humanas pendentes
+
+| ID | Decisão | Alternativas | Recomendação |
+|---|---|---|---|
+| G1 | Aceitar esta ADR | aceitar / pedir revisão / adiar | Revisar junto com a ADR 0004 (Z1, Z3–Z6) |
+| G2 | Fonte única (P1) | arquivo único / motor como fonte + teste | Arquivo único |
+| G3 | Escopo de escrita de coordinator/developer (P2) | A / B | B |
+| G4 | `.github/workflows/**` (Z6) | governança total / escopo do devops com revisão e aprovação por tarefa | Escopo do devops + revisão de segurança obrigatória + aprovação por tarefa. Escrever em workflow equivale a executar código com o `GITHUB_TOKEN` e as permissões de deploy depois do merge |
+| G5 | Leitura (P3) | lista de bloqueio ampliada / árvore rastreada + bloqueio + `readScope` | Árvore rastreada + bloqueio + `readScope` |
+| G6 | Autorizar a mudança dos arquivos de governança necessários (`engine.ts`, `paths.ts`, `permissions.test.ts`, `agents.json`, adaptadores, `agent-catalog.test.mjs`, `agent-scope-check.mjs`, `ioBoundary.test.ts` (entrada na governança), `AI-AGENT-POLICY.md`) | autorizar por etapa / tudo de uma vez | Por etapa: P1 → P2/P3 → P4 com o Workspace Manager |
+| G7 | `docs/architecture/**` como governança | sim / não | Sim (decisões humanas registradas não devem ser editadas por agente) |
+
+## 6. Testes previstos quando aprovado
+
+- Para cada categoria de caminho (governança, configuração, segredo, contrato, CI, código, teste, documentação, fora da árvore): casos positivos e negativos por agente, inclusive caixa, nomes curtos, `:`, ponto final e Unicode.
+- Igualdade das três fontes (P1) e ausência de cópias.
+- Leitura: arquivo não rastreado, ignorado, segredo rastreado por engano, caminho fora da árvore.
+- R-03 (com o Workspace Manager): os casos de G-04 automatizados como I05–I10, mais modo `120000`/`160000` na árvore Git.
+- Nenhuma ação sem decisão (estático: G-05, ativo; dinâmico: I27).
+
+## 7. Fora do escopo desta revisão
+
+Nenhuma permissão, lista, política, catálogo ou adaptador foi alterado. Docker não foi iniciado. Nenhum executor foi criado.
