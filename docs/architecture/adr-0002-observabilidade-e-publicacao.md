@@ -179,4 +179,8 @@ Limitações da inspeção: navegador headless (renderização WebGL por softwar
 
 - O dashboard ganhou `RuntimeAgentProvider`, `PublishedSnapshotProvider` e o painel "Saúde do runtime", preservando a cena 3D, o seletor dos nove agentes e o inspetor.
 - O site publicado continua em DEMO até que o repositório de dados exista e o build do Pages passe a usar `--mode published` com `VITE_AGENTES_PUBLIC_DATA_URL` (decisão e ação humanas).
-- Enquanto nenhum agente executar, os dados reais serão: nove agentes em repouso, zero eventos e a postura de segurança. Eventos de execução de tarefas dependem do Bloco 5B, que depende de R-01, R-02, R-03 e A-M3. Os eventos de planejamento propostos para o Bloco 5A (ADR 0003, ainda não implementado) não dependem desses achados, mas o Publisher deverá recusá-los (falha fechada; ADR 0003, R13).
+- Enquanto nenhum agente executar, os dados reais serão: nove agentes em repouso, zero eventos e a postura de segurança. Eventos de execução de tarefas dependem do Bloco 5B, que depende de R-01, R-02, R-03 e A-M3. Os eventos de planejamento do Bloco 5A (ADR 0003) não dependem desses achados, e o Publisher os recusa (falha fechada; ADR 0003, R13 e seção 12.2).
+  - **Atualização de 2026-12-17:** o Bloco 5A está **implementado e testado localmente**, aguardando revisão humana, no branch `feat/block-5a`, sem push. O chat vem desligado por padrão (`AGENTES_RUNTIME_CHAT_ENABLED=false`).
+  - A falha fechada do Publisher está implementada desde `68e8f70`, em `apps/publisher/src/collect.ts`: recusa o status `2.0` (chat ligado) e qualquer evento com `source` `agentes://runtime/planning`. Testes em `apps/publisher/test/chat-guard.test.ts`.
+  - O snapshot público continua no contrato 1.0, sem dados de planejamento.
+  - Texto anterior, da época em que a 5A era só proposta: "Os eventos de planejamento propostos para o Bloco 5A (ADR 0003, ainda não implementado) não dependem desses achados, mas o Publisher deverá recusá-los".
