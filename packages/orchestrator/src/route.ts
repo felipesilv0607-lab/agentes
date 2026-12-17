@@ -139,6 +139,15 @@ export function analyzeMessage(text: string): MessageAnalysis {
     }
 
     const markerIndex = items.findIndex((item) => item.marker === "negation" || item.marker === "omission" || item.marker === "exception");
+    // L-7 (regras v4): locução de somente leitura ("somente leitura", "zero alterações", "read only",
+    // "change nothing") e "nenhum arquivo" fora do escopo do marcador impõem `read-only` à mensagem.
+    // Dentro do escopo, a locução é dupla negação ou reforço (`applyScope`); registrar a restrição
+    // aqui é seguro em qualquer posição (esclarecimento descarta as restrições).
+    const scopeItems = markerIndex < 0 ? [] : windowAfter(items, items[markerIndex]!, counted);
+    for (const item of items) {
+      const readOnly = item.marker === "read-only" || (item.marker === "quantifier" && item.markerTerm === "nenhum arquivo" && !scopeItems.includes(item));
+      if (readOnly) addTerm(constraints, "read-only", item.markerTerm ?? item.token);
+    }
     if (markerIndex < 0) {
       scoreAffirmative(items, counted);
       continue;
@@ -260,7 +269,11 @@ function applyScope(
 
   // 1. Dupla negação ("nem" depois de outro marcador só coordena; "nenhum(a)" depois de
   //    outro marcador é concordância negativa do português: "sem nenhuma alteração").
-  const doubled = scope.some((item) => item.marker === "omission" || (item.marker === "negation" && !NEGATIVE_CONCORD.has(item.markerTerm ?? "")));
+  // L-7: locução de somente leitura no escopo é dupla negação ("não é somente leitura", "don't change
+  // nothing"), salvo quando a negação já tem objeto de alteração antes dela: aí é reforço
+  // ("sem alterações (somente leitura)", "without changes, read only").
+  const readOnlyDoubled = scope.some((item, index) => item.marker === "read-only" && !scope.slice(0, index).some((before) => before.marker === "quantifier" || before.marker === "alteration-noun" || before.marker === "alteration-verb" || before.vocab?.cls === "generic-verb"));
+  const doubled = readOnlyDoubled || scope.some((item) => item.marker === "omission" || (item.marker === "negation" && !NEGATIVE_CONCORD.has(item.markerTerm ?? "")));
   if (doubled) return "double-negation";
   // K5 (opção b): verbo de preservação ("sem quebrar os testes") pede esclarecimento.
   if (scope.some((item) => item.marker === "preservation")) return "ambiguous-negation";

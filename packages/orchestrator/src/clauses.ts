@@ -14,6 +14,7 @@ import {
   MARKERS,
   NEUTRAL_PHRASES,
   EN_NEGATABLE_AFTER_NO,
+  EN_NO_FILE_WORDS,
   NO_NEGATION_TOKEN,
   VOCABULARY,
   WEIGHTS,
@@ -184,6 +185,13 @@ export function prepareStream(stream: readonly StreamToken[], lang: Language): P
     const neutral = NEUTRAL_PHRASES.find((phrase) => phrase.every((word, offset) => stream[i + offset] === word));
     if (neutral) {
       i += neutral.length - 1;
+      continue;
+    }
+    if (token === "no" && EN_NO_FILE_WORDS.has(segmentFrom(stream, i + 1)[0] ?? "")) {
+      // L-7: "no files" → "zero files" (locução de somente leitura) em `en`; em `pt` e `mixed`,
+      // esclarecimento (`mixed-language`, como "no changes" em pt; L-5).
+      if (lang === "en") words.push("zero");
+      else mixedLanguage = true;
       continue;
     }
     if (token === "no") {

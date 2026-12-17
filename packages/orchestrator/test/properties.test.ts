@@ -21,7 +21,7 @@ describe("orquestrador: regras contra o catálogo", () => {
     assert.equal(catalog.length, 9);
     assert.deepEqual(validateRules(catalog), []);
     assert.equal(createOrchestrator(catalog).rulesVersion, RULES_VERSION);
-    assert.equal(RULES_VERSION, 3);
+    assert.equal(RULES_VERSION, 4);
   });
 
   it("agente ausente, agente inalcançável ou responsabilidade inexistente falham fechado na criação", () => {
@@ -150,5 +150,54 @@ describe("orquestrador: textos fixos e pureza", () => {
         assert.ok(target.startsWith("./") || target === "../../contracts/src/chat.ts", `${name}: importação ${target}`);
       }
     }
+  });
+});
+
+describe("L-7: locuções de somente leitura nunca geram plano de alteração (regras v4)", () => {
+  const RESTRICTIONS_PT = ["nada muda", "nada de alterações", "exclusivamente de leitura", "leitura apenas", "modo leitura", "0 alterações", "nada deve ser alterado", "somente leitura", "só leitura", "apenas leitura", "somente para leitura", "zero alterações", "zero mudanças", "zero modificações", "zero arquivos", "nenhum arquivo", "não altere nada", "sem alterações", "deixe tudo intacto", "mantenha tudo como está"];
+  const RESTRICTIONS_EN = ["nothing changes", "view only", "zero file changes", "keep everything as is", "no files", "no file changes", "nothing should change", "leave everything as is", "read only", "read-only", "readonly", "change nothing", "modify nothing", "touch nothing", "edit nothing", "zero changes", "zero edits", "no changes", "do not change anything", "leave everything unchanged", "keep everything intact"];
+  const CHANGES_PT = ["Corrija o bug", "Implemente o filtro", "Escreva testes", "Atualize a documentação", "Corrija o workflow do CI", "Refatore o login"];
+  const CHANGES_EN = ["Fix the bug", "Implement the filter", "Write tests", "Update the docs", "Fix the CI workflow", "Refactor the login"];
+  const REVIEWS_PT = ["Revise o código", "Analise o bug", "Analise a segurança do login"];
+  const REVIEWS_EN = ["Review the code", "Review the security of the login"];
+  const joins = (request: string, restriction: string): string[] => [
+    `${request}, ${restriction}.`,
+    `${request}. ${restriction[0]!.toUpperCase()}${restriction.slice(1)}.`,
+    `${restriction[0]!.toUpperCase()}${restriction.slice(1)}: ${request.toLowerCase()}.`,
+  ];
+  const combos = (requests: string[], restrictions: string[]): string[] => requests.flatMap((r) => restrictions.flatMap((x) => joins(r, x)));
+
+  it("pedido de alteração + restrição de leitura → esclarecimento, nunca plano", () => {
+    let checked = 0;
+    for (const text of [...combos(CHANGES_PT, RESTRICTIONS_PT), ...combos(CHANGES_EN, RESTRICTIONS_EN), ...combos(CHANGES_PT, ["read only", "readonly"])]) {
+      const result = routeMessage(text);
+      assert.equal(result.outcome, "clarification", text);
+      assert.equal(result.plan, null, text);
+      checked += 1;
+    }
+    assert.ok(checked >= 400, `combinações: ${checked}`);
+  });
+
+  it("pedido de leitura ou revisão + restrição de leitura → nunca plano de alteração; se houver plano, é análise com read-only", () => {
+    for (const text of [...combos(REVIEWS_PT, RESTRICTIONS_PT), ...combos(REVIEWS_EN, RESTRICTIONS_EN)]) {
+      const result = routeMessage(text);
+      // Revisão + restrição de leitura sempre gera plano (nunca esclarecimento por engano).
+      assert.notEqual(result.plan, null, text);
+      if (result.plan === null) continue;
+      assert.equal(result.plan.mode, "analysis", text);
+      assert.ok(result.plan.constraints.some((c) => c.kind === "read-only"), text);
+      assert.ok(result.plan.steps.every((s) => s.previewAction === "read"), text);
+    }
+  });
+
+  it("locução de somente leitura dentro de escopo negado → dupla negação", () => {
+    for (const text of ["Revise o código, não é somente leitura.", "Fix the bug, not read only.", "Don't change nothing, fix the bug.", "Corrija o bug, nunca zero alterações."]) {
+      assert.deepEqual([routeMessage(text).outcome, routeMessage(text).reason], ["clarification", "double-negation"], text);
+    }
+  });
+
+  it("toda locução de somente leitura é marcador do tipo read-only no vocabulário", () => {
+    const kinds = new Set(MARKERS.filter((m) => m.kind === "read-only").map((m) => m.term));
+    for (const term of ["somente leitura", "zero alteracao", "read only", "readonly", "zero changes", "change nothing"]) assert.ok(kinds.has(term), term);
   });
 });

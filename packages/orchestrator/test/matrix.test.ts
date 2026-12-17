@@ -20,7 +20,7 @@ describe("orquestrador: tabela E1–E19, T01–T42, X1–X24 e seção 4.1", () 
     it(`${id}: ${text}`, () => {
       const result = orchestrator.route(text);
       assert.deepEqual(summarize(result), expected);
-      assert.equal(result.rulesVersion, 3);
+      assert.equal(result.rulesVersion, 4);
       assert.equal(result.reason === null, result.outcome === "plan");
       if (result.plan) parsePlanDto(toPlanDto(result.plan, result.rulesVersion), AGENT_IDS);
     });

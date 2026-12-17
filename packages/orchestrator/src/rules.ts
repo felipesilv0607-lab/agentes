@@ -10,7 +10,7 @@
 
 import type { ConstraintKind, IntentId } from "../../contracts/src/chat.ts";
 
-export const RULES_VERSION = 3;
+export const RULES_VERSION = 4;
 
 export type VocabIntent = IntentId | "publish" | "governance";
 export type TermClass = "action-phrase" | "action" | "generic-verb" | "analysis-verb" | "topic-phrase" | "topic";
@@ -39,7 +39,7 @@ export interface VocabEntry {
   readonly objectRule: boolean;
 }
 
-export type MarkerKind = "negation" | "omission" | "exception" | "bare-exception" | "quantifier" | "alteration-noun" | "alteration-verb" | "preservation";
+export type MarkerKind = "negation" | "omission" | "exception" | "bare-exception" | "quantifier" | "alteration-noun" | "alteration-verb" | "preservation" | "read-only";
 
 export interface MarkerEntry {
   readonly pattern: readonly (readonly string[])[];
@@ -303,6 +303,35 @@ mark("alteration-verb", ["mexer", "tocar", "fazer", "change", "modify", "edit", 
 // K5 (opção b): verbos de preservação no escopo negado pedem esclarecimento.
 mark("preservation", ["quebrar|quebre|quebra|quebrem|quebrando", "afetar|afete|afeta|afetem|afetando", "impactar|impacte|impacta|impactem|impactando", "break|breaking", "affect|affecting", "impact|impacting"]);
 
+// Locuções de somente leitura (seção 13.5, L-7; regras v4): impõem `read-only` à mensagem inteira,
+// como "não altere nada". Com uma intenção de alteração afirmada → `incompatible-constraint`.
+// "read-only" e "read only" chegam como os mesmos dois tokens.
+mark("read-only", [
+  "somente|apenas|so|unicamente|exclusivamente leitura",
+  "somente|apenas|so|unicamente|exclusivamente para leitura",
+  "somente|apenas|so|unicamente|exclusivamente de leitura",
+  "leitura somente|apenas",
+  "modo leitura",
+  "zero|0 alteracao|alteracoes|mudanca|mudancas|modificacao|modificacoes|arquivo|arquivos|edicao|edicoes",
+  "nada deve|pode|devera|sera ser alterado|modificado|mudado|tocado",
+  "nada deve|pode|devera mudar|mudado|alterado|modificado",
+  "read only",
+  "readonly",
+  "zero|0 changes|change|edits|edit|modifications|modification|alterations|files|file|writes|write",
+  "change|modify|edit|touch|alter|update nothing",
+  "changes|modifies|edits|touches|alters nothing",
+  "leave|keep everything|all unchanged|untouched|intact",
+  "leave|keep everything|all as is",
+  "nothing should|must|will|may|can change",
+  "nothing changes",
+  "view only",
+  "nada muda|mudara",
+  "nada de alteracoes|alteracao|mudancas|mudanca|modificacoes|modificacao",
+  "nothing should|must|will|may|can be changed|modified|altered|touched|edited",
+  "deixe|deixar|mantenha|manter tudo intacto|inalterado",
+  "deixe|deixar|mantenha|manter tudo como esta",
+]);
+
 export const MARKERS: readonly MarkerEntry[] = Object.freeze(markers);
 
 /** Sentinela interna para `no` como marcador de negação em mensagem `en` (nunca casa com o vocabulário). */
@@ -326,6 +355,12 @@ const EN_FUNCTION_WORDS = ["the", "to", "and", "with", "for", "of", "please", "b
  * "no changes" em inglês (`mixed-language`), sem virar indicador de idioma: "changes" é
  * anglicismo comum em português técnico ("Revise as changes no código"; seção 13.5, L-5).
  */
+/**
+ * L-7 (seção 13.5): em mensagem `en`, "no files", "no file changes" e "no writes" equivalem a "zero files"
+ * (somente leitura). "no" em português ("no arquivo") nunca passa por aqui: só palavras inglesas.
+ */
+export const EN_NO_FILE_WORDS = new Set(["file", "files", "writes", "write"]);
+
 export const EN_NEGATABLE_AFTER_NO = new Set(["changes", "modifications", "modification", "edits", "alterations", "nothing", "anything"]);
 /** Não contam como indicador: ambíguas, empréstimos e nomes usados nas duas línguas. */
 const NEUTRAL_LANGUAGE_WORDS = new Set([
