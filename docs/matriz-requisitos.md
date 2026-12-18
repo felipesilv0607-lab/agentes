@@ -27,7 +27,7 @@ Estados: IMPLEMENTADO, TESTADO, VERIFICADO, DOCUMENTADO, PENDENTE, HIPÓTESE, BL
 | ID | Requisito | ADR | Componente | Estado | Teste | Resultado | Critério de aceitação | Pendência | Humana |
 |---|---|---|---|---|---|---|---|---|---|
 | RQ-20 | Fonte única de governança (G2) | 0005 | `packages/agent-catalog/src/governance.ts` | TESTADO | `governance.test.mjs` | OK | Motor e verificador iguais | Aceite G1 | Sim |
-| RQ-21 | Escrita por lista explícita para coordinator/developer (G3, 65 caminhos) | 0005 | catálogo, motor, verificador | VERIFICADO (ratificada) | script G3 (duas camadas) | 65/65; orquestrador negado | Nenhum caminho novo | — | — |
+| RQ-21 | Escrita por lista explícita para coordinator/developer (G3, 65 caminhos) | 0005 | catálogo, motor, verificador | VERIFICADO (ratificada) | script G3 (duas camadas) | 65/65 na árvore de `c595921`; **67/67** depois de `ef6ea92`, porque os dois documentos novos (`docs/plano-conclusao.md`, `docs/matriz-requisitos.md`) caem no glob `docs/**` já ratificado; globs, catálogo, governança e motor inalterados; orquestrador negado | Nenhum glob novo | Estes dois documentos são graváveis por coordinator/developer/documentation-engineer; movê-los para `docs/architecture/**` (governança) é decisão humana | Sim |
 | RQ-22 | `.github/**` restrito: violação sem concessão (G4) | 0005 | motor, `agent-scope-check.mjs` | TESTADO | `agent-scope-check.test.mjs` | OK | Código 1 sem concessão | Concessão por tarefa (A4) | 5B |
 | RQ-23 | `docs/architecture/**` como governança (G7) | 0005 | governança | IMPLEMENTADO | `governance.test.mjs` | OK | — | — | — |
 | RQ-24 | `.lfsconfig`/`.husky` na governança (G8) | 0005 | governança | TESTADO | 16 casos | OK | — | — | — |
