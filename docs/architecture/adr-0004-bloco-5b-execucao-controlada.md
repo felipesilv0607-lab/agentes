@@ -216,6 +216,7 @@ Revisão por subagente isolado e somente leitura, em 2026-12-17, sobre o rascunh
 | Z22 | Confirmação adicional do aprovador por **código de uso único exibido no terminal** | Diretriz | Requisito da rota de aprovação (R7, passo 5) |
 | Z23 | Orçamentos iniciais: **30 passos, 60 chamadas de ferramenta, 5 rodadas de sandbox, 30 minutos**; teto de tokens **pendente**, a definir com Z9 | Diretriz | Estouro → falha fechada, sem changeset |
 | Z24 | Destino: `%LOCALAPPDATA%\agentes\workspaces`, com validação de caminhos e limpeza segura; implementação exige autorização própria | Diretriz | SR-9 e SR-12 apontam para esse diretório |
+| Z19/Z24 (requisito, 2026-12-17) | O laço do agente **não tem permissão de escrita no workspace**; o diretório de workspaces é **acessível só ao usuário do runtime**. Motivo: V-I10 (ADR 0006), corrida com junction contra coleta por percurso do disco; a produção coleta só pelo tar (corrigido em `feat/block-5a`, commit `6424d68`). O tar de entrada deve vir dos objetos Git em memória, nunca do disco | Requisito arquitetural | Não autoriza implementar Execution Coordinator nem Tool Registry |
 
 **Ainda pendentes antes de reapresentar esta ADR para decisão final (ordem definida pela pessoa):**
 1. ADR 0005: G4 (código de saída do verificador), matriz G5, Z5 (escopo do qa), Z6 (concessão do devops), demais pendências e aceite (G1).
