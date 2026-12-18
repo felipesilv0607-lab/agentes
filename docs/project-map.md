@@ -69,6 +69,7 @@ Estado em 2026-12-16 (branch local `feat/block-5a`, sem push): Bloco 5A implemen
 | `packages/orchestrator/test/*.test.ts` | Matriz de casos e propriedades do orquestrador (`rulesVersion` 4) | Sim |
 | `apps/runtime/test/chat*.test.ts`, `eventStore.test.ts`, `forkBenchmark.test.ts` | Núcleo e rotas HTTP do chat, idempotência, concorrência, capacidade (A3), erros (A6), R-05, assinantes SSE | Sim |
 | `apps/runtime/test/ioBoundary.test.ts` | Fronteira de E/S do runtime (ADR 0005, G-05), pelo compilador do TypeScript: grafo de importações a partir de `apps/runtime/src`, símbolos do Node por arquivo, globais e propriedades de `process` em listas exatas, especificadores relativos em formato seguro, sem `import()`, declarações ambiente nem o nome `constructor` (exceto em contornos por chave calculada). Detector de mudanças acidentais e de contornos conhecidos, não barreira (limites na ADR) | Sim (pelo `npm test` do runtime) |
+| `apps/runtime/test/governanceCatalog.test.ts` | V-I10 no catálogo do runtime (ADR 0006, seção 8): leitura só de `agents.json` e `instructions/<id>.md`, sem link, junction, hardlink ou caminho fora da raiz; arquivo de governança | Sim (pelo `npm test` do runtime; ainda não executado no CI remoto) |
 | `apps/dashboard/scripts/check-bundle.mjs` | Bundles DEMO e PUBLICADO sem proxy local, loopback ou token; CSP | Sim (executado no CI remoto desde a run `49417035013`) |
 | `node scripts/generate-agent-adapters.mjs --check` | Paridade dos adaptadores e diferenças aprovadas | Sim |
 

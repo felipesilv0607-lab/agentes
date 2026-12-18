@@ -104,7 +104,7 @@ Saídas: `0` sem violações; `1` com violações; `2` diante de erro, estado n�
 - **falsos positivos possíveis no uso real** (tratados como violação ou erro até revisão humana): `fetch` automático de uma IDE (altera `refs/remotes`); extensões que escrevem em `.git/config`; arquivos temporários do Vite (`apps/dashboard/vite.config.ts.timestamp-*.mjs`) presentes durante um build; build ou testes executados durante a tarefa que gravem fora das exclusões técnicas; a configuração `safe.directory` global é ignorada, então um repositório de outro dono faz o verificador falhar (saída `2`);
 - o verificador só é válido a partir de um commit-base que já o contenha.
 
-Os testes do verificador (`scripts/agent-scope-check.test.mjs`) rodam no CI no job separado `scope-checker-tests` e, desde a revisão 2 da ADR 0005 (achado M3), também no passo de testes do job `verify-and-build`, que bloqueia a publicação. A execução no job `verify-and-build` ainda não foi observada no CI remoto.
+Os testes do verificador (`scripts/agent-scope-check.test.mjs`) rodam no CI no job separado `scope-checker-tests` (check obrigatório na proteção da `main`). A duplicata que a revisão 2 da ADR 0005 (achado M3) havia acrescentado ao job `verify-and-build` foi retirada por decisão humana de 2026-12-18; `scripts/governance.test.mjs` continua no `verify-and-build`. **Implementado localmente; ainda não observado no CI remoto.**
 
 **Papel do verificador na migração:** o `agent-scope-check` é uma ferramenta de **detecção auxiliar** para tarefas executadas no Codex. Ele **não** é barreira de segurança do runtime próprio e não receberá novas responsabilidades de proteção; a aplicação de permissões caberá ao Permission Engine (negação por padrão) e ao isolamento da Arquitetura B. O catálogo neutro (`packages/agent-catalog/**`) não está na lista de arquivos protegidos do verificador (ver ADR 0001, "Consequências e riscos").
 
@@ -258,9 +258,11 @@ npm run typecheck
 npm test
 ```
 
-O workflow de deploy executa essas verificações no job `verify-and-build` (o `agent-scope-check.test.mjs` roda também no job separado `scope-checker-tests`) e só publica, a partir da `main`, se todas passarem.
+O workflow de deploy executa essas verificações no job `verify-and-build` (o `agent-scope-check.test.mjs` roda no job separado `scope-checker-tests`). O artefato publicado é construído no job `build-pages-artifact` (P1, ADR 0005): runner novo, checkout limpo do mesmo commit, sem cache de dependências compartilhado e sem executar testes; ele só roda depois do `verify-and-build`, e o `deploy` depende dos dois. A publicação continua só a partir da `main`, se tudo passar. **Implementado localmente; ainda não executado no CI remoto.**
 
-**Governança pendente:** a `main` ainda não está protegida e não há verificações obrigatórias em Pull Requests. Uma alteração pode chegar à `main` sem verificação (ela não é publicada, mas fica na branch). O procedimento exato (pré-requisito de verificação em Pull Requests e ruleset `protect-main`) está em `docs/dashboard-risk-assessment.md`, seção "Governança do repositório".
+**Atualização de 2026-12-18:** o parágrafo seguinte é o registro original de 19/11/2026 e está **superado**: desde 2026-12-14 a `main` tem proteção de branch (Política A: PR, 1 aprovação, checks obrigatórios `verify-and-build` e `scope-checker-tests`, sem bypass de administrador; ver `docs/dashboard-risk-assessment.md`). `build-pages-artifact` **não** é check obrigatório; torná-lo obrigatório exige mudança humana na proteção.
+
+**Governança pendente (registro de 19/11/2026):** a `main` ainda não está protegida e não há verificações obrigatórias em Pull Requests. Uma alteração pode chegar à `main` sem verificação (ela não é publicada, mas fica na branch). O procedimento exato (pré-requisito de verificação em Pull Requests e ruleset `protect-main`) está em `docs/dashboard-risk-assessment.md`, seção "Governança do repositório".
 
 ### Caminho de validação do CI
 
@@ -268,9 +270,11 @@ O workflow executa em três eventos:
 
 | Evento | Jobs executados | Publica? |
 |---|---|---|
-| `push` na `main` | `verify-and-build`, `scope-checker-tests`, `deploy` | Sim, se a verificação passar e o commit ainda for o HEAD da `main` |
-| `pull_request` para a `main` | `verify-and-build`, `scope-checker-tests` | **Não**: o `deploy` é excluído explicitamente nesse evento |
-| `workflow_dispatch` | `verify-and-build`, `scope-checker-tests`; `deploy` só na `main` | Somente na `main` |
+| `push` na `main` | `verify-and-build`, `scope-checker-tests`, `build-pages-artifact`, `deploy` | Sim, se a verificação e o build do artefato passarem e o commit ainda for o HEAD da `main` |
+| `pull_request` para a `main` | `verify-and-build`, `scope-checker-tests`, `build-pages-artifact` (sem envio do artefato) | **Não**: o `deploy` é excluído explicitamente nesse evento |
+| `workflow_dispatch` | `verify-and-build`, `scope-checker-tests`, `build-pages-artifact`; `deploy` só na `main` | Somente na `main` |
+
+Desde P1 (2026-12-18, local, ainda não executado no CI remoto), a tabela acima inclui `build-pages-artifact`; as execuções remotas citadas abaixo são anteriores a essa mudança.
 
 Primeira validação remota feita por esse caminho: PR #1 (`feat/runtime-blocks-1-2` → `main`), run [`45249410602`](https://github.com/felipesilv0607-lab/agentes/actions/runs/45249410602), em 2026-11-23 19:29 UTC, concluída com sucesso: no CI Ubuntu, testes de `scripts/` 111/111 (0 falhas, 0 ignorados; inclusive os testes de link simbólico de arquivo, que só são ignorados na execução local no Windows, por falta de privilégio para criar symlinks), verificador de escopo 59/59 e runtime 62/62 (ambos com 0 falhas e 0 ignorados), paridade dos 10 adaptadores, typecheck, build, CSP e `npm audit` (0 vulnerabilidades) sem falhas; `deploy` e envio do artefato do Pages ignorados. Nada foi publicado.
 

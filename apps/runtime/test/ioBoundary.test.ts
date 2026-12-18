@@ -62,7 +62,11 @@ const ALLOWED_ROOTS = ["apps/runtime/src/", "packages/contracts/src/", "packages
 /** Símbolos importados de módulos do Node, por arquivo. `type X` = importação só de tipo; `default:x` = importação padrão. Conjunto exato. */
 const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = Object.freeze({
   "apps/runtime/src/app.ts": { "node:events": ["once"], "node:net": ["type AddressInfo"] },
-  "apps/runtime/src/catalog.ts": { "node:fs": ["lstatSync", "readFileSync", "readdirSync", "realpathSync"], "node:path": ["default:path"] },
+  // Catálogo (V-I10): leitura só de agents.json e instructions/<id>.md, por descritor, com conferência de links e identidade.
+  "apps/runtime/src/catalog.ts": {
+    "node:fs": ["closeSync", "fstatSync", "lstatSync", "openSync", "readSync", "readdirSync", "realpathSync", "type BigIntStats"],
+    "node:path": ["default:path"],
+  },
   "apps/runtime/src/chat/chatRoutes.ts": { "node:http": ["type IncomingMessage"] },
   "apps/runtime/src/chat/chatService.ts": { "node:crypto": ["randomUUID"] },
   "apps/runtime/src/chat/cursor.ts": { "node:crypto": ["createHmac", "randomBytes", "timingSafeEqual"] },
