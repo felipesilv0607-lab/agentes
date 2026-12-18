@@ -319,6 +319,24 @@ A ADR **continua proposta** (G1 pendente). Esta seção registra o estado de cad
 - **Revisão humana:** a `main` exige PR com 1 aprovação, checks `verify-and-build` e `scope-checker-tests`, sem bypass de administrador (Política A). Testes e scripts alterados só entram depois dessa revisão; não há revisor humano disponível além do autor (PR #1 bloqueada).
 - **Risco residual:** (1) um teste malicioso aprovado na revisão ainda roda com `contents: read` no runner de testes e pode tentar exfiltrar o que o runner vê (o repositório é público; não há segredos no job); (2) o artefato depende de dependências do lockfile e de arquivos de governança executados no build; (3) cache do npm no job de testes (escopo por ref no GitHub); (4) **armazenamento de artefatos compartilhado pela execução** (revisão independente de 2026-12-18, plausível, não provado): um teste malicioso no runner de testes com privilégio de administrador poderia obter o token de execução do runner e criar um artefato `github-pages` antes do envio legítimo (o envio falha por nome duplicado e nada é publicado: negação de serviço) ou, se o serviço permitir apagar artefatos entre jobs, trocá-lo antes do `deploy`. Mitigação parcial proposta, não implementada: hash do artefato como saída de `build-pages-artifact`, conferido no `deploy`; mitigação forte: workflow separado para publicação; (5) `build-pages-artifact` não é check obrigatório (exige mudança humana na proteção); (6) nenhum teste automatizado guarda a estrutura do workflow (proposta: teste estrutural em `scripts/governance.test.mjs`, não implementado); (7) nada disso foi executado no CI remoto. **L6 não foi aceito** e exige decisão humana específica depois de P1 verificado remotamente; Z5 (ampliar escrita do `qa-engineer`) continua bloqueado até lá.
 
+## 5C. Atualização de 2026-12-18 (dependência do dashboard e evidências)
+
+A ADR **continua proposta** (G1 pendente); nada desta seção é aceite. Registra fatos posteriores à seção 5B.
+
+| Item | Estado | Evidência |
+|---|---|---|
+| Vite 6.4.5 → **6.4.6** (`apps/dashboard`) | **IMPLEMENTADO e TESTADO** localmente (autorização humana de 2026-12-18), commit local `c595921` | Só `apps/dashboard/package.json` (`^6.0.0` → `^6.4.6`) e a entrada `node_modules/vite` do `package-lock.json`; dependências do Vite 6.4.6 idênticas às da 6.4.5 (nenhuma transitiva mudou); `integrity` do lock igual ao do registro; `npm ci --offline` limpo |
+| GHSA-p4f5-76q4-ffq7 (crítica; servidor de desenvolvimento do Vite exposto em rede) | **Eliminada localmente** | `npm audit`: 0 vulnerabilidades no dashboard e no runtime. Exposição antes da correção: servidor de desenvolvimento só em loopback por padrão e o modo runtime recusa `--host`; o artefato publicado é estático. O passo "Dependency audit" do CI remoto **teria falhado** sem a correção |
+| Réplica local do CI | **TESTADO** (23/23) sobre `c595921` | 19 etapas do `verify-and-build` + 4 de `build-pages-artifact` simulado em extração nova: scripts 166 aprovados + 2 pulados; scope-check 61; orquestrador 284; runtime 220 + 1 pulado; publisher 30; dashboard 77; typechecks, builds DEMO e PUBLICADO, CSP e `check-bundle`. Desvio da réplica: `node_modules` copiado em vez de `npm ci`, sem `npm audit` (rodado à parte) |
+| `test:sandbox` (política da ADR 0006) | **TESTADO** 13/13 | 2026-12-18T23:36:14Z, Docker 29.9.2, imagem fixada por digest, sem pull |
+| G3 | **RATIFICADA** (5B); reverificada após `c595921`: 65/65 nas duas camadas, orquestrador negado | Script de verificação com o Permission Engine e o verificador reais |
+| M3 e P1 | **IMPLEMENTADOS localmente** (`a1b12ba`); **NÃO VERIFICADOS REMOTAMENTE** | A última execução remota do workflow é de 2026-12-15 (PR #1, anterior a M3/P1) |
+| G5, Z5, L6 | **PENDENTES** (sem mudança; ver 5B) | — |
+
+**Riscos residuais (sem mudança de estado):** corrida de três trocas no catálogo (Baixa; ADR 0006, seção 8); armazenamento de artefatos compartilhado pela execução do CI (plausível; 5B); `build-pages-artifact` não é check obrigatório; nenhum teste automatizado guarda a estrutura do workflow; leitura ampla dos nove agentes (G5).
+
+**Pendências de validação no CI remoto:** M3, P1 (job graph, envio do artefato só fora de `pull_request`, `deploy-pages` encontrando o artefato de outro job), `npm audit` com o Vite 6.4.6 no Ubuntu, testes de link simbólico de arquivo (pulados no Windows) e o arquivo novo `governanceCatalog.test.ts` em Linux. Dependem de revisor humano e de autorização de push.
+
 ## 6. Testes previstos quando aprovado
 
 - Para cada categoria de caminho (governança, configuração, segredo, contrato, CI, código, teste, documentação, fora da árvore): casos positivos e negativos por agente, inclusive caixa, nomes curtos, `:`, ponto final e Unicode.
