@@ -243,6 +243,13 @@ Revisão por subagente isolado e somente leitura, em 2026-12-17, sobre o rascunh
 
 Pendências antes de reapresentar esta ADR: aceite das ADRs 0005 (G1) e 0006; G5, Z5 e L6; P1 verificado remotamente; correção da dependência do Vite; depois Z1, Z8–Z12 e o teto de tokens de Z23.
 
+**Atualização de 2026-12-18 (posterior à tabela acima; a linha "Dependências" fica como registro):**
+- **Vite atualizado para 6.4.6** em `apps/dashboard` (autorização humana), commit local `c595921` em `feat/block-5a`: GHSA-p4f5-76q4-ffq7 **eliminada localmente**; `npm audit` com 0 vulnerabilidades no dashboard e no runtime; só `package.json` e a entrada do Vite no lock mudaram.
+- Evidências locais sobre `c595921`: réplica do CI **23/23** (scripts 166 + 2 pulados, scope-check 61, orquestrador 284, runtime 220 + 1 pulado, publisher 30, dashboard 77, builds, CSP e `check-bundle`); `test:sandbox` **13/13** (Docker 29.9.2, imagem por digest); G3 65/65 nas duas camadas. Registro completo: ADR 0005, seção 5C (commit `33168b0`).
+- M3 e P1: implementados localmente, **não verificados no CI remoto** (última execução remota: 2026-12-15, anterior a eles).
+- Continuam pendentes: G5, Z5 e L6 (L6 não aceito); riscos residuais da ADR 0005 (5B/5C) e da ADR 0006 (seção 8).
+- Pendências atualizadas antes de reapresentar esta ADR: aceite das ADRs 0005 (G1) e 0006; G5, Z5 e L6; M3/P1 verificados remotamente (exige revisor humano e autorização de push); depois Z1, Z8–Z12 e o teto de tokens de Z23. **Nada disto autoriza implementação.**
+
 ## Anexo A — Revisão 1 (2026-12-14), texto integral preservado
 
 Origem: `4261e32:docs/architecture/adr-0004-bloco-5b-execucao-controlada.md` (blob `fb2cedf2a61454941dc4d57a8d26257230c53801`). Mantido como registro histórico; **substituído** pelas seções R1–R8 onde divergir.
