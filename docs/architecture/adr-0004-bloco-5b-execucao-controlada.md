@@ -25,7 +25,7 @@ Legenda: **[IMPL]** existe com testes; **[PARCIAL]**; **[PROP]** proposto, sem c
 | 5A (chat, orquestrador, Task Manager) | Não implementada | **Implementada e testada localmente**; ADR 0003 aceita (H5); aguarda revisão humana da PR |
 | A-M3/R-01: fonte única de governança | Três listas divergentes | **[IMPL]** `packages/agent-catalog/src/governance.ts` (ADR 0005, G2), lido como dado pelo verificador e importado pelo motor. A ADR 0005 continua **proposta** |
 | R-02: leitura | Permitida por padrão | **[PARCIAL]** O universo de leitura é a árvore Git do commit-base, no Workspace Manager, mais `readDeny` ampliada. `readScope` por papel **não existe** |
-| R-03: links e TOCTOU | Aberto | **[PARCIAL]**: tratado por construção **no caminho do contêiner** (exportação pelos objetos Git, transporte por tar, leitor estrito, coleta com `lstat`/`fstat`; ADR 0006). **Reaberto pela A1**: as ferramentas de arquivo escreveriam no workspace do host (Windows). Requisitos em SR-9 a SR-12 |
+| R-03: links e TOCTOU | Aberto | **[PARCIAL]**: tratado por construção **no caminho do contêiner** (exportação pelos objetos Git, transporte por tar, leitor estrito, coleta com `lstat`/`fstat`; ADR 0006). *(Atualizado em 2026-12-18: a coleta no host saiu da produção, que coleta só pelo tar (`6424d68`); a leitura do catálogo pelo runtime foi restringida (V-I10/R-06, `a1b12ba`). Ver R10.)* **Reaberto pela A1**: as ferramentas de arquivo escreveriam no workspace do host (Windows). Requisitos em SR-9 a SR-12 |
 | Approval Service | Não existe | **[IMPL]** unidade, sem rota (ADR 0006, D11): uso único, 15 min, hash canônico, aprovador autodeclarado |
 | Workspace Manager, Collector e Validator | Não existem | **[IMPL]**, sem chamador (D9, D10) |
 | Sandbox Runner | Não existe | **[IMPL] desativado**: Docker Desktop/WSL 2, sem rede e sem montagem do host, tar com nonce, chamadas assíncronas com tempo-limite. `test:sandbox` 13/13 no ambiente real |
@@ -115,7 +115,7 @@ Hoje `.github/**` é sempre negado, e o `devops-engineer` tem escrita efetiva **
 - a concessão vem só do registro de aprovação **já consumido** (`ApprovalRequest.restrictedGrants`), nunca de quem chama `evaluate` nem de argumento do modelo;
 - os globs concedidos são caminhos literais ou globs fechados contidos em `writeScope ∩ restrictedWrite`, validados na aprovação;
 - o changeset com caminho restrito exige registro de revisão de segurança **humana** antes da aplicação (revisão por agente não conta);
-- a divergência com o verificador legado (código de saída 0 com `securityReview`; ADR 0005, G4) continua pendente e é decidida junto.
+- a divergência com o verificador legado (código de saída 0 com `securityReview`; ADR 0005, G4) continua pendente e é decidida junto. *(Atualizado em 2026-12-18: decidida e implementada em `6424d68`: sem concessão = violação, código 1; código 3 reservado até existir concessão consumida no snapshot. A concessão por tarefa continua [PROP]. Ver R10.)*
 
 **Decisão: Z6** (atualizada).
 
@@ -218,10 +218,30 @@ Revisão por subagente isolado e somente leitura, em 2026-12-17, sobre o rascunh
 | Z24 | Destino: `%LOCALAPPDATA%\agentes\workspaces`, com validação de caminhos e limpeza segura; implementação exige autorização própria | Diretriz | SR-9 e SR-12 apontam para esse diretório |
 | Z19/Z24 (requisito, 2026-12-17) | O laço do agente **não tem permissão de escrita no workspace**; o diretório de workspaces é **acessível só ao usuário do runtime**. Motivo: V-I10 (ADR 0006), corrida com junction contra coleta por percurso do disco; a produção coleta só pelo tar (corrigido em `feat/block-5a`, commit `6424d68`). O tar de entrada deve vir dos objetos Git em memória, nunca do disco | Requisito arquitetural | Não autoriza implementar Execution Coordinator nem Tool Registry |
 
-**Ainda pendentes antes de reapresentar esta ADR para decisão final (ordem definida pela pessoa):**
+**Ainda pendentes antes de reapresentar esta ADR para decisão final (ordem definida pela pessoa; situação de 2026-12-18 em R10):**
 1. ADR 0005: G4 (código de saída do verificador), matriz G5, Z5 (escopo do qa), Z6 (concessão do devops), demais pendências e aceite (G1).
 2. ADR 0006: lacunas de teste, política de CI para `test:sandbox`, decisões de imagem, aceite.
 3. Depois: Z1 (aceite desta ADR), Z8–Z12 e o teto de tokens de Z23.
+
+## R10. Atualização de referências (2026-12-18)
+
+**A ADR continua proposta e não aceita** (Z1 pendente). Esta seção só atualiza referências ao que foi realmente implementado em `feat/block-5a` (commits locais, sem push). **Nada aqui autoriza** Tool Registry, Execution Coordinator, rotas de aprovação, execução real, provedores externos ou execução de comandos; as diretrizes Z13–Z24 continuam diretrizes.
+
+| Item | Situação em 2026-12-18 | Onde |
+|---|---|---|
+| G4 / divergência do verificador (A4, Z6) | **[IMPL]** sem concessão = violação (código 1); código 3 reservado e inalcançável; snapshot com `grants` recusado. Concessão por tarefa (A4) continua **[PROP]**; `devops-engineer` segue sem escrita efetiva | `6424d68`; ADR 0005, 5A/5B |
+| G8 | **[IMPL]** `**/.lfsconfig` e `**/.husky/**` na governança | `6424d68` |
+| G3 | **Ratificada documentalmente** (65 caminhos para `coordinator` e `developer`, iguais nas duas camadas; `packages/orchestrator/**` negado nas duas, inclusive arquivos novos) | ADR 0005, 5B |
+| G5 (= Z17) | **Pendente**; nada alterado em `readScope`, catálogo, adaptadores ou Permission Engine | ADR 0005, 5B |
+| Z5 / L6 | **Pendentes**; L6 não aceito. Pré-requisito novo: P1 verificado no CI remoto | ADR 0005, 5B |
+| M3 e P1 (CI) | **[IMPL] localmente, não verificados remotamente**: duplicata do teste do verificador retirada do `verify-and-build`; artefato publicado construído em `build-pages-artifact` (runner novo, checkout limpo, sem cache, sem testes); `deploy` depende dos dois | `a1b12ba`; ADR 0005, 5B |
+| P2 (CODEOWNERS) | Proposta documental; **não aplicada** (um único revisor humano, que é o autor) | ADR 0005, 5B |
+| R-03 / V-I10 | Produção coleta só pelo tar (`6424d68`); leitura do catálogo restrita, hardlink recusado (`a1b12ba`); corrida residual de três trocas registrada como Baixa | ADR 0006, seções 4, 5 e 8 |
+| SR-5 / I18–I20, SR-2 / I27, SR-6 / I28, I29 | **Bloqueios de liberação** (ADR 0006, seção 8); só a remoção de órfãos na inicialização está testada | ADR 0006, seção 8 |
+| SR-7 (`test:sandbox`) | Política documentada; última execução 13/13 em 2026-12-18 (Docker 29.9.2, imagem por digest) | ADR 0006, seção 8 |
+| Dependências | `npm audit` do dashboard acusa vulnerabilidade **crítica** no Vite 6.4.5 (GHSA-p4f5-76q4-ffq7, servidor de desenvolvimento exposto em rede; correção em 6.4.6). Atualização **não autorizada** nesta etapa; o passo de auditoria do CI falharia | Decisão humana pendente |
+
+Pendências antes de reapresentar esta ADR: aceite das ADRs 0005 (G1) e 0006; G5, Z5 e L6; P1 verificado remotamente; correção da dependência do Vite; depois Z1, Z8–Z12 e o teto de tokens de Z23.
 
 ## Anexo A — Revisão 1 (2026-12-14), texto integral preservado
 
