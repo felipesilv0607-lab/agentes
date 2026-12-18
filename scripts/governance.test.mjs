@@ -17,7 +17,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CATALOG_PATH, CHECKER_PATH, GOVERNANCE_FILE, PROTECTED_PATHS, ScopeCheckError, checkScope, effectiveProtectedPaths, parseGovernanceSource } from "./agent-scope-check.mjs";
+import { CATALOG_PATH, CHECKER_PATH, GOVERNANCE_FILE, PROTECTED_PATHS, ScopeCheckError, checkScope, effectiveProtectedPaths, globToRegExp, parseGovernanceSource } from "./agent-scope-check.mjs";
+import { compileScope as engineCompileScope } from "../apps/runtime/src/permissions/paths.ts";
 import * as governance from "../packages/agent-catalog/src/governance.ts";
 import { createPermissionEngine, GOVERNANCE_GLOBS, READ_DENY_GLOBS, RESTRICTED_WRITE_GLOBS } from "../apps/runtime/src/permissions/engine.ts";
 import { loadRuntimeCatalog } from "../apps/runtime/src/catalog.ts";
@@ -160,13 +161,49 @@ test("achados M1, M2 e L1 da revisão: dependências, orquestrador e instruçõe
   }
 });
 
-test("achados L2 e L3: caminho restrito exige revisão de segurança no verificador; sem listas o verificador falha fechado", () => {
+test("G4 (decisão de 2026-12-17), L2 e L3: caminho restrito sem concessão é violação no verificador, como no motor; sem listas o verificador falha fechado", () => {
   const catalog = loadRuntimeCatalog(ROOT);
   const devops = catalog.agents.find((entry) => entry.id === "devops-engineer");
   const protectedPaths = effectiveProtectedPaths(GOVERNANCE_GLOBS);
-  const result = checkScope({ agent: devops, changes: [{ path: ".github/workflows/ci.yml", source: "árvore de trabalho" }], protectedPaths, restrictedPaths: [...RESTRICTED_WRITE_GLOBS] });
-  assert.deepEqual(result.violations, []);
-  assert.deepEqual(result.securityReview.map((item) => item.path), [".github/workflows/ci.yml"]);
+  const restricted = [".github/workflows/ci.yml", ".GitHub/Workflows/CI.yml"];
+  const result = checkScope({ agent: devops, changes: restricted.map((file) => ({ path: file, source: "árvore de trabalho" })), protectedPaths, restrictedPaths: [...RESTRICTED_WRITE_GLOBS] });
+  assert.deepEqual(result.violations.map((item) => item.path), restricted);
+  for (const item of result.violations) assert.match(item.reason, /restrito|maiúsculas/);
+  assert.match(result.violations[0].reason, /caminho restrito sem concessão consumida/);
+  assert.equal("securityReview" in result, false, "sem lista de revisão: não há concessão que a produza");
+  // Motor e verificador concordam: o Permission Engine nega o mesmo caminho.
+  const engine = createPermissionEngine(catalog.agents, { isolationEnabled: true });
+  assert.equal(engine.evaluate("devops-engineer", { kind: "write", path: restricted[0], target: "isolated-workspace" }).allowed, false);
   assert.throws(() => checkScope({ agent: devops, changes: [] }), ScopeCheckError);
   assert.throws(() => checkScope({ agent: devops, changes: [], protectedPaths }), ScopeCheckError);
+});
+
+// G8 (decisão humana de 2026-12-17): `.lfsconfig` pode redirecionar downloads do Git LFS e `.husky/`
+// contém ganchos instalados por `prepare`. Os 16 casos apresentados à pessoa são a regressão, nos
+// DOIS casadores (Permission Engine e verificador de escopo), sobre a lista real da fonte única.
+const G8_CASES = [
+  [".lfsconfig", true], ["apps/dashboard/.lfsconfig", true], [".LFSConfig", true], ["docs/x/.lfsconfig", true],
+  [".lfsconfig.bak", false], ["x.lfsconfig", false], [".lfsconfig/x", false], ["docs/lfsconfig.md", false],
+  [".husky/pre-commit", true], [".husky/_/husky.sh", true], ["apps/dashboard/.husky/pre-push", true], [".HUSKY/pre-commit", true],
+  [".husky", false], ["husky/pre-commit", false], ["docs/.huskyrc", false], ["x.husky/pre-commit", false],
+];
+
+test("G8: **/.lfsconfig e **/.husky/** são governança, com o mesmo resultado no motor e no verificador (16 casos)", () => {
+  assert.ok(GOVERNANCE_GLOBS.includes("**/.lfsconfig") && GOVERNANCE_GLOBS.includes("**/.husky/**"));
+  const engineMatch = engineCompileScope(GOVERNANCE_GLOBS, true);
+  const checkerGlobs = effectiveProtectedPaths(parseGovernanceSource(readFileSync(path.join(ROOT, GOVERNANCE_FILE), "utf8")).governance);
+  const checkerMatch = (p) => checkerGlobs.some((glob) => globToRegExp(glob, { ignoreCase: true }).test(p));
+  for (const [file, expected] of G8_CASES) {
+    assert.equal(engineMatch(file), expected, `motor: ${file}`);
+    assert.equal(checkerMatch(file), expected, `verificador: ${file}`);
+  }
+  // Ponta a ponta: um escritor com o caminho no escopo é negado pela regra de governança.
+  const engine = createPermissionEngine(loadRuntimeCatalog(ROOT).agents, { isolationEnabled: true });
+  for (const file of ["apps/dashboard/src/.lfsconfig", "apps/dashboard/src/.husky/pre-commit", "docs/.husky/x"]) {
+    const decision = engine.evaluate("developer", { kind: "write", path: file, target: "isolated-workspace" });
+    assert.equal(decision.allowed, false, file);
+    assert.equal(decision.rule, "governance-path", file);
+  }
+  const violations = checkScope({ agent: loadRuntimeCatalog(ROOT).agents.find((a) => a.id === "developer"), changes: [{ path: "docs/.husky/x", source: "árvore de trabalho" }], protectedPaths: checkerGlobs, restrictedPaths: [...RESTRICTED_WRITE_GLOBS] }).violations;
+  assert.match(violations[0].reason, /governança/);
 });

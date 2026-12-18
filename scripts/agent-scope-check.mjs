@@ -51,6 +51,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const EXIT_OK = 0;
 export const EXIT_VIOLATION = 1;
 export const EXIT_ERROR = 2;
+/**
+ * RESERVADO (ADR 0005, G4, decisão humana de 2026-12-17): alteração em caminho
+ * restrito com concessão válida, registrada e CONSUMIDA, que ainda exige revisão
+ * de segurança humana. Nenhum caminho o produz enquanto a concessão por tarefa
+ * (ADR 0004, A4) não existir: hoje toda alteração em caminho restrito é violação
+ * (`EXIT_VIOLATION`) e um snapshot com o campo `grants` é recusado.
+ */
+export const EXIT_GRANTED_REVIEW = 3;
 export const SNAPSHOT_VERSION = 3;
 
 export const CATALOG_PATH = "apps/dashboard/src/data/agentCatalog.ts";
@@ -140,6 +148,9 @@ export function parseGovernanceSource(source) {
 
 /** Lista efetiva de caminhos protegidos: piso fixo ∪ governança do commit-base. */
 export const effectiveProtectedPaths = (governance) => [...new Set([...PROTECTED_PATHS, ...governance])];
+/** Piso fixo de caminhos restritos (G4): vale mesmo que a lista do commit-base o omita. */
+export const RESTRICTED_FLOOR = [".github/**"];
+export const effectiveRestrictedPaths = (restricted) => [...new Set([...RESTRICTED_FLOOR, ...restricted])];
 
 /** Diretórios recriáveis não inventariados (somente nestes caminhos exatos). */
 // apps/runtime/node_modules: instalado pelo CI (`npm ci --ignore-scripts`); sem ele na lista, a governança
@@ -655,6 +666,8 @@ export function readSnapshot({ file, expectedSha256, agentId }) {
   if (!Array.isArray(snapshot.writeScope) || typeof snapshot.root !== "string") throw new ScopeCheckError("snapshot incompleto");
   if (!Array.isArray(snapshot.protectedPaths) || snapshot.protectedPaths.some((glob) => typeof glob !== "string")) throw new ScopeCheckError("snapshot sem lista de governança");
   if (!Array.isArray(snapshot.restrictedPaths) || snapshot.restrictedPaths.some((glob) => typeof glob !== "string")) throw new ScopeCheckError("snapshot sem lista de caminhos restritos");
+  // G4: concessões ainda não existem (A4). Um snapshot que traga `grants` é recusado: falha fechada, nunca código 3.
+  if (Object.hasOwn(snapshot, "grants")) throw new ScopeCheckError("snapshot com concessões (grants) não suportado: nenhuma concessão consumida pode ser registrada antes da ADR 0004 (A4)");
   return snapshot;
 }
 
@@ -663,8 +676,7 @@ export function checkScope({ agent, changes, symlinkSegmentOf = () => null, prot
   if (!agent || !Array.isArray(agent.writeScope)) throw new ScopeCheckError("agente sem writeScope definido");
   // Sem padrão: omitir as listas do commit-base falharia aberto (achado L3).
   if (!Array.isArray(protectedPaths) || !Array.isArray(restrictedPaths)) throw new ScopeCheckError("listas de governança do commit-base ausentes");
-  const isRestricted = compileScope(restrictedPaths, { ignoreCase: true });
-  const securityReview = [];
+  const isRestricted = compileScope(effectiveRestrictedPaths(restrictedPaths), { ignoreCase: true });
   const inScope = compileScope(agent.writeScope);
   const inScopeIgnoringCase = compileScope(agent.writeScope, { ignoreCase: true });
   const allProtected = effectiveProtectedPaths(protectedPaths);
@@ -703,8 +715,9 @@ export function checkScope({ agent, changes, symlinkSegmentOf = () => null, prot
       continue;
     }
     if (inScope(change.path)) {
-      // Caminho restrito (ex.: .github/**): aceito no escopo, mas a revisão de segurança é obrigatória.
-      if (isRestricted(change.path)) securityReview.push({ path: change.path, source: where });
+      // G4 (decisão humana de 2026-12-17): caminho restrito (ex.: .github/**) sem concessão consumida é violação,
+      // como no Permission Engine. Concessões ainda não existem (A4); ver EXIT_GRANTED_REVIEW.
+      if (isRestricted(change.path)) add("caminho restrito sem concessão consumida da tarefa aprovada; exige concessão explícita e revisão de segurança humana (ADR 0005, G4)");
       continue;
     }
     add(
@@ -713,7 +726,7 @@ export function checkScope({ agent, changes, symlinkSegmentOf = () => null, prot
         : "fora do escopo de escrita",
     );
   }
-  return { violations, securityReview, checked: seen.size };
+  return { violations, checked: seen.size };
 }
 
 /**
@@ -845,7 +858,6 @@ export async function main(argv = process.argv.slice(2), { cwd = process.cwd(), 
       out.log(`Agente: ${agent.id} (${agent.accessMode}) | escopo (commit-base): ${agent.writeScope.length ? agent.writeScope.join(", ") : "nenhum (somente leitura)"}`);
       out.log(`Base: ${snapshot.base} | HEAD: ${head ?? "não verificado"} | alterações verificadas: ${result.checked}`);
       for (const v of result.violations) out.log(`VIOLAÇÃO: ${v.path} [${v.source}] — ${v.reason}`);
-      for (const r of result.securityReview) out.log(`REVISÃO DE SEGURANÇA OBRIGATÓRIA: ${r.path} [${r.source}] — caminho restrito; exige autorização da tarefa e revisão de segurança antes de qualquer merge`);
       for (const w of warnings) out.log(`AVISO: ${w}`);
       out.log(result.violations.length ? `RESULTADO: ${result.violations.length} violação(ões)` : "RESULTADO: nenhuma violação");
       out.log("Aviso: este verificador detecta alterações fora do escopo; ele não impede tecnicamente a escrita.");

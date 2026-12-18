@@ -12,26 +12,42 @@
  * nome) enquanto o coletor percorre a árvore.
  *
  * Resultado em 2026-12-17 (Windows 11, NTFS, Node 24.15): VULNERABILIDADE
- * CONFIRMADA (V-I10). O coletor confere o arquivo final (`lstat` + `fstat`, mesmo
- * inode), mas percorre os diretórios por caminho: trocar um diretório
- * INTERMEDIÁRIO entre o `lstat` dele e o `readdir`/`open` faz o conteúdo de fora
- * entrar no changeset como alteração legítima, sem nenhuma violação (23 em
- * 20.024 coletas na sonda). Exige um processo do host que escreva no workspace
- * (o agente não roda no host na A1). A correção depende de autorização: por isso
- * a verificação de ausência de vazamento está marcada como `todo`.
+ * CONFIRMADA (V-I10). A coleta no host conferia o arquivo final (`lstat` +
+ * `fstat`, mesmo inode), mas percorria os diretórios por caminho: trocar um
+ * diretório INTERMEDIÁRIO entre o `lstat` dele e o `readdir`/`open` fazia o
+ * conteúdo de fora entrar no changeset como alteração legítima, sem violação.
+ *
+ * CORREÇÃO (autorizada em 2026-12-17, opção A): a coleta no host saiu do código
+ * de produção; existe só como auxiliar de teste (`sandboxHostCollector.ts`). A
+ * produção coleta exclusivamente a saída do Sandbox Runner pelo leitor de tar
+ * estrito. Esta suíte: (1) EXIGE que a corrida continue reproduzindo o vazamento
+ * contra o auxiliar de teste (prova de que ele NÃO pode voltar à produção); (2)
+ * confere ESTRUTURALMENTE que o caminho de produção não lê o disco do host
+ * (`changeset.ts` e `tar.ts` sem `node:fs`; `collectChangesetFromTar` recebe
+ * bytes já lidos). A garantia vem dessa construção e das guardas estáticas
+ * (`ioBoundary.test.ts`, `workspace.test.ts`), não de uma contagem dinâmica.
  */
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { collectChangeset } from "../src/workspace/changeset.ts";
+import { loadRuntimeCatalog } from "../src/catalog.ts";
+import { DEFAULT_REPO_ROOT } from "../src/config.ts";
+import { createPermissionEngine } from "../src/permissions/engine.ts";
+import { readTar, writeTar } from "../src/sandbox/tar.ts";
+import { collectChangesetFromTar, validateChangeset } from "../src/workspace/changeset.ts";
+import type { Changeset } from "../src/workspace/changeset.ts";
 import { removeTree } from "../src/workspace/workspaceManager.ts";
 import type { Workspace } from "../src/workspace/workspaceManager.ts";
+import { collectChangesetFromHostForTests as collectChangeset } from "./sandboxHostCollector.ts";
+
+const engine = createPermissionEngine(loadRuntimeCatalog(DEFAULT_REPO_ROOT).agents, { isolationEnabled: true });
+const READ_LIMITS = { maxEntries: 100, maxFileBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024 };
 
 const RACE_MS = 8_000;
 const OUTSIDE_MARK = "CONTEUDO-DE-FORA-DO-WORKSPACE";
@@ -88,7 +104,7 @@ function race(): Promise<RaceResult> {
           entries: [{ path: "docs/a.md", sha256: createHash("sha256").update("documento\n").digest("hex"), size: 10, executable: false }],
         },
       } satisfies Workspace;
-      const leaked = (changeset: ReturnType<typeof collectChangeset>): boolean =>
+      const leaked = (changeset: Changeset): boolean =>
         changeset.changes.some((change) => change.content !== null && change.content.toString("utf8").includes(OUTSIDE_MARK));
 
       // Controle positivo: se o conteúdo de fora estiver em docs/, o detector o encontra.
@@ -131,20 +147,26 @@ function race(): Promise<RaceResult> {
   return cached;
 }
 
-test("I10 (corrida real): a troca de diretório por junction é exercida e o coletor só falha fechado (exceção de E/S) ou devolve changeset", async () => {
+test("I10 (corrida real) contra o AUXILIAR de teste: a troca de diretório por junction é exercida (reprodução de V-I10 mantida)", async () => {
   const result = await race();
   console.log(`I10: ${JSON.stringify(result)}`);
   assert.equal(result.positiveControl, true, "controle positivo: o detector enxerga o conteúdo de fora");
   assert.ok(result.swaps > 0, "o corredor completou trocas");
   assert.ok(result.linkViolations > 0, "a corrida foi observada (junction no lugar de docs)");
   for (const code of Object.keys(result.thrown)) assert.ok(["ENOENT", "EBUSY", "EPERM"].includes(code), `exceção inesperada: ${code}`);
+  // Reprodução EXIGIDA: se o auxiliar deixar de vazar, a suíte perde a prova e precisa ser revista.
+  assert.ok(result.leaksWithoutViolation > 0, "a corrida deve continuar reproduzindo V-I10 contra o auxiliar de teste");
 });
 
-test(
-  "I10: nenhum changeset SEM violação traz conteúdo de fora do workspace",
-  { todo: "V-I10 confirmada em 2026-12-17: troca de diretório intermediário vaza conteúdo de fora sem violação; correção pendente de autorização humana" },
-  async () => {
-    const result = await race();
-    assert.equal(result.leaksWithoutViolation, 0);
-  },
-);
+test("V-I10 corrigida (estrutural): o caminho de produção não lê o disco do host", () => {
+  const runtimeRoot = path.join(DEFAULT_REPO_ROOT, "apps", "runtime", "src");
+  for (const rel of [["workspace", "changeset.ts"], ["sandbox", "tar.ts"]]) {
+    const source = readFileSync(path.join(runtimeRoot, ...rel), "utf8");
+    assert.doesNotMatch(source, /from\s+["'](node:)?fs(\/promises)?["']/, `${rel.join("/")} não importa fs`);
+  }
+  // A coleta de produção recebe bytes já lidos pelo leitor estrito (manifesto + resultado do tar), nunca um caminho.
+  assert.equal(collectChangesetFromTar.length, 2);
+  const output = readTar(writeTar([{ path: "docs/a.md", data: Buffer.from("alterado\n"), executable: false }]), READ_LIMITS);
+  const manifest = { baseCommit: "0".repeat(40), agentId: "developer", excluded: [], entries: [] };
+  assert.equal(validateChangeset(collectChangesetFromTar(manifest, output), engine).ok, true);
+});

@@ -1,11 +1,18 @@
 /**
  * Changeset Collector e Validator (ADR 0004, S7/S8/S10/S12; ADR 0005, P4.3).
  *
- * Coleta: FORA do agente e só depois que ele parou. Percorre o workspace com
- * `lstat` (nunca segue links) e recusa link simbólico, junction, hardlink
- * (`nlink > 1`), arquivo especial e nome inseguro. Cada arquivo é aberto e
- * conferido por `fstat` contra o `lstat` (mesmo dispositivo e inode): uma troca
- * durante a coleta é recusada. Qualquer recusa invalida o changeset inteiro.
+ * Coleta: FORA do agente e só depois que ele parou, EXCLUSIVAMENTE a partir da
+ * saída do Sandbox Runner já lida pelo leitor de tar estrito
+ * (`collectChangesetFromTar`). Este módulo não lê o sistema de arquivos.
+ *
+ * V-I10 (corrigida em 2026-12-17, decisão humana): a antiga coleta que percorria
+ * o workspace NO HOST (`collectChangeset`) aceitava conteúdo de fora quando
+ * outro processo trocava um diretório intermediário por junction durante a
+ * coleta (corrida provada em `test/sandbox.toctou.ts`). Ela foi retirada do
+ * código de produção e existe só como auxiliar de teste
+ * (`test/sandboxHostCollector.ts`); `ioBoundary.test.ts` impede que este
+ * módulo volte a importar `node:fs` e que `src` importe código de teste.
+ * Qualquer recusa invalida o changeset inteiro.
  *
  * Validação: cada caminho alterado passa pela decisão de ESCRITA do Permission
  * Engine do agente (governança, caminho restrito, escopo, caixa); conteúdo
@@ -13,14 +20,11 @@
  * O changeset nunca é aplicado aqui: aplicação é ação humana (S11).
  */
 
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
-import path from "node:path";
-
 import { READ_DENY_GLOBS } from "../permissions/engine.ts";
 import type { PermissionEngine } from "../permissions/engine.ts";
-import { compileScope, unsafePathReason } from "../permissions/paths.ts";
+import { compileScope } from "../permissions/paths.ts";
 import { sha256Hex } from "./workspaceManager.ts";
-import type { Workspace, WorkspaceManifest } from "./workspaceManager.ts";
+import type { WorkspaceManifest } from "./workspaceManager.ts";
 import type { TarReadResult } from "../sandbox/tar.ts";
 
 export interface ChangesetLimits {
@@ -80,69 +84,6 @@ const SECRET_PATTERNS: readonly [string, RegExp][] = [
 ];
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-
-function readRegularFile(file: string, expected: { dev: number; ino: number }, maxBytes: number): Buffer | "changed" | "too-large" {
-  const fd = openSync(file, "r");
-  try {
-    const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.dev !== expected.dev || stats.ino !== expected.ino || stats.nlink !== 1) return "changed";
-    if (stats.size > maxBytes) return "too-large";
-    const buffer = Buffer.alloc(stats.size + 1);
-    let read = 0;
-    while (read < buffer.length) {
-      const n = readSync(fd, buffer, read, buffer.length - read, read);
-      if (n === 0) break;
-      read += n;
-    }
-    if (read > stats.size) return "too-large";
-    return buffer.subarray(0, read);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/** Coleta o changeset do workspace contra o manifesto do commit-base. */
-export function collectChangeset(workspace: Workspace, limits: ChangesetLimits = DEFAULT_CHANGESET_LIMITS): Changeset {
-  const violations: Violation[] = [];
-  const found = new Map<string, Buffer>();
-  const base = new Map(workspace.manifest.entries.map((entry) => [entry.path, entry]));
-  const walk = (dir: string, prefix: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      const rel = prefix === "" ? name : `${prefix}/${name}`;
-      const full = path.join(dir, name);
-      const reason = unsafePathReason(rel);
-      if (reason) {
-        violations.push({ path: rel, reason: "unsafe-path" });
-        continue;
-      }
-      const stats = lstatSync(full);
-      if (stats.isSymbolicLink()) {
-        violations.push({ path: rel, reason: "link" });
-        continue;
-      }
-      if (stats.isDirectory()) {
-        walk(full, rel);
-        continue;
-      }
-      if (!stats.isFile()) {
-        violations.push({ path: rel, reason: "special-file" });
-        continue;
-      }
-      if (stats.nlink !== 1) {
-        violations.push({ path: rel, reason: "hardlink" });
-        continue;
-      }
-      // Arquivo do commit-base pode ser maior que o limite de changeset: o limite vale só para conteúdo novo ou alterado.
-      const content = readRegularFile(full, { dev: stats.dev, ino: stats.ino }, Math.max(limits.maxFileBytes, base.get(rel)?.size ?? 0));
-      if (content === "changed") violations.push({ path: rel, reason: "changed-during-collection" });
-      else if (content === "too-large") violations.push({ path: rel, reason: "file-too-large" });
-      else found.set(rel, content);
-    }
-  };
-  walk(workspace.dir, "");
-  // No sistema de arquivos do host o bit executável não é confiável (Windows): não comparado aqui.
-  return diffAgainstManifest(workspace.manifest, new Map([...found].map(([rel, data]) => [rel, { data, executable: null }])), violations, limits);
-}
 
 /**
  * Coleta o changeset da saída do Sandbox Runner (tar já lido pelo leitor

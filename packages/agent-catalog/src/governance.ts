@@ -53,6 +53,8 @@ const DATA = {
     "**/.gitattributes",
     "**/.gitignore",
     "**/.gitmodules",
+    "**/.lfsconfig",
+    "**/.husky/**",
     "apps/dashboard/index.html",
     "apps/dashboard/proxyGuard.ts",
     "apps/dashboard/vite.config.ts",

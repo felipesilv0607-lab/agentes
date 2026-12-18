@@ -85,11 +85,6 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
     "node:fs": ["lstatSync", "mkdirSync", "mkdtempSync", "readdirSync", "realpathSync", "rmdirSync", "unlinkSync", "writeFileSync"],
     "node:path": ["default:path"],
   },
-  // Coleta com lstat/fstat (sem seguir links) depois que o agente parou.
-  "apps/runtime/src/workspace/changeset.ts": {
-    "node:fs": ["closeSync", "fstatSync", "lstatSync", "openSync", "readSync", "readdirSync"],
-    "node:path": ["default:path"],
-  },
 });
 
 /** Importação padrão permitida só destes módulos (sem E/S). */

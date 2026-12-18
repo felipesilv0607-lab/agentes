@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -15,7 +15,10 @@ import { loadRuntimeCatalog } from "../src/catalog.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
 import { readTar, writeTar } from "../src/sandbox/tar.ts";
-import { collectChangeset, collectChangesetFromTar, validateChangeset } from "../src/workspace/changeset.ts";
+import * as changesetModule from "../src/workspace/changeset.ts";
+import { collectChangesetFromTar, validateChangeset } from "../src/workspace/changeset.ts";
+// Coleta do workspace no HOST só existe como auxiliar de teste (V-I10): a produção coleta pelo tar.
+import { collectChangesetFromHostForTests as collectChangeset } from "./sandboxHostCollector.ts";
 import { GitTreeError, listTree, resolveCommit } from "../src/workspace/gitTree.ts";
 import { createWorkspace, removeTree, sha256Hex, WorkspaceError } from "../src/workspace/workspaceManager.ts";
 import type { Workspace } from "../src/workspace/workspaceManager.ts";
@@ -292,4 +295,27 @@ test("re-revisão 2026-12-17: arquivos novos que só diferem em caixa são recus
   assert.deepEqual(reasons(file("docs/Guia/c.md", "novo\n")), []);
   assert.ok(reasons(file("docs/GUIA/c.md", "novo\n")).includes("docs/GUIA/c.md:case-mismatch"), "grafia nova de diretório existente");
   assert.ok(reasons(file("docs/x.md", "1\n"), file("docs/X.md", "2\n")).some((r) => r.endsWith(":case-mismatch")), "dois arquivos novos que só diferem em caixa");
+});
+
+test("V-I10: produção coleta só pelo tar; a coleta do host é exclusiva de teste e não é importável por src", () => {
+  assert.deepEqual(Object.keys(changesetModule).filter((name) => /^collect/.test(name)), ["collectChangesetFromTar"]);
+  const srcRoot = path.join(DEFAULT_REPO_ROOT, "apps/runtime/src");
+  const offenders: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|mts|js|mjs)$/.test(entry.name)) {
+        const text = readFileSync(full, "utf8");
+        if (/sandboxHostCollector|collectChangesetFromHostForTests|\bcollectChangeset\b(?!FromTar)/.test(text) && !full.endsWith(path.join("workspace", "changeset.ts"))) offenders.push(full);
+        if (/from\s+["'][^"']*\/test\//.test(text)) offenders.push(`${full} (importa test/)`);
+      }
+    }
+  };
+  walk(srcRoot);
+  assert.deepEqual(offenders, []);
+  // changeset.ts menciona o nome antigo só no comentário histórico; não importa node:fs.
+  const changesetSource = readFileSync(path.join(srcRoot, "workspace", "changeset.ts"), "utf8");
+  assert.doesNotMatch(changesetSource, /from\s+["']node:fs["']/);
+  assert.doesNotMatch(changesetSource, /export\s+function\s+collectChangeset\b(?!FromTar)/);
 });

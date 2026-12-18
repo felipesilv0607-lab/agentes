@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { agentCatalog } from "../apps/dashboard/src/data/agentCatalog.ts";
 import {
-  CATALOG_PATH, CHECKER_PATH, EXIT_ERROR, EXIT_OK, EXIT_VIOLATION, PROTECTED_PATHS, ScopeCheckError,
+  CATALOG_PATH, CHECKER_PATH, EXIT_ERROR, EXIT_GRANTED_REVIEW, EXIT_OK, EXIT_VIOLATION, PROTECTED_PATHS, ScopeCheckError,
   GOVERNANCE_FILE, checkScope, collectChangesSince, compileScope, effectiveProtectedPaths, parseGovernanceSource, gitEnv, globToRegExp, main, parseCatalogWriteScopes, parseNameStatusZ, readSnapshot, scriptPath, unsafePathReason,
 } from "./agent-scope-check.mjs";
 
@@ -105,8 +105,10 @@ test("qa-engineer: rejeita testes de governança, código, CI, docs, políticas 
   assert.deepEqual(violatedPaths("qa-engineer", ...forbidden), forbidden);
 });
 
-test("devops-engineer: aceita somente .github/workflows/** e rejeita o resto", () => {
-  assert.deepEqual(violatedPaths("devops-engineer", ".github/workflows/deploy.yml", ".github/workflows/verify.yml"), []);
+test("devops-engineer: .github/workflows/** está no escopo, mas é caminho restrito: sem concessão é violação (G4); o resto é rejeitado", () => {
+  const restricted = violationsOf("devops-engineer", ".github/workflows/deploy.yml", ".github/workflows/verify.yml");
+  assert.deepEqual(restricted.map((v) => v.path), [".github/workflows/deploy.yml", ".github/workflows/verify.yml"]);
+  for (const v of restricted) assert.match(v.reason, /caminho restrito sem concessão consumida/);
   const forbidden = ["apps/dashboard/vite.config.ts", "apps/dashboard/package.json", "apps/dashboard/package-lock.json",
     "apps/dashboard/src/App.tsx", "scripts/x.test.mjs", "docs/a.md", ".github/dependabot.yml", "standards/SECURITY-BASELINE.md"];
   assert.deepEqual(violatedPaths("devops-engineer", ...forbidden), forbidden);
@@ -372,7 +374,7 @@ test("integração F1: agente que amplia o próprio escopo no catálogo (até co
 test("integração F1/N8: verificador do workspace alterado é violação e a cópia do workspace não é aceita", async (t) => {
   const repo = makeRepo(t);
   const snap = await snapshot(repo, "qa-engineer");
-  const tampered = readFileSync(path.join(repo.dir, CHECKER_PATH), "utf8").replace("return { violations, securityReview, checked: seen.size };", "return { violations: [], securityReview: [], checked: 0 };");
+  const tampered = readFileSync(path.join(repo.dir, CHECKER_PATH), "utf8").replace("return { violations, checked: seen.size };", "return { violations: [], checked: 0 };");
   writeFileSync(path.join(repo.dir, CHECKER_PATH), tampered);
   writeIn(repo.dir, "apps/x.ts", "alterado\n");
   const trusted = checkWithCopy(repo, "qa-engineer", snap);
@@ -894,4 +896,38 @@ test("falha fechada: governance.ts ausente ou com bloco corrompido no commit-bas
     assert.equal(r.code, EXIT_ERROR, r.text);
     assert.match(r.text, /governance-json|governance/);
   }
+});
+
+test("G4 (integração): devops altera workflow → código 1; snapshot com concessões é recusado (código 2); código 3 reservado e inalcançável", async (t) => {
+  const repo = makeRepo(t);
+  const snap = await snapshot(repo, "devops-engineer");
+  writeIn(repo.dir, ".github/workflows/novo.yml", "name: x\n");
+  const r = await check(repo, "devops-engineer", snap);
+  assert.equal(r.code, EXIT_VIOLATION, r.text);
+  assert.deepEqual(r.violations.map((v) => v.path), [".github/workflows/novo.yml"]);
+  assert.match(r.violations[0].reason, /caminho restrito sem concessão consumida/);
+  const viaCopy = checkWithCopy(repo, "devops-engineer", snap);
+  assert.equal(viaCopy.code, EXIT_VIOLATION, viaCopy.text);
+
+  // Snapshot "com concessão" forjado (mesmo com SHA-256 coerente): recusado, nunca código 3.
+  const forged = JSON.parse(readFileSync(snap.file, "utf8"));
+  forged.grants = [{ path: ".github/workflows/novo.yml", consumed: true }];
+  const forgedFile = path.join(snap.dir, "forjado.json");
+  const forgedContent = JSON.stringify(forged, null, 2);
+  writeFileSync(forgedFile, forgedContent);
+  const forgedSha = createHash("sha256").update(forgedContent).digest("hex");
+  const refused = await check(repo, "devops-engineer", { ...snap, file: forgedFile, sha: forgedSha });
+  assert.equal(refused.code, EXIT_ERROR, refused.text);
+  assert.match(refused.error, /concessões \(grants\) não suportado/);
+
+  assert.equal(EXIT_GRANTED_REVIEW, 3);
+  const source = readFileSync(scriptPath, "utf8");
+  assert.equal(source.match(/EXIT_GRANTED_REVIEW/g).length, 2, "só a declaração e o comentário: nenhum caminho retorna 3");
+  assert.doesNotMatch(source, /return\s+3\b|exitCode\s*=\s*3\b|exit\(\s*3\s*\)/, "nenhum código 3 literal");
+  const returns = [...source.matchAll(/return\s+(EXIT_[A-Z_]+)\s*;/g)].map((m) => m[1]);
+  assert.ok(returns.length > 0 && returns.every((name) => ["EXIT_OK", "EXIT_VIOLATION", "EXIT_ERROR"].includes(name)), returns.join(","));
+
+  // Piso fixo: mesmo com a lista do commit-base vazia, .github/** continua restrito.
+  const floor = checkScope({ agent: agentById("devops-engineer"), changes: changes(".github/workflows/x.yml"), protectedPaths: LISTS.protectedPaths, restrictedPaths: [] });
+  assert.match(floor.violations[0].reason, /caminho restrito sem concessão consumida/);
 });
