@@ -250,6 +250,14 @@ Pendências antes de reapresentar esta ADR: aceite das ADRs 0005 (G1) e 0006; G5
 - Continuam pendentes: G5, Z5 e L6 (L6 não aceito); riscos residuais da ADR 0005 (5B/5C) e da ADR 0006 (seção 8).
 - Pendências atualizadas antes de reapresentar esta ADR: aceite das ADRs 0005 (G1) e 0006; G5, Z5 e L6; M3/P1 verificados remotamente (exige revisor humano e autorização de push); depois Z1, Z8–Z12 e o teto de tokens de Z23. **Nada disto autoriza implementação.**
 
+**Atualização de 2026-12-19 (posterior às duas anteriores, que ficam como registro; a ADR continua proposta e não aceita):**
+- **Base atualizada:** as evidências acima são sobre `c595921`, e "commit `33168b0`" identifica o commit que criou a seção 5C da ADR 0005, não o estado atual. Hoje `feat/block-5a` está em `ba1aa10` (só documentação depois de `0b4a87a`, o último commit de código); nada foi enviado ao remoto. `feat/block-5a` descende de `feat/runtime-blocks-1-2` (PR #1, que contém só os Blocos 1–4); nenhuma PR cobre o 5A nem esta ADR.
+- **Publisher (RV-B-L1, revisão independente de 2026-12-18):** corrigido em `0b4a87a` com autorização expressa: só o DTO validado, reserializado na forma canônica, é gravado; JSON não canônico (chave duplicada, escape `\u`) é recusado. Documentado em `0e4f1bb` e `58b0804`. Relação com esta ADR: SR-6 (Publisher recusa eventos de execução) continua pendente; a correção não o implementa.
+- **Evidências locais atuais:** réplica do CI **23/23** sobre `58b0804` (publisher **50**, eram 30; demais contagens iguais às de cima); `test:sandbox` **13/13** (2026-12-19T00:39:59Z); `npm audit` 0; G3 **67/67** nas duas camadas (os mesmos globs; os 2 arquivos a mais são documentos novos em `docs/**`).
+- **CI remoto:** M3, P1 (CI) e a correção do Publisher continuam **não verificados**. O workflow só dispara em `push`/`pull_request` para a `main` e em `workflow_dispatch`; a rota de validação é decisão humana pendente.
+- **Achados da revisão independente que afetam esta ADR (não corrigidos; exigem autorização):** RV-B-M1 (o fluxo de referência monta o tar de entrada lendo o disco; o requisito é exportar dos objetos Git em memória), RV-B-M2 (o hash da aprovação não cobre digest da imagem, argv exato e limites; `runInSandbox` não exige aprovação consumida; reforça Z21) e a ausência de teste que impeça um chamador de produção para sandbox, aprovação e workspace antes do 5B. Detalhe: `docs/matriz-requisitos.md`, seção "Revisão independente".
+- Pendências antes de reapresentar esta ADR: as mesmas da atualização anterior, mais RV-B-M1 e RV-B-M2 como requisitos de 5B-3 e 5B-9 (`docs/plano-conclusao.md`, seção 4). **Nada disto autoriza implementação.**
+
 ## Anexo A — Revisão 1 (2026-12-14), texto integral preservado
 
 Origem: `4261e32:docs/architecture/adr-0004-bloco-5b-execucao-controlada.md` (blob `fb2cedf2a61454941dc4d57a8d26257230c53801`). Mantido como registro histórico; **substituído** pelas seções R1–R8 onde divergir.
