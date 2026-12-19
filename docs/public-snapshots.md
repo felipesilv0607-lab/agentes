@@ -8,6 +8,7 @@ Código: `apps/publisher/`. Contrato: `docs/observability-contracts.md`. Decisã
 - Ele **nunca** executa `git`, nunca faz push e não tem credencial de publicação.
 - Modo padrão: **ensaio** (grava localmente para inspeção). A cópia para o repositório de dados exige comando explícito e confirmação digitada. Commit e push são sempre feitos pelo humano.
 - Falha fechada: se qualquer validação falhar, nada é gravado e o último snapshot válido permanece.
+- **Só o DTO validado é gravado, sempre na forma canônica** (desde `0b4a87a`, 2026-12-19; revisão RV-B-L1): o texto do snapshot é lido com `JSON.parse`, validado pelo parser estrito do contrato (que monta um DTO novo, campo a campo, e recusa chave desconhecida, inclusive `__proto__`, e tipo inválido) e reserializado (`JSON.stringify(dto, null, 2)` seguido de quebra de linha). O texto recebido precisa ser **idêntico** a essa forma canônica; qualquer diferença é recusada: chave JSON duplicada, escape `\u`, outra ordem de chaves, espaços, CRLF, campo extra. O arquivo gravado, o hash do índice e a varredura de vazamentos usam só o texto canônico; o JSON original nunca é copiado.
 
 ## 1. Gerar um snapshot (ensaio)
 
@@ -54,7 +55,7 @@ cd apps/publisher
 npm run publish:copy -- --to C:\caminho\para\agentes-data
 ```
 
-O comando revalida cada arquivo (parser, hash do índice, varredura), mostra um resumo e pede que você digite `PUBLICAR`. Depois:
+O comando revalida cada arquivo (hash do índice, parser estrito, forma canônica e varredura sobre o texto canônico), mostra um resumo e pede que você digite `PUBLICAR`. Um arquivo do ensaio editado à mão, mesmo com dados equivalentes (por exemplo, JSON compacto ou com escapes), é recusado antes da pergunta e nada é copiado; gere um ensaio novo. Snapshots produzidos pelo Publisher antes de `0b4a87a` já estão na forma canônica (a serialização não mudou) e continuam aceitos. Depois:
 
 ```text
 cd C:\caminho\para\agentes-data
