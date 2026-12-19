@@ -4,16 +4,16 @@
 
 Legenda: **IMPLEMENTADO** (código existe), **TESTADO** (teste automatizado com evidência local), **VERIFICADO** (conferido por procedimento reproduzível), **DOCUMENTADO**, **PENDENTE**, **HIPÓTESE**, **BLOQUEADO** (depende de decisão ou de outra etapa), **NÃO EXECUTADO**. "Local" nunca significa CI remoto.
 
-Base: `feat/block-5a` em `33168b0` (sobre `c595921`); ADR 0004 rev. 2 na branch `docs/adr-0004-rev2` (`0536cf0`). Matriz de requisitos: [`matriz-requisitos.md`](matriz-requisitos.md).
+Base: `feat/block-5a`. Redação original sobre `33168b0` (2026-12-18). **Atualizado em 2026-12-19:** último commit de código `0b4a87a` (correção do Publisher, RV-B-L1); documentação em `0e4f1bb`, `58b0804` e na correção documental F2/F3/F4/F8 da auditoria de 2026-12-19; nada enviado ao remoto. ADR 0004 rev. 2 na branch `docs/adr-0004-rev2` (`0536cf0`, mais a atualização de R10 de 2026-12-19). Matriz de requisitos: [`matriz-requisitos.md`](matriz-requisitos.md).
 
 ## 1. Onde o produto está
 
 | Camada | Estado |
 |---|---|
-| Blocos 1–4 (catálogo neutro, contratos, runtime local, Model Gateway, observabilidade, Publisher, dashboard) | IMPLEMENTADOS e TESTADOS; integrados na `main` (PR #2) |
-| Bloco 5A (chat, orquestrador determinístico, plano, tarefas `planned`/`cancelled`, rotas HTTP atrás de flag, interface do chat) | IMPLEMENTADO e TESTADO localmente; **aguarda revisão humana** (PR #1 aberta, sem revisor) |
+| Blocos 1–4 (catálogo neutro, contratos, runtime local, Model Gateway, observabilidade, Publisher, dashboard) | IMPLEMENTADOS e TESTADOS; integrados em `feat/runtime-blocks-1-2` (PR #2, merge commit `94add72`) e validados no CI remoto até 2026-12-15; **não integrados na `main`**: dependem de revisão humana e do merge da PR #1 (`feat/runtime-blocks-1-2` → `main`, aberta, `4a8556b`). *(Corrigido em 2026-12-19, achado F2: a versão anterior afirmava, por engano, integração na `main`.)* |
+| Bloco 5A (chat, orquestrador determinístico, plano, tarefas `planned`/`cancelled`, rotas HTTP atrás de flag, interface do chat) | IMPLEMENTADO e TESTADO localmente; **aguarda revisão humana**. Está só na branch local `feat/block-5a` (nunca enviada), que descende de `feat/runtime-blocks-1-2`; **não faz parte da PR #1** e ainda não há PR que o cubra. *(Corrigido em 2026-12-19, F2: antes dizia "PR #1 aberta".)* |
 | Governança (fonte única, G3, G4, G7, G8), Workspace Manager, changeset, Approval Service, Sandbox Runner Docker | IMPLEMENTADOS e TESTADOS, **sem chamador de produção**; execução real desligada |
-| CI com separação entre testes e artefato (P1) e sem duplicata (M3) | IMPLEMENTADOS localmente; **não verificados no CI remoto** |
+| CI com separação entre testes e artefato (P1 (CI), ADR 0005, seção 5B) e sem duplicata (M3) | IMPLEMENTADOS localmente; **não verificados no CI remoto** |
 | Bloco 5B (execução controlada) | **BLOQUEADO**: ADR 0004 não aceita; Tool Registry e Execution Coordinator não existem |
 | Bloco 6 (sandbox) | **PARCIAL** (seção 5) |
 | Bloco 7 (persistência e produção) | **NÃO INICIADO**; só planejamento (seção 6) |
@@ -89,9 +89,9 @@ Mantido como **proposta informativa** (ADR 0005, seção 5B). Não ativado; prot
 **Verificado localmente:** estrutura do workflow (verificação estrutural com controle negativo; parser de subconjunto YAML do revisor independente: grafo de jobs e comandos executados sem perda em relação ao `HEAD` anterior), checkout com `persist-credentials: false` em todos os jobs, `build-pages-artifact` sem `cache:`, sem testes e só depois de `verify-and-build`, `deploy` dependendo dos dois, permissões inalteradas (`contents: read`; `deploy` com `pages: write` e `id-token: write`), Actions fixadas por SHA, checks obrigatórios inalterados (`verify-and-build`, `scope-checker-tests`). Proteção atual consultada por leitura da API (2026-12-18): 1 aprovação, checks `verify-and-build` e `scope-checker-tests`, regras para administradores, Code Owners desligado; aprovação de execução de forks: `first_time_contributors`.
 
 **Procedimento para a validação remota (exige revisor humano e autorização de push):**
-1. Push de `feat/block-5a` (ou da branch que for revisada) e PR para a `main`.
+1. Push de `feat/block-5a` (ou da branch que for revisada) e PR para a `main`. *(Nota de 2026-12-19: o workflow só dispara em `push` e `pull_request` para a `main` e em `workflow_dispatch`; o push da branch, sozinho, não executa nenhum job. Como a PR #1 contém só os Blocos 1–4, a rota — PR nova de `feat/block-5a` para a `main`, avanço de `feat/runtime-blocks-1-2` (muda a PR #1) ou disparo manual (envia artefato `github-pages` de código não revisado; o deploy continua bloqueado) — é decisão humana pendente.)*
 2. Na execução `pull_request`: confirmar os jobs `verify-and-build`, `scope-checker-tests` e `build-pages-artifact` com sucesso; `build-pages-artifact` **sem** passo de envio (pulado); `deploy` ignorado.
-3. Conferir nos logs: `verify-and-build` sem `agent-scope-check.test.mjs`; `scope-checker-tests` com 61 testes; `npm audit` com 0 vulnerabilidades (Vite 6.4.6); testes de link simbólico de arquivo **executados** no Ubuntu (não pulados); `governanceCatalog.test.ts` aprovado em Linux; contagens esperadas: scripts 168, runtime 221, orquestrador 284, publisher 30, dashboard 77.
+3. Conferir nos logs: `verify-and-build` sem `agent-scope-check.test.mjs`; `scope-checker-tests` com 61 testes; `npm audit` com 0 vulnerabilidades (Vite 6.4.6); testes de link simbólico de arquivo **executados** no Ubuntu (não pulados); `governanceCatalog.test.ts` aprovado em Linux; contagens esperadas: scripts 168, runtime 221, orquestrador 284, publisher **50** (desde `0b4a87a`, que acrescentou `canonical.test.ts`; eram 30; corrigido em 2026-12-19, F3), dashboard 77.
 4. Em `build-pages-artifact`: nenhum "Restore cache"; `npm ci`, build, CSP e `check-bundle` aprovados.
 5. Depois do merge (execução `push` na `main`): `build-pages-artifact` envia `github-pages`; `deploy` encontra o artefato, passa pela verificação de HEAD atual e publica.
 6. Registrar números de execução e resultados no README e na ADR 0005 (M3/P1 → VERIFICADOS).
@@ -163,7 +163,7 @@ Nenhuma infraestrutura externa, serviço pago ou deploy será criado sem autoriz
 
 | # | Decisão | Recomendação técnica | Impacto |
 |---|---|---|---|
-| 1 | Revisor humano para a PR #1 / branch `feat/block-5a` | Convidar um segundo revisor com acesso de escrita | Sem isso nada integra na `main` (Política A) |
+| 1 | Revisor humano para a PR #1 (Blocos 1–4, `feat/runtime-blocks-1-2`) e para a futura PR de `feat/block-5a` (5A, governança, sandbox desativado e correções de segurança; ainda sem PR) | Convidar um segundo revisor com acesso de escrita | Sem isso nada integra na `main` (Política A) |
 | 2 | Push para validar M3/P1 no CI remoto | Autorizar depois do item 1, seguindo a seção 3 | Única forma de verificar P1/M3 |
 | 3 | `build-pages-artifact` como check obrigatório | Sim, depois da primeira execução remota verde | Evita `main` quebrada no build limpo |
 | 4 | G5 (leitura) | (b) como política agora; (c) como alvo | Seção 2.1 |

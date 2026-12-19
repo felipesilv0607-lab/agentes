@@ -5,6 +5,7 @@
 - **Implementado depois, sem executor (ADR 0006):** universo de leitura = árvore Git do commit-base (P3) e R-03 por construção na exportação e na coleta (P4), no Workspace Manager e no Sandbox Runner.
 - **Pendente:** `readScope` por papel (P3), a concessão por tarefa para caminhos restritos (G4) e P5 (`authorize` como ponto único), que dependem do executor.
 - Revisão 1 (proposta, mesma data) preservada abaixo; a seção 5 continua como registro das alternativas.
+- **Terminologia (nota de 2026-12-19):** "P1" tem dois sentidos neste documento. **P1 (fonte única)** é a proposta da seção 3 ("P1 — Fonte única de governança", decisão G2), citada também no início do documento e na seção 6. **P1 (CI)** é a separação entre o código de teste e o artefato publicado (job `build-pages-artifact`), nome herdado do relatório de 2026-12-18 e usado nas seções 5B e 5C, no plano de conclusão e na matriz de requisitos. Os identificadores foram mantidos para não quebrar referências; onde houver ambiguidade, vale o qualificador.
 **Escopo:** análise de impacto e proposta para corrigir A-M3 e R-01–R-03, pré-requisitos de qualquer executor (Bloco 5B, ADR 0004) e de qualquer envio de conteúdo a provedores.
 **Relacionado:** ADR 0001 (A-M3; auditoria R-01–R-06), ADR 0003 (seções 12.3 e 12.4; H4 excluiu A-M3/K19), relatório `adr-0003-revisao-tecnica.md` (seção 7, proposta H4), ADR 0004 (proposta, no branch local `docs/adr-0004-execucao-5b`: S4, S8, S9, S12, Z3–Z6), `standards/AI-AGENT-POLICY.md`, `standards/SECURITY-BASELINE.md`.
 **Natureza:** redigida pelo mesmo modelo que implementou os Blocos 1–5A. Não é revisão independente e não substitui decisão humana.
@@ -244,7 +245,7 @@ Todos: `publish`, `execute`, `network` e `model` continuam negados pelo motor at
 
 ### Revisão adversarial independente da revisão 2 (2026-12-17)
 
-Revisão por subagente (não equivale a revisão humana): nenhum achado crítico ou alto; 3 médios e 6 baixos; 8 tratados antes do commit e 1 (L6) aceito como risco pendente.
+Revisão por subagente (não equivale a revisão humana): nenhum achado crítico ou alto; 3 médios e 6 baixos; 8 tratados antes do commit e 1 (L6) mantido como risco pendente, **não aceito**. *(Redação corrigida em 2026-12-19, achado F4: o texto anterior dizia "aceito como risco pendente", mas nunca houve aceite humano de L6; a situação vigente está na seção 5B: "PENDENTE, não aceito".)*
 
 | Achado | Correção |
 |---|---|
@@ -256,7 +257,7 @@ Revisão por subagente (não equivale a revisão humana): nenhum achado crítico
 | L3 — padrão do verificador falhava aberto | `checkScope` e `assertTrustedWorkspace` exigem as listas; teste do qa corrigido |
 | L4 — chave JSON repetida aceita | Comparação canônica do bloco; chave repetida é recusada |
 | L5 — teste de A-M3 permissivo | Toda oração que diga "corrigido" precisa citar executor/efeito operacional |
-| L6 — testes graváveis executam código | **Risco aceito por papel, pendente**: depende do sandbox (Bloco 6) |
+| L6 — testes graváveis executam código | **Pendente, não aceito**: depende do sandbox (Bloco 6) e de P1 (CI) verificado remotamente; aceite só por decisão humana expressa. *(Redação corrigida em 2026-12-19, F4; o texto anterior dizia "Risco aceito por papel, pendente".)* |
 
 ### Rodada 3 de revisão (2026-12-17, subagentes isolados somente leitura; não equivale a revisão humana)
 
