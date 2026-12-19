@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "typeRoots": ["../runtime/node_modules/@types"],
+    "noEmit": true
+  },
+  "include": ["test", "src/services", "src/data", "src/types", "src/mocks", "src/vite-env.d.ts", "vite.config.ts", "proxyGuard.ts"]
+}

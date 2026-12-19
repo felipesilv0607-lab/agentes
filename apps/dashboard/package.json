@@ -5,8 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:local": "vite --mode runtime",
     "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json",
+    "test": "node --test \"test/**/*.test.ts\"",
     "build": "tsc -b && vite build",
+    "build:published": "tsc -b && vite build --mode published",
+    "check:bundle": "node scripts/check-bundle.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -22,6 +27,6 @@
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.0",
     "typescript": "^5.7.0",
-    "vite": "^6.0.0"
+    "vite": "^6.4.6"
   }
 }
