@@ -19,6 +19,7 @@ import type { EventType, PublicEventDto, PublicSnapshotDto, UptimeBand } from ".
 import type { CollectedData } from "./collect.ts";
 import { PublisherError } from "./config.ts";
 import { machineValues, scanForLeaks } from "./scan.ts";
+import { serializePublicSnapshot } from "./store.ts";
 import { PUBLISHER_VERSION } from "./version.ts";
 
 const MINUTE = 60_000;
@@ -109,7 +110,7 @@ export function buildPublicSnapshot(data: CollectedData, options: BuildOptions):
   } catch (error) {
     throw new PublisherError(`snapshot rejeitado pelo contrato: ${error instanceof Error ? error.message : "erro"}`);
   }
-  const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
+  const serialized = serializePublicSnapshot(snapshot);
   if (Buffer.byteLength(serialized, "utf8") > MAX_PUBLIC_SNAPSHOT_BYTES) throw new PublisherError("snapshot maior que o limite");
   const leaks = scanForLeaks(serialized, { protectedValues: options.protectedValues ?? [], machineWords: machineValues() });
   if (leaks.length > 0) throw new PublisherError(`snapshot recusado pela varredura de vazamentos: ${leaks.join(", ")}`);

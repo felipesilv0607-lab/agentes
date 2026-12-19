@@ -12,10 +12,10 @@
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 
-import { MAX_PUBLIC_SNAPSHOT_BYTES, parsePublicSnapshot } from "../../../packages/contracts/src/index.ts";
+import { MAX_PUBLIC_SNAPSHOT_BYTES } from "../../../packages/contracts/src/index.ts";
 import { PublisherError, REPO_ROOT } from "./config.ts";
 import { machineValues, scanForLeaks } from "./scan.ts";
-import { readIndex, readRegular, sha256, storeSnapshot } from "./store.ts";
+import { canonicalSnapshot, readIndex, readRegular, sha256, storeSnapshot } from "./store.ts";
 
 export const CONFIRMATION_WORD = "PUBLICAR";
 
@@ -61,14 +61,18 @@ export async function publishToDataRepo(options: PublishOptions): Promise<{ copi
     const text = readRegular(path.join(options.outDir, ...entry.path.split("/")), MAX_PUBLIC_SNAPSHOT_BYTES);
     if (text === null) throw new PublisherError(`snapshot do histórico ausente: ${entry.path}`);
     if (sha256(text) !== entry.sha256) throw new PublisherError(`hash divergente: ${entry.path}`);
+    // Só o DTO validado e reserializado sai; texto fora da forma canônica
+    // (chave duplicada, escape \u…) é recusado (revisão RV-B-L1).
+    let canonical: string;
     try {
-      parsePublicSnapshot(JSON.parse(text), options.catalogIds);
+      canonical = canonicalSnapshot(text, options.catalogIds).canonical;
     } catch {
-      throw new PublisherError(`snapshot inválido no histórico: ${entry.path}`);
+      throw new PublisherError(`snapshot inválido ou fora da forma canônica no histórico: ${entry.path}`);
     }
-    const leaks = scanForLeaks(text, { protectedValues, machineWords });
+    // A varredura roda sobre o texto que será gravado (o canônico).
+    const leaks = scanForLeaks(canonical, { protectedValues, machineWords });
     if (leaks.length > 0) throw new PublisherError(`varredura recusou ${entry.path}: ${leaks.join(", ")}`);
-    files.push({ relative: entry.path, text });
+    files.push({ relative: entry.path, text: canonical });
   }
   const latest = files[0] as { relative: string; text: string };
   const latestText = readRegular(path.join(options.outDir, "latest.json"), MAX_PUBLIC_SNAPSHOT_BYTES);

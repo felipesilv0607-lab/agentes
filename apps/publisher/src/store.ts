@@ -84,17 +84,30 @@ export function readIndex(root: string): PublicSnapshotIndexDto | null {
   }
 }
 
-export interface StoreResult {
-  snapshotPath: string;
-  sha256: string;
-  index: PublicSnapshotIndexDto;
+/** Única serialização pública: JSON do DTO validado, 2 espaços, terminado em quebra de linha. */
+export function serializePublicSnapshot(snapshot: PublicSnapshotDto): string {
+  return `${JSON.stringify(snapshot, null, 2)}\n`;
+}
+
+export interface CanonicalSnapshot {
+  snapshot: PublicSnapshotDto;
+  /** Texto reserializado a partir do DTO validado: é o ÚNICO texto que pode ser gravado. */
+  canonical: string;
 }
 
 /**
- * Grava o snapshot (já validado) e atualiza o índice. Revalida o snapshot com
- * o parser estrito antes de escrever (defesa contra uso indevido da função).
+ * Valida um snapshot serializado e devolve o DTO e sua forma canônica.
+ *
+ * O texto recebido nunca é gravado: só o DTO construído campo a campo pelo
+ * parser estrito do contrato, reserializado. Além disso, o texto recebido
+ * precisa ser IDÊNTICO à forma canônica; qualquer diferença (chave JSON
+ * duplicada, escape `\u`, ordem de chaves, espaços, campo extra) indica texto
+ * que não foi produzido pelo Publisher e falha fechado (revisão RV-B-L1: o
+ * `JSON.parse` fica com o último valor de uma chave duplicada, e a varredura
+ * de vazamentos no texto cru não enxerga conteúdo escrito com escapes).
  */
-export function storeSnapshot(root: string, serialized: string, catalogIds: readonly string[]): StoreResult {
+export function canonicalSnapshot(serialized: string, catalogIds: readonly string[]): CanonicalSnapshot {
+  if (typeof serialized !== "string") throw new PublisherError("snapshot precisa ser texto");
   if (Buffer.byteLength(serialized, "utf8") > MAX_PUBLIC_SNAPSHOT_BYTES) throw new PublisherError("snapshot maior que o limite");
   let snapshot: PublicSnapshotDto;
   try {
@@ -102,10 +115,28 @@ export function storeSnapshot(root: string, serialized: string, catalogIds: read
   } catch (error) {
     throw new PublisherError(`snapshot inválido; nada foi gravado (${error instanceof Error ? error.message : "erro"})`);
   }
+  const canonical = serializePublicSnapshot(snapshot);
+  if (canonical !== serialized) throw new PublisherError("snapshot fora da forma canônica (chave duplicada, escape, ordem ou campo não produzido pelo Publisher); nada foi gravado");
+  return { snapshot, canonical };
+}
+
+export interface StoreResult {
+  snapshotPath: string;
+  sha256: string;
+  index: PublicSnapshotIndexDto;
+}
+
+/**
+ * Grava o snapshot e atualiza o índice. Revalida o texto com o parser estrito
+ * e exige a forma canônica antes de escrever; o que é gravado (e o hash do
+ * índice) vem SEMPRE da reserialização do DTO validado, nunca do texto recebido.
+ */
+export function storeSnapshot(root: string, serialized: string, catalogIds: readonly string[]): StoreResult {
+  const { snapshot, canonical } = canonicalSnapshot(serialized, catalogIds);
   ensureRealDirectory(root);
   const previous = readIndex(root);
   const relative = publicSnapshotPathFor(snapshot.publishedAt);
-  const hash = sha256(serialized);
+  const hash = sha256(canonical);
   const entry = { publishedAt: snapshot.publishedAt, path: relative, sha256: hash, agentsByStatus: statusCounts(snapshot), eventsTotal: snapshot.events.total };
   if (previous && (previous.entries[0] as { publishedAt: string }).publishedAt > snapshot.publishedAt) {
     throw new PublisherError("já existe snapshot mais recente no histórico; nada foi gravado (relógio fora de ordem?)");
@@ -123,8 +154,8 @@ export function storeSnapshot(root: string, serialized: string, catalogIds: read
   // Ordem: arquivo histórico → latest → índice. Uma falha no meio deixa o
   // estado anterior consistente (o índice antigo continua apontando para
   // arquivos que existem).
-  writeAtomic(root, relative, serialized);
-  writeAtomic(root, "latest.json", serialized);
+  writeAtomic(root, relative, canonical);
+  writeAtomic(root, "latest.json", canonical);
   writeAtomic(root, "index.json", indexText);
   return { snapshotPath: relative, sha256: hash, index };
 }
