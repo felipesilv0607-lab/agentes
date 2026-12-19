@@ -13,7 +13,7 @@ Base: `feat/block-5a`. Redação original sobre `33168b0` (2026-12-18). **Atuali
 | Blocos 1–4 (catálogo neutro, contratos, runtime local, Model Gateway, observabilidade, Publisher, dashboard) | IMPLEMENTADOS e TESTADOS; integrados em `feat/runtime-blocks-1-2` (PR #2, merge commit `94add72`) e validados no CI remoto até 2026-12-15; **não integrados na `main`**: dependem de revisão humana e do merge da PR #1 (`feat/runtime-blocks-1-2` → `main`, aberta, `4a8556b`). *(Corrigido em 2026-12-19, achado F2: a versão anterior afirmava, por engano, integração na `main`.)* |
 | Bloco 5A (chat, orquestrador determinístico, plano, tarefas `planned`/`cancelled`, rotas HTTP atrás de flag, interface do chat) | IMPLEMENTADO e TESTADO localmente; **aguarda revisão humana**. Está só na branch local `feat/block-5a` (nunca enviada), que descende de `feat/runtime-blocks-1-2`; **não faz parte da PR #1** e ainda não há PR que o cubra. *(Corrigido em 2026-12-19, F2: antes dizia "PR #1 aberta".)* |
 | Governança (fonte única, G3, G4, G7, G8), Workspace Manager, changeset, Approval Service, Sandbox Runner Docker | IMPLEMENTADOS e TESTADOS, **sem chamador de produção**; execução real desligada |
-| CI com separação entre testes e artefato (P1 (CI), ADR 0005, seção 5B) e sem duplicata (M3) | IMPLEMENTADOS localmente; **não verificados no CI remoto** |
+| CI com separação entre testes e artefato (P1 (CI), ADR 0005, seção 5B) e sem duplicata (M3) | IMPLEMENTADOS; **VERIFICADOS no CI remoto no evento `pull_request`** (run `50422576393`, 2026-12-19, PR #3 em rascunho); evento `push` na `main` (envio do artefato e deploy) pendente de merge. *(Registro anterior: "não verificados no CI remoto".)* |
 | Bloco 5B (execução controlada) | **BLOQUEADO**: ADR 0004 não aceita; Tool Registry e Execution Coordinator não existem |
 | Bloco 6 (sandbox) | **PARCIAL** (seção 5) |
 | Bloco 7 (persistência e produção) | **NÃO INICIADO**; só planejamento (seção 6) |
@@ -84,7 +84,9 @@ Depois de P1 e M3 (locais): o código de teste roda só em `verify-and-build` e 
 
 Mantido como **proposta informativa** (ADR 0005, seção 5B). Não ativado; proteção da `main` inalterada. Pendência menor: dono para `apps/dashboard/vercel.json`.
 
-## 3. CI e validação remota (preparação; nada executado remotamente)
+## 3. CI e validação remota (preparação de 2026-12-18; primeira execução remota em 2026-12-19)
+
+**Resultado (2026-12-19):** push de `feat/block-5a` e PR #3 em rascunho para a `main` (autorizados; a PR #1 não foi alterada). Run [`50422576393`](https://github.com/felipesilv0607-lab/agentes/actions/runs/50422576393) com **sucesso**: passos 2, 3 e 4 abaixo conferidos (todos os jobs esperados aprovados, envio do artefato pulado, `deploy` ignorado, contagens 168/61/221/284/50/77 com 0 pulados, `npm audit` 0, nenhuma restauração de cache em `build-pages-artifact`). Passos 5 a 7 continuam pendentes (dependem de revisor humano e merge; o passo 6 é feito por este registro e pelo da ADR 0005, seção 5D). O texto abaixo fica como registro da preparação.
 
 **Verificado localmente:** estrutura do workflow (verificação estrutural com controle negativo; parser de subconjunto YAML do revisor independente: grafo de jobs e comandos executados sem perda em relação ao `HEAD` anterior), checkout com `persist-credentials: false` em todos os jobs, `build-pages-artifact` sem `cache:`, sem testes e só depois de `verify-and-build`, `deploy` dependendo dos dois, permissões inalteradas (`contents: read`; `deploy` com `pages: write` e `id-token: write`), Actions fixadas por SHA, checks obrigatórios inalterados (`verify-and-build`, `scope-checker-tests`). Proteção atual consultada por leitura da API (2026-12-18): 1 aprovação, checks `verify-and-build` e `scope-checker-tests`, regras para administradores, Code Owners desligado; aprovação de execução de forks: `first_time_contributors`.
 
@@ -164,8 +166,8 @@ Nenhuma infraestrutura externa, serviço pago ou deploy será criado sem autoriz
 | # | Decisão | Recomendação técnica | Impacto |
 |---|---|---|---|
 | 1 | Revisor humano para a PR #1 (Blocos 1–4, `feat/runtime-blocks-1-2`) e para a futura PR de `feat/block-5a` (5A, governança, sandbox desativado e correções de segurança; ainda sem PR) | Convidar um segundo revisor com acesso de escrita | Sem isso nada integra na `main` (Política A) |
-| 2 | Push para validar M3/P1 no CI remoto | Autorizar depois do item 1, seguindo a seção 3 | Única forma de verificar P1/M3 |
-| 3 | `build-pages-artifact` como check obrigatório | Sim, depois da primeira execução remota verde | Evita `main` quebrada no build limpo |
+| 2 | Push para validar M3/P1 no CI remoto | Autorizar depois do item 1, seguindo a seção 3 | Única forma de verificar P1/M3. **Concluído em 2026-12-19** por autorização expressa (antes do item 1): run `50422576393` verde no evento `pull_request` (PR #3, rascunho) |
+| 3 | `build-pages-artifact` como check obrigatório | Sim, depois da primeira execução remota verde | Evita `main` quebrada no build limpo. A condição técnica foi cumprida em 2026-12-19 (run `50422576393`); a mudança na proteção da `main` continua decisão humana pendente |
 | 4 | G5 (leitura) | (b) como política agora; (c) como alvo | Seção 2.1 |
 | 5 | Z5 (escrita do qa) | Manter negado até P1 remoto + 2º revisor + sandbox para testes | Seção 2.2 |
 | 6 | L6 | Não aceitar antes de P1 remoto | Seção 2.3 |

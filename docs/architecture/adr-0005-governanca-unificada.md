@@ -338,6 +338,24 @@ A ADR **continua proposta** (G1 pendente); nada desta seção é aceite. Registr
 
 **Pendências de validação no CI remoto:** M3, P1 (job graph, envio do artefato só fora de `pull_request`, `deploy-pages` encontrando o artefato de outro job), `npm audit` com o Vite 6.4.6 no Ubuntu, testes de link simbólico de arquivo (pulados no Windows) e o arquivo novo `governanceCatalog.test.ts` em Linux. Dependem de revisor humano e de autorização de push.
 
+## 5D. Validação no CI remoto (2026-12-19)
+
+Push de `feat/block-5a` e PR #3 em rascunho para a `main`, autorizados expressamente (a PR #1 não foi alterada; nenhuma ADR foi aceita). As linhas "NÃO VERIFICADO REMOTAMENTE" das tabelas das seções 5B e 5C e a lista de pendências acima ficam como registro do estado anterior; a situação vigente é a desta seção.
+
+| Item | Situação | Evidência |
+|---|---|---|
+| M3 | **VERIFICADO no CI remoto** | Run [`50422576393`](https://github.com/felipesilv0607-lab/agentes/actions/runs/50422576393): `verify-and-build` não executa `agent-scope-check.test.mjs`; `scope-checker-tests` 61/61 |
+| P1 (CI), evento `pull_request` | **VERIFICADO no CI remoto** | `build-pages-artifact` depois de `verify-and-build`, sem restauração de cache, sem testes; "Upload Pages artifact" pulado; `deploy` ignorado |
+| P1 (CI), evento `push` na `main` | **PENDENTE** | Envio do artefato e `deploy-pages` encontrando o artefato de outro job só ocorrem depois de merge (exige revisor humano) |
+| `npm audit` com Vite 6.4.6 no Ubuntu | **VERIFICADO** | 0 vulnerabilidades no dashboard e no runtime |
+| Links simbólicos de arquivo e `governanceCatalog.test.ts` em Linux | **VERIFICADOS** | scripts 168/168 e runtime 221/221 com 0 pulados (no Windows: 166 + 2 e 220 + 1) |
+| Publisher (RV-B-L1, `0b4a87a`) | **VERIFICADO** | publisher 50/50 |
+| `build-pages-artifact` como check obrigatório | **PENDENTE** (decisão humana) | Proteção da `main` inalterada: checks `verify-and-build` e `scope-checker-tests` |
+
+Resumo da execução: PR #3 (rascunho, `feat/block-5a` → `main`, commit `ba1aa10`), evento `pull_request`, 2026-12-19 01:03–01:05 UTC, **sucesso**: `verify-and-build` aprovado (scripts 168/168, runtime 221/221, orquestrador 284/284, publisher 50/50, dashboard 77/77, **0 pulados**: os testes de link simbólico de arquivo rodaram no Ubuntu; `npm audit` 0 no dashboard e no runtime; Vite 6.4.6; sem `agent-scope-check.test.mjs`), `scope-checker-tests` 61/61, `build-pages-artifact` aprovado (nenhuma restauração de cache, nenhum teste executado, passo "Upload Pages artifact" **pulado**), `deploy` ignorado.
+
+**Efeito nas decisões:** o pré-requisito "P1 verificado no CI remoto" de Z5 e L6 está cumprido **para o evento `pull_request`**; isso **não** decide Z5 nem L6 (continuam pendentes, L6 não aceito) e não supre o segundo revisor humano. Os riscos residuais (1)–(7) da seção 5B continuam, exceto o item (7), que passa a valer só para o evento `push` na `main`.
+
 ## 6. Testes previstos quando aprovado
 
 - Para cada categoria de caminho (governança, configuração, segredo, contrato, CI, código, teste, documentação, fora da árvore): casos positivos e negativos por agente, inclusive caixa, nomes curtos, `:`, ponto final e Unicode.
