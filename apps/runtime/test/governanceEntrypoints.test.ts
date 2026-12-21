@@ -75,7 +75,8 @@ function walk(entries: readonly string[], read: ReadSource): { reached: Map<stri
     const { file, chain } = queue.shift()!;
     if (reached.has(file)) continue;
     reached.set(file, chain);
-    if (BLOCKED_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+    // Sem distinção de caixa: no Windows o Node carrega "./Sandbox/x.ts" como "./sandbox/x.ts" (revisão de 2026-12-21).
+    if (BLOCKED_PREFIXES.some((prefix) => file.toLowerCase().startsWith(prefix))) {
       violations.push(`${file} alcançado por: ${chain.join(" → ")}`);
       continue;
     }
@@ -83,6 +84,10 @@ function walk(entries: readonly string[], read: ReadSource): { reached: Map<stri
     for (const d of dynamic) violations.push(`${file}: carregamento dinâmico proibido: ${d}`);
     for (const spec of specifiers) {
       if (spec.startsWith("node:")) continue;
+      if (!/^\.{1,2}\/[A-Za-z0-9_./-]+\.ts$/.test(spec)) {
+        violations.push(`${file}: especificador fora do formato relativo seguro ./x.ts (${spec})`);
+        continue;
+      }
       if (!spec.startsWith("./") && !spec.startsWith("../")) {
         violations.push(`${file}: especificador não relativo e fora de node:* (${spec})`);
         continue;
@@ -149,6 +154,16 @@ test("F5 (controle negativo): a guarda detecta importação direta, reexportaç�
       name: "import() dinâmico",
       files: { "apps/runtime/src/main.ts": 'const m = await import("./" + "sandbox/dockerRunner.ts");\n' },
       expect: /carregamento dinâmico proibido/,
+    },
+    {
+      name: "variação de caixa (Windows)",
+      files: { "apps/runtime/src/main.ts": 'import { x } from "./Sandbox/dockerRunner.ts";\n' },
+      expect: /Sandbox\/dockerRunner\.ts alcançado/,
+    },
+    {
+      name: "especificador com %XX ou consulta",
+      files: { "apps/runtime/src/main.ts": 'import { x } from "./%73andbox/tar.ts?x=1";\n' },
+      expect: /fora do formato relativo seguro/,
     },
     {
       name: "caminho com ..",

@@ -19,18 +19,21 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/, "token do Slack"],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/i, "cabeçalho Authorization"],
   [/\b[A-Za-z]:[\\/]+Users[\\/]/i, "caminho local do Windows"],
-  // RV-A-L6: caminho de rede/UNC (\\host\c$\Users\..., //host/share/Users/...) e prefixo \\?\.
-  [/(?:\\\\|\/\/)[^\\/\s]+[\\/]+(?:[^\\/\s]+[\\/]+)?Users[\\/]/i, "caminho de rede (UNC)"],
+  // RV-A-L6: caminho de rede/UNC com barra invertida (\\host\c$\Users\...) e prefixo \\?\.
+  [/\\\\[^\\/\s]+[\\/]+(?:[^\\/\s]+[\\/]+)?Users[\\/]/i, "caminho de rede (UNC)"],
+  // Forma com barras normais (//host/share/Users/...) só no início do texto ou depois de
+  // espaço/aspas/parêntese/igual: nunca depois de `:` (URL como https://x/users/...).
+  [/(?:^|[\s"'(=])\/\/[^/\s]+\/+(?:[^/\s]+\/+)?Users\//i, "caminho de rede (UNC)"],
   [/(?:^|[\s"'(=])\/(?:home|Users|root)\/[^\s/]+/, "caminho local de usuário"],
 ];
-
-/** Teto de trechos base64 decodificados por texto (custo limitado). */
-const MAX_BASE64_VIEWS = 64;
 
 /**
  * RV-A-L6: além do texto cru, confere visões normalizadas para que escapes
  * simples não contornem os padrões: escapes JSON (`\uXXXX`, `\"`, `\\`, `\/`)
- * desfeitos e trechos base64/base64url (>= 24 caracteres) decodificados.
+ * desfeitos e trechos base64/base64url (>= 24 caracteres) decodificados a partir
+ * dos deslocamentos 0 a 3 (um caractere colado à frente não desalinha a
+ * decodificação). Sem teto de trechos: o custo é linear no tamanho do texto, e
+ * um teto deixaria de conferir o resto em silêncio (revisão de 2026-12-21).
  * Continua heurística (defesa em profundidade); o controle real é não enviar
  * conteúdo do repositório ao gateway.
  */
@@ -40,11 +43,12 @@ function views(text: string): string[] {
     .replace(/\\u[0-9a-fA-F]{4}/g, (escape: string) => JSON.parse(`"${escape}"`) as string)
     .replace(/\\(["\\/])/g, "$1");
   if (unescaped !== text) out.push(unescaped);
-  let count = 0;
   for (const source of out.slice()) {
     for (const match of source.matchAll(/[A-Za-z0-9+/_-]{24,}={0,2}/g)) {
-      if (count++ >= MAX_BASE64_VIEWS) break;
-      out.push(Buffer.from(match[0].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("latin1"));
+      const normalized = match[0].replace(/-/g, "+").replace(/_/g, "/");
+      for (let offset = 0; offset < 4; offset++) {
+        out.push(Buffer.from(normalized.slice(offset), "base64").toString("latin1"));
+      }
     }
   }
   return out;

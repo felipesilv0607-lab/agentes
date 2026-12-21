@@ -19,7 +19,10 @@ export function unsafePathReason(candidate: unknown): string | null {
   if (/\p{Cc}/u.test(candidate)) return "caminho com caractere de controle";
   // RV-A-L3: formatação invisível (bidi, ZWJ, BOM...) e separadores de linha/parágrafo
   // permitem falsificar visualmente o caminho mostrado na aprovação.
-  if (/[\p{Cf}\p{Zl}\p{Zp}]/u.test(candidate)) return "caminho com caractere invisível de formatação (bidi/Cf)";
+  // Revisão de 2026-12-21: também Default_Ignorable (preenchedores Hangul, CGJ, seletores de
+  // variação), espaços não ASCII (NBSP, U+3000) e surrogates isolados (colidem como U+FFFD no tar).
+  if (/[\uD800-\uDFFF]/u.test(candidate)) return "caminho com surrogate UTF-16 isolado"; // par válido = 1 ponto de código no modo u
+  if (/[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|[^\P{Zs} ]/u.test(candidate)) return "caminho com caractere invisível de formatação (bidi/Cf)";
   // RV-A-L2: curingas e caracteres reservados do Windows nunca são nome literal de arquivo.
   if (/[*?<>|"]/.test(candidate)) return "caminho com curinga ou caractere reservado do Windows (* ? < > | \")";
   if (candidate.includes("\\")) return "caminho com barra invertida";

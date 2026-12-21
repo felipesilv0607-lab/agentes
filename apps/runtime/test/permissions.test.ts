@@ -157,6 +157,10 @@ test("RV-A-L2/L3: curingas, reservados do Windows, '-' inicial e caracteres invi
     // L3: bidi (RLO, LRI, PDI), ZWJ/ZWSP, BOM, soft hyphen, separadores de linha/parágrafo e controles C1.
     "docs/a\u202Edm.exe", "docs/\u2066x\u2069.md", "docs/a\u200Db.md", "docs/a\u200Bb.md", "\uFEFFREADME.md", "docs/a\u00ADb.md",
     "docs/a\u2028b.md", "docs/a\u2029b.md", "docs/a\u0085b.md", "docs/a\u009Bb.md",
+    // Revisão de 2026-12-21: Default_Ignorable (Hangul U+115F/U+3164/U+FFA0, U+17B4, CGJ U+034F,
+    // seletor de variação U+FE0F), espaços não ASCII (NBSP, U+3000) e surrogates isolados.
+    "docs/a\u115Fb.md", "docs/a\u3164b.md", "docs/a\uFFA0b.md", "docs/a\u17B4b.md", "docs/a\u034Fb.md", "docs/a\uFE0Fb.md",
+    "docs/a\u00A0b.md", "docs/a\u3000b.md", "docs/x\uDC00.md", "docs/x\uD800.md",
   ];
   for (const p of unsafe) {
     assert.notEqual(unsafePathReason(p), null, JSON.stringify(p));

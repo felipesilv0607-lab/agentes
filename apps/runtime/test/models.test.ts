@@ -307,9 +307,20 @@ test("RV-A-L6: guarda de saída não é contornada por escapes JSON, barras dupl
     '{"texto": "linha\\u0020com \\"aspas\\" e \\/barra"}',
     "SGVsbG8sIHdvcmxkISBUaGlzIGlzIGEgc2FmZSBtZXNzYWdlLg==", // base64 de texto inofensivo
     "docs/plano-conclusao.md e /api/status",
+    // Revisão de 2026-12-21 (Média): URLs não são caminho UNC.
+    "GET https://api.github.com/users/octocat/repos",
+    "https://github.com/users/octocat/projects",
+    "https://example.com/Users/alice/profile",
+    "http://localhost:4318/api/users/Users/x",
   ]) {
     assert.equal(guard.check(content), null, content);
   }
+  // Revisão de 2026-12-21 (Baixa): base64 desalinhado por caracteres colados e
+  // segredo depois de mais de 64 trechos-isca continuam detectados.
+  const secret = Buffer.from(" ghp_0123456789abcdefghijklmnopqrstuvwxyz", "utf8").toString("base64");
+  for (const prefix of ["x", "ab", "abc"]) assert.notEqual(guard.check(prefix + secret), null, `desalinhado por ${prefix.length}`);
+  const decoys = Array.from({ length: 200 }, (_, i) => `identificadorLongoDeTeste${String(i).padStart(4, "0")}`).join(" ");
+  assert.notEqual(guard.check(`${decoys} ${secret}`), null, "segredo depois de 200 iscas");
 });
 
 test("registro de uso guarda só metadados, nunca prompt nem resposta", async () => {
