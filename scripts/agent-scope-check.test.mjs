@@ -48,6 +48,10 @@ test("compileScope: exclusões com ! prevalecem sobre os padrões permitidos", (
   assert.ok(inScope("scripts/x.test.mjs"));
   assert.ok(!inScope("scripts/governanca.test.mjs"));
   assert.ok(!inScope("scripts/x.mjs"));
+  // RV-A-L4: a exclusão vale em qualquer caixa; o padrão permitido continua sensível à caixa.
+  assert.ok(!inScope("scripts/Governanca.test.mjs"));
+  assert.ok(!inScope("scripts/GOVERNANCA.TEST.mjs"));
+  assert.ok(!inScope("Scripts/x.test.mjs"));
 });
 
 test("unsafePathReason rejeita traversal, absolutos, barra invertida, segmentos inválidos e diretórios", () => {

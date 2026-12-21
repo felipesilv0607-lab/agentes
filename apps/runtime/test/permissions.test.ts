@@ -150,6 +150,38 @@ test("caminhos inseguros são negados para leitura e escrita", () => {
   assert.equal(isolated.evaluate("developer", { kind: "read", path: 42 }).rule, "unsafe-path");
 });
 
+test("RV-A-L2/L3: curingas, reservados do Windows, '-' inicial e caracteres invisíveis são caminhos inseguros", () => {
+  const unsafe = [
+    // L2: curingas e reservados do Windows; segmento confundível com opção de comando.
+    "docs/*.md", "docs/a?.md", "docs/<x>.md", "docs/a|b.md", 'docs/"x".md', "-rf", "docs/--force.md", "docs/-x/a.md",
+    // L3: bidi (RLO, LRI, PDI), ZWJ/ZWSP, BOM, soft hyphen, separadores de linha/parágrafo e controles C1.
+    "docs/a\u202Edm.exe", "docs/\u2066x\u2069.md", "docs/a\u200Db.md", "docs/a\u200Bb.md", "\uFEFFREADME.md", "docs/a\u00ADb.md",
+    "docs/a\u2028b.md", "docs/a\u2029b.md", "docs/a\u0085b.md", "docs/a\u009Bb.md",
+  ];
+  for (const p of unsafe) {
+    assert.notEqual(unsafePathReason(p), null, JSON.stringify(p));
+    assert.equal(isolated.evaluate("developer", { kind: "read", path: p }).rule, "unsafe-path", JSON.stringify(p));
+    assert.equal(isolated.evaluate("documentation-engineer", write(p)).rule, "unsafe-path", JSON.stringify(p));
+  }
+  // Sem regressão: nomes comuns, hífen no meio, acentos e não latinos continuam válidos.
+  for (const p of ["docs/a-b.md", "docs/x-.md", "docs/plano-conclusão.md", "docs/日本語.md", "docs/a_b.c.md", "apps/runtime/src/x.ts"]) {
+    assert.equal(unsafePathReason(p), null, p);
+  }
+});
+
+test("RV-A-L4: exclusão '!' do writeScope vale em qualquer caixa (lado restritivo)", () => {
+  const scope = compileScope(["a/*.md", "!a/x.md"]);
+  assert.equal(scope("a/y.md"), true);
+  assert.equal(scope("a/x.md"), false);
+  assert.equal(scope("a/X.md"), false, "variação de caixa da exclusão não pode entrar no escopo");
+  assert.equal(scope("A/y.md"), false, "padrão permitido continua sensível à caixa sem ignoreCase");
+  // Escopo real do qa-engineer: as exclusões de scripts/ valem em qualquer caixa.
+  const qa = compileScope(catalog.agents.find((agent) => agent.id === "qa-engineer")!.writeScope);
+  for (const p of ["scripts/agent-catalog.test.mjs", "scripts/Agent-Catalog.test.mjs", "scripts/SECURITY-BASELINE.test.mjs"]) {
+    assert.equal(qa(p), false, p);
+  }
+});
+
 test("leitura de segredos e dependências é negada; leitura comum é permitida", () => {
   for (const p of [".env", "apps/runtime/.env.local", "certs/server.pem", "a/b.key", "home/.npmrc", "apps/dashboard/node_modules/x/index.js", "config/credentials.json"]) {
     assert.equal(production.evaluate("code-reviewer", { kind: "read", path: p }).rule, "secret-path", p);
@@ -168,6 +200,8 @@ test("semântica de glob equivale à do verificador de escopo (sem depender dele
     "README.md", "readme.md", "docs/a.md", "docs/a/b/c.md", "scripts/x.test.mjs", "scripts/a/b/x.test.mjs", "scripts/agent-catalog.test.mjs",
     "scripts/fixtures/x", ".github/workflows/a.yml", "apps/dashboard/src/a.test.tsx", "AGENTS.md", "x/AGENTS.md", "a/x.md", "a/y.md",
     "a/b/c", "b/c", "x/b", "standards/x", "Standards/x",
+    // RV-A-L4: variações de caixa de exclusões ('!') precisam dar o mesmo resultado nos dois.
+    "a/X.md", "A/x.md", "scripts/Agent-Catalog.test.mjs", "scripts/agent-scope-check.TEST.mjs",
   ];
   for (const scope of scopes) {
     for (const ignoreCase of [false, true]) {

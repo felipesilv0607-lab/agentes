@@ -226,12 +226,16 @@ export function globToRegExp(glob, { ignoreCase = false } = {}) {
   return new RegExp(`^${source}$`, ignoreCase ? "i" : "");
 }
 
-/** Separa um writeScope em padrões permitidos e exclusões (`!glob`). */
+/**
+ * Separa um writeScope em padrões permitidos e exclusões (`!glob`).
+ * RV-A-L4: exclusões ignoram sempre maiúsculas/minúsculas (lado restritivo);
+ * mesma semântica do Permission Engine (apps/runtime/src/permissions/paths.ts).
+ */
 export function compileScope(writeScope, { ignoreCase = false } = {}) {
   const allow = [];
   const deny = [];
   for (const entry of writeScope) {
-    if (entry.startsWith("!")) deny.push(globToRegExp(entry.slice(1), { ignoreCase }));
+    if (entry.startsWith("!")) deny.push(globToRegExp(entry.slice(1), { ignoreCase: true }));
     else allow.push(globToRegExp(entry, { ignoreCase }));
   }
   return (repoPath) => allow.some((re) => re.test(repoPath)) && !deny.some((re) => re.test(repoPath));
