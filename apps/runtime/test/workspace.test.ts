@@ -20,7 +20,7 @@ import { collectChangesetFromTar, validateChangeset } from "../src/workspace/cha
 // Coleta do workspace no HOST só existe como auxiliar de teste (V-I10): a produção coleta pelo tar.
 import { collectChangesetFromHostForTests as collectChangeset } from "./sandboxHostCollector.ts";
 import { GitTreeError, listTree, resolveCommit } from "../src/workspace/gitTree.ts";
-import { createWorkspace, removeTree, sha256Hex, WorkspaceError } from "../src/workspace/workspaceManager.ts";
+import { createWorkspace, exportWorkspaceArchive, removeTree, sha256Hex, WorkspaceError } from "../src/workspace/workspaceManager.ts";
 import type { Workspace } from "../src/workspace/workspaceManager.ts";
 
 const catalog = loadRuntimeCatalog(DEFAULT_REPO_ROOT);
@@ -100,6 +100,50 @@ test("exportação: só objetos do commit-base permitidos à leitura; links, sub
   assert.equal(ws.manifest.entries.find((entry) => entry.path === "scripts/run.sh")?.executable, true);
   assert.ok(Object.isFrozen(ws.manifest) && Object.isFrozen(ws.manifest.entries));
   assert.equal(ws.manifest.baseCommit, fx.base);
+});
+
+test("RV-B-M1: tar de entrada vem dos objetos Git em memória, igual ao do disco, e ignora o working tree", (t) => {
+  const fx = makeFixture(t);
+  const options = { repoRoot: fx.repo, baseCommit: fx.base, agentId: "developer", engine: isolated };
+  // O working tree diverge do commit-base: nada disso pode entrar no tar.
+  writeFileSync(path.join(fx.repo, "README.md"), "ALTERADO NO DISCO\n");
+  writeFileSync(path.join(fx.repo, "nao-rastreado.txt"), "local\n");
+  const parentBefore = readdirSync(fx.parent);
+  const exported = exportWorkspaceArchive(options);
+  assert.deepEqual(readdirSync(fx.parent), parentBefore, "nenhum diretório criado");
+  assert.ok(Object.isFrozen(exported) && Object.isFrozen(exported.manifest));
+
+  const limits = { maxEntries: 100, maxFileBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024 };
+  const parsed = readTar(exported.archive, limits);
+  assert.deepEqual(parsed.violations, []);
+  assert.deepEqual([...parsed.files.keys()].sort(), exported.manifest.entries.map((entry) => entry.path).sort());
+  for (const entry of exported.manifest.entries) {
+    const file = parsed.files.get(entry.path)!;
+    assert.equal(sha256Hex(file.data), entry.sha256, entry.path);
+    assert.equal(file.data.length, entry.size, entry.path);
+    assert.equal(file.executable, entry.executable, entry.path);
+  }
+  assert.equal(parsed.files.get("README.md")!.data.toString(), "leia\n", "conteúdo do commit-base, não do disco");
+  assert.equal(parsed.files.has(".env"), false);
+  assert.equal(parsed.files.has("nao-rastreado.txt"), false);
+
+  // Equivalência com o fluxo de disco (mesma seleção, mesmo manifesto, mesmos bytes do tar).
+  const ws = create(fx);
+  assert.deepEqual(exported.manifest, ws.manifest);
+  const fromDisk = writeTar(ws.manifest.entries.map((entry) => ({ path: entry.path, data: readFileSync(path.join(ws.dir, entry.path)), executable: entry.executable })));
+  assert.ok(fromDisk.equals(exported.archive));
+});
+
+test("RV-B-M1: exportação em memória aplica as mesmas recusas (caixa, limites) sem tocar o disco", (t) => {
+  const fx = makeFixture(t);
+  const options = { repoRoot: fx.repo, baseCommit: fx.base, agentId: "developer", engine: isolated };
+  assert.throws(() => exportWorkspaceArchive({ ...options, limits: { maxFiles: 2, maxFileBytes: 1024, maxTotalBytes: 1024 * 1024 } }), (error: unknown) => error instanceof WorkspaceError && error.code === "workspace-too-many-files");
+  assert.throws(() => exportWorkspaceArchive({ ...options, limits: { maxFiles: 100, maxFileBytes: 4, maxTotalBytes: 1024 * 1024 } }), (error: unknown) => error instanceof WorkspaceError && error.code === "workspace-file-too-large");
+  const collide = makeFixture(t, (repo) => {
+    const blob = git(repo, "hash-object", "-w", "--stdin");
+    git(repo, "update-index", "--add", "--cacheinfo", `100644,${blob},docs/A.md`);
+  });
+  assert.throws(() => exportWorkspaceArchive({ ...options, repoRoot: collide.repo, baseCommit: collide.base }), (error: unknown) => error instanceof WorkspaceError && error.code === "case-collision-in-base");
 });
 
 test("exportação: diretório-pai inexistente, dentro do repositório ou por junction é recusado", (t) => {

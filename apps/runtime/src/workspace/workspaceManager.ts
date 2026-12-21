@@ -22,6 +22,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync
 import path from "node:path";
 
 import type { PermissionEngine } from "../permissions/engine.ts";
+import { writeTar } from "../sandbox/tar.ts";
 import { listTree, readBlobs } from "./gitTree.ts";
 
 export interface WorkspaceLimits {
@@ -103,9 +104,20 @@ function checkedParent(parentDir: string, repoRoot: string): string {
   return real;
 }
 
-export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
+export type ExportWorkspaceOptions = Omit<CreateWorkspaceOptions, "parentDir">;
+
+interface SelectedFile {
+  readonly path: string;
+  readonly data: Buffer;
+  readonly executable: boolean;
+}
+
+/**
+ * Seleção comum às duas exportações: árvore do commit-base, decisão de leitura
+ * do Permission Engine, exclusões e limites. Tudo em memória (objetos Git).
+ */
+function selectWorkspaceFiles(options: ExportWorkspaceOptions): { files: SelectedFile[]; manifest: WorkspaceManifest } {
   const limits = options.limits ?? DEFAULT_WORKSPACE_LIMITS;
-  const parent = checkedParent(options.parentDir, options.repoRoot);
   const excluded: ExcludedEntry[] = [];
   const selected: { path: string; sha: string; executable: boolean }[] = [];
   const seenFolded = new Map<string, string>();
@@ -137,22 +149,14 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
   if (selected.length > limits.maxFiles) throw new WorkspaceError("workspace-too-many-files");
 
   const blobs = readBlobs(options.repoRoot, selected.map((item) => item.sha), limits.maxTotalBytes);
-  const dir = mkdtempSync(path.join(parent, "ws-"));
+  const files: SelectedFile[] = [];
   const entries: ManifestEntry[] = [];
-  try {
-    for (const item of selected) {
-      const data = blobs.get(item.sha);
-      if (data === undefined) throw new WorkspaceError("blob-missing");
-      if (data.length > limits.maxFileBytes) throw new WorkspaceError("workspace-file-too-large");
-      const target = path.join(dir, ...item.path.split("/"));
-      if (!isInside(target, dir)) throw new WorkspaceError("path-escape");
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, data, { flag: "wx", mode: item.executable ? 0o755 : 0o644 });
-      entries.push(Object.freeze({ path: item.path, sha256: sha256Hex(data), size: data.length, executable: item.executable }));
-    }
-  } catch (error) {
-    removeTree(dir);
-    throw error;
+  for (const item of selected) {
+    const data = blobs.get(item.sha);
+    if (data === undefined) throw new WorkspaceError("blob-missing");
+    if (data.length > limits.maxFileBytes) throw new WorkspaceError("workspace-file-too-large");
+    files.push({ path: item.path, data, executable: item.executable });
+    entries.push(Object.freeze({ path: item.path, sha256: sha256Hex(data), size: data.length, executable: item.executable }));
   }
   const manifest: WorkspaceManifest = Object.freeze({
     baseCommit: options.baseCommit,
@@ -160,7 +164,50 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
     entries: Object.freeze(entries),
     excluded: Object.freeze(excluded.map((item) => Object.freeze(item))),
   });
+  return { files, manifest };
+}
+
+/** Workspace em disco (uso no host: testes e inspeção). Para o contêiner, usar `exportWorkspaceArchive`. */
+export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
+  const parent = checkedParent(options.parentDir, options.repoRoot);
+  const { files, manifest } = selectWorkspaceFiles(options);
+  const dir = mkdtempSync(path.join(parent, "ws-"));
+  try {
+    for (const file of files) {
+      const target = path.join(dir, ...file.path.split("/"));
+      if (!isInside(target, dir)) throw new WorkspaceError("path-escape");
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, file.data, { flag: "wx", mode: file.executable ? 0o755 : 0o644 });
+    }
+  } catch (error) {
+    removeTree(dir);
+    throw error;
+  }
   return Object.freeze({ dir, manifest });
+}
+
+export interface WorkspaceArchive {
+  /** Tar de entrada do contêiner (só arquivos regulares; caminhos validados por `writeTar`). */
+  readonly archive: Buffer;
+  readonly manifest: WorkspaceManifest;
+}
+
+/**
+ * RV-B-M1 (ADR 0006, seção 8; tarefa 5B-9): tar de entrada montado DIRETO dos
+ * objetos Git em memória, sem gravar nem ler o disco. Elimina a classe de V-I10
+ * (troca de diretório por junction/link entre a exportação e a leitura). Mesma
+ * seleção e mesmo manifesto de `createWorkspace`; o conteúdo do tar é o que o
+ * manifesto descreve, por construção.
+ */
+export function exportWorkspaceArchive(options: ExportWorkspaceOptions): WorkspaceArchive {
+  const { files, manifest } = selectWorkspaceFiles(options);
+  let archive: Buffer;
+  try {
+    archive = writeTar(files);
+  } catch {
+    throw new WorkspaceError("archive-failed");
+  }
+  return Object.freeze({ archive, manifest });
 }
 
 /**
