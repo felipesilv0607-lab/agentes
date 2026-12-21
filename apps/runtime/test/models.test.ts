@@ -4,6 +4,7 @@ import { inspect } from "node:util";
 
 import { ConfigError } from "../src/config.ts";
 import { loadModelGatewayConfig, parseOllamaBaseUrl } from "../src/models/config.ts";
+import { createContentGuard } from "../src/models/contentGuard.ts";
 import { createModelGateway, normalizeRequest } from "../src/models/gateway.ts";
 import { ANTHROPIC_API_VERSION, ANTHROPIC_MESSAGES_URL } from "../src/models/providers/anthropic.ts";
 import { OPENAI_CHAT_URL } from "../src/models/providers/openai.ts";
@@ -275,6 +276,40 @@ test("guarda de saída recusa segredos e caminhos locais (defesa em profundidade
     assert.ok(!error.message.includes(content.slice(0, 20)), "mensagem não repete o conteúdo");
   }
   assert.equal(fake.calls.length, 0);
+});
+
+test("RV-A-L6: guarda de saída não é contornada por escapes JSON, barras duplicadas, UNC ou base64", async () => {
+  const fake = fakeFetch(() => json({}));
+  const gateway = createModelGateway(loadModelGatewayConfig(ENV), { fetch: fake.fetch, protectedValues: ["token-do-runtime-0123456789abcdef"] });
+  const b64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
+  const b64url = (text: string): string => Buffer.from(text, "utf8").toString("base64url");
+  const bypasses = [
+    "C:\\\\Users\\\\alguem\\\\x.txt", // barras duplicadas (texto JSON serializado)
+    "C:\\u005cUsers\\u005calguem", // \u005c = barra invertida
+    "\\u0067hp_0123456789abcdefghijklmnopqrstuvwxyz", // \u0067 = g
+    "token-do-runtime-\\u00301234\\u00356789abcdef", // valor protegido com escapes
+    "\\\\servidor\\c$\\Users\\alguem\\x.txt", // UNC
+    "//servidor/compartilhado/Users/alguem/x", // UNC com barras normais
+    "\\\\?\\C:\\Users\\alguem\\x.txt", // prefixo de caminho longo
+    `segredo em base64: ${b64("-----BEGIN RSA PRIVATE KEY-----\nabc")}`,
+    `base64url: ${b64url("ghp_0123456789abcdefghijklmnopqrstuvwxyz")}`,
+    `protegido em base64: ${b64("token-do-runtime-0123456789abcdef")}`,
+  ];
+  for (const content of bypasses) {
+    await expectCode(gateway.generate("anthropic", { messages: [{ role: "user", content }] }), "content-rejected");
+  }
+  assert.equal(fake.calls.length, 0);
+  // Sem falso positivo em texto comum (inclusive identificadores longos e JSON com escapes inofensivos).
+  const guard = createContentGuard(["token-do-runtime-0123456789abcdef"]);
+  for (const content of [
+    "Revise a segurança do runtime e documente os riscos.",
+    "função calculateTotalPriceWithDiscountAndTaxes() em apps/runtime/src/x.ts",
+    '{"texto": "linha\\u0020com \\"aspas\\" e \\/barra"}',
+    "SGVsbG8sIHdvcmxkISBUaGlzIGlzIGEgc2FmZSBtZXNzYWdlLg==", // base64 de texto inofensivo
+    "docs/plano-conclusao.md e /api/status",
+  ]) {
+    assert.equal(guard.check(content), null, content);
+  }
 });
 
 test("registro de uso guarda só metadados, nunca prompt nem resposta", async () => {

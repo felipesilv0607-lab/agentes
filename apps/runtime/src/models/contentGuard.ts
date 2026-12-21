@@ -18,9 +18,37 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\bAKIA[0-9A-Z]{16}\b/, "chave de acesso AWS"],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/, "token do Slack"],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/i, "cabeçalho Authorization"],
-  [/\b[A-Za-z]:[\\/]Users[\\/]/i, "caminho local do Windows"],
+  [/\b[A-Za-z]:[\\/]+Users[\\/]/i, "caminho local do Windows"],
+  // RV-A-L6: caminho de rede/UNC (\\host\c$\Users\..., //host/share/Users/...) e prefixo \\?\.
+  [/(?:\\\\|\/\/)[^\\/\s]+[\\/]+(?:[^\\/\s]+[\\/]+)?Users[\\/]/i, "caminho de rede (UNC)"],
   [/(?:^|[\s"'(=])\/(?:home|Users|root)\/[^\s/]+/, "caminho local de usuário"],
 ];
+
+/** Teto de trechos base64 decodificados por texto (custo limitado). */
+const MAX_BASE64_VIEWS = 64;
+
+/**
+ * RV-A-L6: além do texto cru, confere visões normalizadas para que escapes
+ * simples não contornem os padrões: escapes JSON (`\uXXXX`, `\"`, `\\`, `\/`)
+ * desfeitos e trechos base64/base64url (>= 24 caracteres) decodificados.
+ * Continua heurística (defesa em profundidade); o controle real é não enviar
+ * conteúdo do repositório ao gateway.
+ */
+function views(text: string): string[] {
+  const out = [text];
+  const unescaped = text
+    .replace(/\\u[0-9a-fA-F]{4}/g, (escape: string) => JSON.parse(`"${escape}"`) as string)
+    .replace(/\\(["\\/])/g, "$1");
+  if (unescaped !== text) out.push(unescaped);
+  let count = 0;
+  for (const source of out.slice()) {
+    for (const match of source.matchAll(/[A-Za-z0-9+/_-]{24,}={0,2}/g)) {
+      if (count++ >= MAX_BASE64_VIEWS) break;
+      out.push(Buffer.from(match[0].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("latin1"));
+    }
+  }
+  return out;
+}
 
 export interface ContentGuard {
   /** Motivo da recusa (sem repetir o conteúdo), ou `null` se o texto pode sair. */
@@ -32,8 +60,10 @@ export function createContentGuard(secrets: readonly string[] = []): ContentGuar
   const exact = secrets.filter((value) => value.length >= 8);
   return Object.freeze({
     check(text: string): string | null {
-      for (const value of exact) if (text.includes(value)) return "valor secreto configurado ou caminho do repositório";
-      for (const [pattern, label] of PATTERNS) if (pattern.test(text)) return label;
+      for (const view of views(text)) {
+        for (const value of exact) if (view.includes(value)) return "valor secreto configurado ou caminho do repositório";
+        for (const [pattern, label] of PATTERNS) if (pattern.test(view)) return label;
+      }
       return null;
     },
   });
