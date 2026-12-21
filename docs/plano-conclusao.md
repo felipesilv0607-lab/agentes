@@ -183,6 +183,8 @@ Nenhuma infraestrutura externa, serviço pago ou deploy será criado sem autoriz
 | 16 | Endurecimentos de baixa severidade (RV-B-L2, L3; RV-A-L1–L4, L6, I3) | Pacote único de governança, por etapa | Pequenos; arquivos de governança |
 | 17 | Testes de regressão de código protegido graváveis (RV-B-L4/RV-A-L5) | Pôr na governança | Reduz escrita de coordinator/developer/qa |
 
+**Atualização de 2026-12-21 (itens 15 e 16; detalhe em `matriz-requisitos.md`, nota de 2026-12-21):** RV-B-M1 corrigido (`f0ed0f2`); RV-B-M2 itens c e d corrigidos (`db1109a`), itens a e b **abertos** (dependem de Z1, tarefa 5B-3); RV-A-L2, L3, L4 e L6 corrigidos (`75af449`, `2594d7a`, `9a3cfb6`); RV-B-L2 e RV-B-L3 abertos (exigem o motor Docker para teste); RV-A-L1 e item 17 continuam decisão humana. F5 corrigido (`a321083`). F7 (`package-manager-cache: false` explícito em `build-pages-artifact`) **proposto, não aplicado** (altera `.github/**`). Tudo local, sem push; CI remoto não executado sobre esses commits.
+
 ## 8. Revisão independente de 2026-12-18
 
 Nenhum achado crítico ou alto; 2 médios latentes, 1 baixo provado com efeito atual (Publisher), demais baixos/informativos. Detalhe na seção "Revisão independente" de [`matriz-requisitos.md`](matriz-requisitos.md). Revisão por subagentes isolados e somente leitura; **não equivale a revisão humana**.
