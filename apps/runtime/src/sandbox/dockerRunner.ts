@@ -23,6 +23,8 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
 
+import { validExecutionLimits } from "./limits.ts";
+import type { ExecutionLimits } from "./limits.ts";
 import { readTar, TarError } from "./tar.ts";
 import type { TarReadLimits, TarReadResult } from "./tar.ts";
 
@@ -31,13 +33,8 @@ export const SANDBOX_UID = 10001;
 const IMAGE_PATTERN = /^[a-z0-9][a-z0-9._/-]{0,127}@sha256:[0-9a-f]{64}$/;
 const ARG_PATTERN = /^[\x20-\x7e]{0,512}$/;
 
-export interface SandboxLimits {
-  readonly cpus: number;
-  readonly memoryMiB: number;
-  readonly pids: number;
-  readonly timeoutSeconds: number;
-  readonly workspaceMiB: number;
-}
+/** Mesmo formato e mesmos tetos dos limites aprovados (`./limits.ts`, RV-B-M2 c). */
+export type SandboxLimits = ExecutionLimits;
 
 /** Valores iniciais da ADR 0004, seção 6.2 (medidos com I14–I17). */
 export const DEFAULT_SANDBOX_LIMITS: SandboxLimits = Object.freeze({ cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 });
@@ -145,13 +142,9 @@ export function parseFramedOutput(stdout: Buffer): { readonly exitCode: number; 
   return Object.freeze({ exitCode, tar: stdout.subarray(start, stop) });
 }
 
-const positiveInt = (value: number, max: number): boolean => Number.isSafeInteger(value) && value > 0 && value <= max;
-
+/** RV-B-M2 (c): mesmos tetos e regras da aprovação (`./limits.ts`). */
 function checkLimits(limits: SandboxLimits): void {
-  if (!positiveInt(limits.cpus, 8) || !positiveInt(limits.memoryMiB, 16384) || !positiveInt(limits.pids, 4096) || !positiveInt(limits.timeoutSeconds, 3600) || !positiveInt(limits.workspaceMiB, 4096)) {
-    throw new SandboxError("invalid-limits");
-  }
-  if (limits.workspaceMiB >= limits.memoryMiB) throw new SandboxError("invalid-limits"); // tmpfs conta na memória
+  if (!validExecutionLimits(limits)) throw new SandboxError("invalid-limits");
 }
 
 /** Argumentos de `docker create` (função pura; testada sem Docker). */

@@ -128,3 +128,55 @@ test("revisão 2026-12-17: identidades comparadas sem caixa e requisição copia
   assert.equal(reads, 1);
   assert.equal(code(() => normalizeRequest(undefined as never, new Set(ids))), "invalid-request");
 });
+
+test("RV-B-M2 (d): concessões só dentro de RESTRICTED_WRITE_GLOBS; `**` e áreas comuns são recusadas", () => {
+  const service = createApprovalService(ids);
+  for (const grants of [[".github/**"], [".github/workflows/**"], [".github/workflows/deploy.yml"], [".github/*.yml"], [".github/dependabot.yml", ".github/workflows/**"]]) {
+    assert.ok(service.approve(request({ restrictedGrants: grants }), human).approvalId, JSON.stringify(grants));
+  }
+  for (const grants of [["**"], ["*"], ["**/*"], ["docs/**"], ["apps/runtime/src/**"], [".github"], [".github/"], ["*/workflows/**"], [".git*/**"], [".github/../src/**"], [".github/./x"], [".github//x"], [".GITHUB/**"], [".github/**", "docs/**"]]) {
+    assert.equal(code(() => service.approve(request({ restrictedGrants: grants }), human)), "invalid-request", JSON.stringify(grants));
+  }
+});
+
+test("RV-B-M2 (c): limites aprovados usam os mesmos tetos e regras do Sandbox Runner", async () => {
+  const { buildCreateArgs } = await import("../src/sandbox/dockerRunner.ts");
+  const { EXECUTION_LIMIT_CEILINGS } = await import("../src/sandbox/limits.ts");
+  const image = `registry.local/agentes/base@sha256:${"e".repeat(64)}`;
+  const base = { cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 };
+  const cases = [
+    base,
+    { ...base, cpus: EXECUTION_LIMIT_CEILINGS.cpus },
+    { ...base, cpus: EXECUTION_LIMIT_CEILINGS.cpus + 1 }, // antes: o runner aceitava até 8
+    { ...base, memoryMiB: EXECUTION_LIMIT_CEILINGS.memoryMiB },
+    { ...base, memoryMiB: EXECUTION_LIMIT_CEILINGS.memoryMiB + 1 }, // antes: o runner aceitava até 16384
+    { ...base, workspaceMiB: 1024 }, // tmpfs = memória: antes a aprovação aceitava, o runner recusava
+    { ...base, workspaceMiB: 2048 },
+    { ...base, pids: 4097 },
+    { ...base, timeoutSeconds: 3601 },
+    { ...base, cpus: 1.5 },
+  ];
+  for (const limits of cases) {
+    let approvalOk = true;
+    try {
+      normalizeRequest(request({ limits }), new Set(ids));
+    } catch {
+      approvalOk = false;
+    }
+    let runnerOk = true;
+    try {
+      buildCreateArgs(image, ["true"], limits);
+    } catch {
+      runnerOk = false;
+    }
+    assert.equal(approvalOk, runnerOk, `divergência entre aprovação e runner: ${JSON.stringify(limits)}`);
+  }
+  assert.equal(code(() => normalizeRequest(request({ limits: { ...base, workspaceMiB: 1024 } }), new Set(ids))), "invalid-request");
+  // Tetos adotados = os mais restritivos dos dois lados (4 CPUs, 8 GiB); recusados nos dois.
+  assert.deepEqual({ ...EXECUTION_LIMIT_CEILINGS }, { cpus: 4, memoryMiB: 8192, pids: 4096, timeoutSeconds: 3600, workspaceMiB: 4096 });
+  for (const limits of [{ ...base, cpus: 5 }, { ...base, memoryMiB: 8193 }]) {
+    assert.equal(code(() => normalizeRequest(request({ limits }), new Set(ids))), "invalid-request", JSON.stringify(limits));
+    assert.throws(() => buildCreateArgs(image, ["true"], limits), JSON.stringify(limits));
+  }
+  assert.doesNotThrow(() => buildCreateArgs(image, ["true"], base));
+});

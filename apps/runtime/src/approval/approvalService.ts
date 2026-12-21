@@ -15,6 +15,10 @@
 
 import { createHash, randomUUID } from "node:crypto";
 
+import { RESTRICTED_WRITE_GLOBS } from "../permissions/engine.ts";
+import { EXECUTION_LIMIT_KEYS, validExecutionLimits } from "../sandbox/limits.ts";
+import type { ExecutionLimits } from "../sandbox/limits.ts";
+
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
 const SHA256 = /^[0-9a-f]{64}$/;
 const SHA1 = /^[0-9a-f]{40}$/;
@@ -22,12 +26,23 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** Identidades que nunca aprovam (S2). */
 const NON_HUMAN_IDS = new Set(["orchestrator", "runtime", "system", "coordinator"]);
 
-export interface ExecutionLimits {
-  readonly cpus: number;
-  readonly memoryMiB: number;
-  readonly pids: number;
-  readonly timeoutSeconds: number;
-  readonly workspaceMiB: number;
+export type { ExecutionLimits };
+
+/**
+ * RV-B-M2 (d): uma concessão só pode cobrir caminhos DENTRO de um glob restrito
+ * (`RESTRICTED_WRITE_GLOBS`, hoje `.github/**`): o próprio glob restrito ou um
+ * glob/caminho abaixo da sua base. `**`, `*`, `docs/**` e similares são recusados,
+ * porque concederiam escrita fora da área restrita. Segmentos vazios, `.` e `..`
+ * também são recusados.
+ */
+function grantInsideRestricted(grant: string): boolean {
+  if (grant.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return false;
+  return RESTRICTED_WRITE_GLOBS.some((restricted) => {
+    if (grant === restricted) return true;
+    if (!restricted.endsWith("/**")) return false;
+    const base = restricted.slice(0, -2); // ".github/"
+    return grant.startsWith(base) && grant.length > base.length;
+  });
 }
 
 export interface ApprovalRequest {
@@ -90,8 +105,6 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-const isPositiveInt = (value: unknown, max: number): boolean => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= max;
-
 /** Valida e normaliza a requisição; lança `invalid-request` em qualquer desvio. */
 export function normalizeRequest(input: ApprovalRequest, agentIds: ReadonlySet<string>): ApprovalRequest {
   const fail = (): never => {
@@ -118,10 +131,12 @@ export function normalizeRequest(input: ApprovalRequest, agentIds: ReadonlySet<s
     if (!Array.isArray(list) || list.length > 32 || list.some((item) => typeof item !== "string" || !/^[A-Za-z0-9._*/-]{1,128}$/.test(item))) fail();
     if (new Set(list).size !== list.length) fail();
   }
+  if (!raw.restrictedGrants.every(grantInsideRestricted)) fail();
   const limits = raw.limits as unknown as Record<string, unknown>;
   if (limits === null || typeof limits !== "object") fail();
-  if (canonical(Object.keys(limits).sort()) !== canonical(["cpus", "memoryMiB", "pids", "timeoutSeconds", "workspaceMiB"])) fail();
-  if (!isPositiveInt(limits.cpus, 4) || !isPositiveInt(limits.memoryMiB, 8192) || !isPositiveInt(limits.pids, 4096) || !isPositiveInt(limits.timeoutSeconds, 3600) || !isPositiveInt(limits.workspaceMiB, 4096)) fail();
+  if (canonical(Object.keys(limits).sort()) !== canonical([...EXECUTION_LIMIT_KEYS].sort())) fail();
+  // RV-B-M2 (c): mesmos tetos e regras do Sandbox Runner (fonte única).
+  if (!validExecutionLimits(limits as unknown as ExecutionLimits)) fail();
   return Object.freeze({
     taskId: raw.taskId,
     planHash: raw.planHash,
