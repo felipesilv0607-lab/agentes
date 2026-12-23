@@ -388,6 +388,13 @@ test("RV-B-I2: o git é resolvido só em diretório absoluto do PATH; entrada re
   const found = resolveGitBinary(["relativo", dir].join(sep));
   assert.equal(found, path.join(dir, name));
   assert.ok(found !== null && path.isAbsolute(found));
+  // Cache por valor de PATH (revisão de 2026-12-23): outro PATH → outra resolução.
+  const other = mkdtempSync(path.join(tmpdir(), "agentes-git2-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  writeFileSync(path.join(other, name), "");
+  assert.equal(resolveGitBinary(other), path.join(other, name));
+  assert.equal(resolveGitBinary(dir), path.join(dir, name));
+  assert.equal(resolveGitBinary(""), null);
   // O processo real encontra um git absoluto (o CI e a máquina local têm git).
   const real = resolveGitBinary();
   assert.ok(real !== null && path.isAbsolute(real));

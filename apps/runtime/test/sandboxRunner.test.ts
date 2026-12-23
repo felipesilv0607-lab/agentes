@@ -96,6 +96,9 @@ test("wrapper: agente com saída descartada, tempo-limite por SIGKILL, encerrame
   const t0 = lines.indexOf("read -r u0 _ </proc/uptime || exit 73");
   const t1 = lines.indexOf("read -r u1 _ </proc/uptime || exit 73");
   assert.ok(t0 > 0 && t0 < t1 && t1 < kill && lines[t0 + 1]?.startsWith("timeout -s KILL"));
+  // Yama conferido pelo PID 1 antes de o agente existir.
+  const yama = lines.indexOf('y=0; read -r y </proc/sys/kernel/yama/ptrace_scope; [ "${y:-0}" -ge 1 ] 2>/dev/null || exit 74');
+  assert.ok(yama > 0 && yama < t0);
   assert.ok(!/AGENTES-EXIT|>&2/.test(WRAPPER), "nenhum marcador em stderr");
 });
 
@@ -379,4 +382,32 @@ test("auditoria de 2026-12-23: imagem com VOLUME declarado é recusada (volume a
   assert.equal(await runner.sandboxAvailable(IMAGE), false);
   await assert.rejects(runner.runInSandbox(fakeRequest()), (error: unknown) => error instanceof runner.SandboxError && error.code === "image-unavailable");
   assert.ok(fake.calls.every((call) => call[0] === "image"), "nenhum contêiner é criado");
+});
+
+// Revisão de 2026-12-23 (lacuna de cobertura): códigos do wrapper e indicador de tempo-limite sem Docker.
+function frame(code: number, to: 0 | 1): Buffer {
+  const n = "12345678-1234-4234-8234-123456789abc";
+  return Buffer.concat([Buffer.from(`AGENTES-BEGIN ${n}\n`), Buffer.alloc(1024), Buffer.from(`\nAGENTES-END ${n} ${code} ${to}\n`)]);
+}
+const closeWith = (stdout: Buffer, code: number) => (child: FakeChild): void => {
+  child.stdout.end(stdout);
+  child.stderr.end();
+  setImmediate(() => child.emit("close", code));
+};
+const bigRequest = () => ({ ...fakeRequest(), maxOutputBytes: 64 * 1024 });
+
+test("wrapper: tar com falha (70) → invalid-output; Yama 0 (74) → engine-failed", async (t) => {
+  for (const [code, status] of [["70", "invalid-output"], ["74", "engine-failed"]] as const) {
+    const { runner } = await loadRunnerWithFakeDocker(t, closeWith(Buffer.alloc(0), Number(code)), { inspect: `false ${code}` });
+    assert.equal((await runner.runInSandbox(bigRequest())).status, status, code);
+  }
+});
+
+test("RV-B-L2: 137 do próprio agente → agent-failed com saída; só o indicador do PID 1 vira timeout", async (t) => {
+  const own = await loadRunnerWithFakeDocker(t, closeWith(frame(137, 0), 0), { inspect: "false 0" });
+  const failed = await own.runner.runInSandbox(bigRequest());
+  assert.deepEqual([failed.status, failed.agentExitCode, failed.output !== null], ["agent-failed", 137, true]);
+  const real = await loadRunnerWithFakeDocker(t, closeWith(frame(137, 1), 0), { inspect: "false 0" });
+  const timedOut = await real.runner.runInSandbox(bigRequest());
+  assert.deepEqual([timedOut.status, timedOut.output], ["timeout", null]);
 });

@@ -60,16 +60,17 @@ function neutralEnv(): Record<string, string> {
  * (2026-12-18): o nome solto dependia da busca do sistema; mesmo critério do
  * cliente Docker (`resolveDockerBinary`). Ausente → falha fechada.
  */
-let gitBinary: string | undefined;
+/** Cache do último resultado positivo, válido só para o mesmo valor de PATH (revisão de 2026-12-23). */
+let gitBinary: { readonly path: string; readonly forPath: string } | undefined;
 export function resolveGitBinary(searchPath: string | undefined = process.env.PATH ?? process.env.Path): string | null {
-  if (gitBinary !== undefined && searchPath === (process.env.PATH ?? process.env.Path)) return gitBinary;
+  if (gitBinary !== undefined && gitBinary.forPath === (searchPath ?? "")) return gitBinary.path;
   const name = process.platform === "win32" ? "git.exe" : "git";
   for (const dir of (searchPath ?? "").split(process.platform === "win32" ? ";" : ":")) {
     if (dir === "" || !path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, name);
     try {
       if (statSync(candidate).isFile()) {
-        if (searchPath === (process.env.PATH ?? process.env.Path)) gitBinary = candidate;
+        gitBinary = { path: candidate, forPath: searchPath ?? "" };
         return candidate;
       }
     } catch {

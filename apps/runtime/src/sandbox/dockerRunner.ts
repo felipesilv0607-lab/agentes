@@ -97,6 +97,11 @@ export const WRAPPER = [
   "cd /workspace",
   "set +e",
   't="$1"; shift',
+  // Revisão de 2026-12-23: o enquadramento (nonce, código, indicador `to`) depende de o agente,
+  // com o mesmo uid, não alcançar a memória do PID 1. Com Yama `ptrace_scope` 0 isso não vale:
+  // recusa antes de iniciar o agente (74 → engine-failed). O `read` do BusyBox devolve 1 neste
+  // arquivo do procfs mesmo lendo o valor: vale só o valor (ausente/vazio → 0 → recusa).
+  'y=0; read -r y </proc/sys/kernel/yama/ptrace_scope; [ "${y:-0}" -ge 1 ] 2>/dev/null || exit 74',
   "read -r u0 _ </proc/uptime || exit 73",
   'timeout -s KILL "$t" "$@" </dev/null >/tmp/agent.log 2>&1',
   "code=$?",
