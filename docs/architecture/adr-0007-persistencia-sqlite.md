@@ -45,3 +45,37 @@ Conversas, planos, tarefas, idempotência e o Event Store viviam só em memória
 `apps/runtime/test/persistence.test.ts` (governança), 13 testes: recuperação ponta a ponta pela API HTTP (mesmas listagens, mesmo `/api/events`, idempotência após reinício, sequências contínuas); observabilidade sem chat; configuração; gatilhos; adulteração (conteúdo, lacuna, encadeamento, payload) → recusa; migração nova/adulterada; bloqueio exclusivo; atomicidade (falha antes e depois do `publish`); falha fechada do `append`; reidratação incoerente; capacidade; backup/restauração e recusas (checksum, cabeça, manifesto ausente, destino existente). Mutação: 7/7 mutantes mortos. Ensaio com o processo real: mensagem → **encerramento forçado** → `verify` → `backup` → `restore` → runtime volta com as mensagens.
 
 **Não testado:** queda de energia real; disco cheio real (simulado por injeção); Linux/CI remoto (o `npm test` do runtime roda no CI e inclui este arquivo; ainda não executado remotamente).
+
+## 6. Revisão adversarial e auditoria funcional (2026-12-23)
+
+Corrigidos em `8fe4ff6` (revisão adversarial, subagente; não é revisão humana): WAL/SHM órfãos (Alta), caminho real do diretório de dados e do backup contra junção/UNC/8.3 (Média), reidratação pelos validadores do contrato (Média), TOCTOU na restauração e backup de diretório sem banco (Baixas). Auditoria funcional da mesma data: dados sobrevivem a encerramento forçado no Windows; idempotência vale após reinício.
+
+## 7. Dados em repouso: análise de criptografia (decisão humana pendente)
+
+**Situação:** com `AGENTES_RUNTIME_DATA_DIR`, o texto das conversas, os planos e as respostas idempotentes ficam **em claro** em `runtime.sqlite` (e no `-wal` até a consolidação), protegidos só pelas permissões do sistema de arquivos (diretório 0700 no POSIX; ACL herdada do perfil do usuário no Windows). A persistência continua **opcional e desligada por padrão**.
+
+| Alternativa | Gestão e proteção da chave | Perda de chave | Backup/restauração | Compatibilidade | Contra máquina comprometida |
+|---|---|---|---|---|---|
+| **A. Manter em claro + permissões do SO** (atual) | — | — | Simples; backup em claro | Total | Não protege (o atacante com o usuário lê tudo) |
+| **B. Criptografia do volume pelo SO** (BitLocker/FileVault/LUKS), documentada como requisito | SO/TPM | Recuperação pela chave do volume | Backups precisam de destino também cifrado | Total, sem código | Protege disco roubado/máquina desligada; não protege sessão ativa |
+| **C. Criptografia por campo** (AES-256-GCM do texto antes de gravar; chave protegida pelo SO: DPAPI no Windows, Keychain no macOS, libsecret no Linux) | Chave aleatória por instalação, envolvida pelo cofre do SO; nunca no diretório de dados nem no código | **Histórico irrecuperável** sem cópia da chave → exige exportação explícita da chave de recuperação | Backup cifrado (bom); restauração em outra máquina exige a chave | Exige migração v2 e mudar o hash encadeado (cobre o texto cifrado); sem dependência nativa nova se usar `node:crypto` + cofre via processo do SO | Protege arquivo copiado/backup vazado; não protege sessão ativa (a chave é aberta pelo runtime) |
+| D. SQLCipher (banco inteiro cifrado) | Igual a C | Igual a C | Igual a C | **Dependência nativa** (abandona `node:sqlite`), compilação por plataforma | Igual a C |
+
+**Riscos comuns:** nenhuma opção protege contra malware rodando como o usuário enquanto o runtime está aberto; chave fixa, no código ou ao lado dos dados é proibida (não seria criptografia); uma implementação apressada de C/D pode causar **perda irrecuperável do histórico**.
+
+**Recomendação técnica:** curto prazo **B** (documentar como requisito para ligar a persistência; zero risco de perda) mais o aviso já exibido no chat; médio prazo **C**, só com: migração v2 testada com reversão, chave de recuperação exportável com confirmação explícita, teste de perda de chave (o runtime recusa iniciar sem apagar nada), backup/restauração cifrados testados e revisão de segurança independente. **Nada disto foi implementado.**
+
+## 8. Retenção (auditoria funcional, bug 1; decisão humana pendente)
+
+**Problema provado:** com persistência, a capacidade (50 conversas, 2 MiB de texto, reserva de planejamento do Event Store) **não volta** ao reiniciar; não há rota nem comando de exclusão. Após atingir o teto, o chat recusa novas conversas permanentemente (`503 conversation-capacity-exceeded`).
+
+| Alternativa | Efeito | Integridade |
+|---|---|---|
+| **A. Compactação offline pela CLI** (`storage compact --keep N`, runtime parado): grava um banco NOVO só com as N conversas mais recentes e seus eventos, preserva o anterior como `.replaced-<data>` | Libera espaço sem apagar nada automaticamente | Nova cadeia com gênese que registra o hash da cabeça antiga; o banco antigo continua verificável |
+| B. Rota DELETE / arquivamento pela interface | UX direta | Exige evento de exclusão no journal somente de acréscimo e tombstone; amplia a superfície HTTP de escrita |
+| C. Expiração automática por idade | Sem ação humana | Apaga dados sem confirmação: contraria "sem perda silenciosa" |
+
+**Recomendação técnica:** **A** primeiro (não muda a API, não apaga nada, reversível); B depois, se a pessoa quiser excluir pela interface. Depende da decisão sobre retenção de dados (quanto guardar, por quanto tempo). **Não implementado.**
+
+Riscos menores registrados na auditoria: o limite de taxa do chat é zerado a cada reinício (só em memória; acesso só por loopback) e requisições recusadas também consomem o balde (comportamento documentado em `rateLimit.ts`).
+

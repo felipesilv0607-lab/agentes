@@ -14,6 +14,29 @@ Evidência local (Windows 11, Node 24.15, Docker 29.9.2) sobre `8fe4ff6`: runtim
 
 Revisões cruzadas por subagentes (não são revisão humana): sem achado Crítico ou Alto aberto. **Abertos:** orquestrador `matchPattern` quadrático (Baixa); mapas sem limite no Approval Service (Info); RV-B-I3 rótulo de instância (5B-8); `agents.json`, adaptadores, AI-AGENT-POLICY e ADR 0005 G3 ainda descrevem escrita do developer/coordinator em `apps/runtime/src` (o motor já recusa; alinhar o texto exige ciência humana sobre G3 ratificado); texto das conversas em claro no disco com o Bloco 7 ligado (decisão humana).
 
+### 0.1 Adendo de continuidade (2026-12-23, tarde) — frentes executadas
+
+Commits (`feat/block-5a`, depois de `6595cf2`): `41b2ba4` Approval Service limitado + RV-B-I3; `8b4bca1` avisos do dashboard; `11ad6b5` governança do lint e da varredura; `3e0f396` ESLint; `9eb4229` CI (varredura de segredos, lint, CodeQL, F7, Dependabot); e os commits seguintes desta seção (correções da revisão cruzada, contrato de execução do 5B, dossiê e ADR 0007 §6–§8).
+
+| Frente | Resultado |
+|---|---|
+| A — Segurança/sandbox | RV-B-I3 corrigido; limpeza de órfãos só de parados com idade mínima (B1); Docker real 16/16 |
+| B — Governança/ADRs | ESLint, varredura de segredos e guarda do contrato de execução na governança; proposta de alinhamento do texto de G3 (dossiê do 5B, seção 10) — **ciência humana** |
+| C — Persistência | Análise de criptografia em repouso e de retenção (ADR 0007, §7–§8) — **decisão humana**; persistência segue opcional e desligada por padrão |
+| D — Dashboard | Avisos de reinício/capacidade não afirmam perda de histórico persistido (bug 2 da auditoria) |
+| E — Backend | Approval Service: 1 por tarefa (sem caixa), capacidade 64, relógio monotônico, aposentadas limitadas |
+| F — Qualidade | Lint inexistente → ESLint (promessas, hooks, eval, ==) em todo TypeScript, `--no-inline-config`, zero avisos; mutação 9/9 mortos nesta etapa |
+| G — CI/supply chain | Varredura de segredos (árvore + histórico; leitura por objeto, UTF-16, linhas longas); CodeQL `security-extended` (job próprio com `security-events: write`); F7; Dependabot. A varredura e a proteção de push do GitHub já estavam ativas no repositório |
+| H — Documentação | Este registro, matriz (RQ-63/65/69, RV-B-I3), ADR 0007 §6–§8 |
+| I — Preparação do 5B | `docs/architecture/bloco-5b-preparacao.md` (recomendação sobre a ADR 0004, arquitetura, estados, vínculo da aprovação, processo filho, orçamentos, falhas, testes, matriz de ameaças T1–T12) e contrato executável sem consumidor `packages/contracts/src/execution.ts` (6 testes) |
+| J — Auditoria | Auditoria funcional ponta a ponta (subagente): fluxo de chat, SSE, REST (400–429), idempotência, cancelamento e persistência com encerramento forçado comprovados; Agent Engine, aprovações por HTTP e execução **não existem** (ADR 0004) |
+
+**Auditoria funcional — bugs:** (1) Média, capacidade esgota de vez com persistência → proposta de retenção (ADR 0007 §8, decisão humana); (2) Média, aviso de histórico perdido → **corrigido**; (3) Baixa, limite de taxa zera ao reiniciar → registrado; (4) Baixa, requisições recusadas consomem o balde → registrado (comportamento documentado). Além disso, 409 é inalcançável hoje (só existem `planned`/`cancelled`) e o build DEMO publicado não tem chat (decisão H6).
+
+**Revisão cruzada de `6595cf2..9eb4229`** (subagente): sem Crítica/Alta; M1 (varredura deixava passar linha longa, UTF-16, NUL e nomes `1:x`) e B1–B3, B5 **corrigidos** com testes; B4 (capacidade das aprovações como negação de serviço) depende da rota de aprovação: requisito registrado (sessão autenticada e cota por aprovador, SR-1). Limites documentados da varredura: segredo codificado ou quebrado em linhas.
+
+**Decisões humanas preparadas (nenhuma tomada pelo agente):** aceite das ADRs 0004 (recomendação: aceitar a rev. 2 com a S20 atrás de portão), 0005, 0006, 0007; criptografia em repouso (recomendação: B agora, C depois); retenção (recomendação: compactação offline); alinhamento textual de G3 (recomendação: alternativa A); revisão humana das PRs.
+
 **Bloqueios reais (não contornáveis pelo agente):** revisão humana das PRs #1 e #3 (proteção de branch); aceite das ADRs 0004, 0005, 0006 e 0007 (propostas); o Bloco 5B continua BLOQUEADO POR DECISÃO (Z20 e ADR 0004 não aceita): nenhuma rota de aprovação ou execução foi criada; execução real e provedores continuam desligados.
 
 ## 1. Onde o produto está
