@@ -35,6 +35,12 @@ Commits (`feat/block-5a`, depois de `6595cf2`): `41b2ba4` Approval Service limit
 
 **Revisão cruzada de `6595cf2..9eb4229`** (subagente): sem Crítica/Alta; M1 (varredura deixava passar linha longa, UTF-16, NUL e nomes `1:x`) e B1–B3, B5 **corrigidos** com testes; B4 (capacidade das aprovações como negação de serviço) depende da rota de aprovação: requisito registrado (sessão autenticada e cota por aprovador, SR-1). Limites documentados da varredura: segredo codificado ou quebrado em linhas.
 
+**Orquestrador `matchPattern` (Baixa, aberto desde a revisão de 2026-12-23): medido e encerrado sem mudança.** Pior caso no limite de texto (4000 caracteres, 2000 artigos): mínimo de 7 execuções ≈ 3 / 6 / 17 ms para 500 / 1000 / 2000 tokens, quase linear e abaixo do limite V08 de 50 ms; um teto de artigos ignorados foi experimentado e **revertido** por não alterar o custo.
+
+**CI remoto desta etapa:** run `51369375507` (`07cf461`) e run `51370316067` (`f88471e`, ESLint 10.17.0 + react-hooks 7.1.1, porque o 9.39.5 foi marcado descontinuado pelo npm) **verdes** em todos os jobs: repositório 181, runtime 257, orquestrador 284, publisher 50, dashboard 77, scope 62, lint, CodeQL `security-extended` (0 alertas abertos), varredura de segredos da árvore (249 arquivos) e do histórico, `npm audit` 0, check-bundle DEMO e publicado. `deploy` pulado (só na main).
+
+**Lição de processo:** `9eb4229` foi enviado antes de terminar a suíte completa de scripts; a run `51365987590` falhou (nome da lista de permissões casava o readDeny), corrigido em `a9063af`. Desde então, só envio depois da suíte completa local.
+
 **Decisões humanas preparadas (nenhuma tomada pelo agente):** aceite das ADRs 0004 (recomendação: aceitar a rev. 2 com a S20 atrás de portão), 0005, 0006, 0007; criptografia em repouso (recomendação: B agora, C depois); retenção (recomendação: compactação offline); alinhamento textual de G3 (recomendação: alternativa A); revisão humana das PRs.
 
 **Bloqueios reais (não contornáveis pelo agente):** revisão humana das PRs #1 e #3 (proteção de branch); aceite das ADRs 0004, 0005, 0006 e 0007 (propostas); o Bloco 5B continua BLOQUEADO POR DECISÃO (Z20 e ADR 0004 não aceita): nenhuma rota de aprovação ou execução foi criada; execução real e provedores continuam desligados.
