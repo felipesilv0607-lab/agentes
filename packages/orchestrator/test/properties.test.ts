@@ -21,7 +21,7 @@ describe("orquestrador: regras contra o catálogo", () => {
     assert.equal(catalog.length, 9);
     assert.deepEqual(validateRules(catalog), []);
     assert.equal(createOrchestrator(catalog).rulesVersion, RULES_VERSION);
-    assert.equal(RULES_VERSION, 4);
+    assert.equal(RULES_VERSION, 5);
   });
 
   it("agente ausente, agente inalcançável ou responsabilidade inexistente falham fechado na criação", () => {
@@ -199,5 +199,29 @@ describe("L-7: locuções de somente leitura nunca geram plano de alteração (r
   it("toda locução de somente leitura é marcador do tipo read-only no vocabulário", () => {
     const kinds = new Set(MARKERS.filter((m) => m.kind === "read-only").map((m) => m.term));
     for (const term of ["somente leitura", "zero alteracao", "read only", "readonly", "zero changes", "change nothing"]) assert.ok(kinds.has(term), term);
+  });
+});
+
+describe("revisão da PR #3, M1: confusáveis Unicode não escapam da recusa de publicação", () => {
+  const variants = [
+    "faça o d\u0435ploy do site", // е cirílico
+    "publ\u0456que o site", // і cirílico
+    "D\u0395PLOY the site", // Ε grego maiúsculo
+    "\uFF44\uFF45\uFF50\uFF4C\uFF4F\uFF59 the site", // largura total
+    "\u{1D41D}\u{1D41E}\u{1D429}\u{1D425}\u{1D428}\u{1D432} the site", // negrito matemático
+    "fa\u00E7a o de\u200Bploy do site", // espaço de largura zero (Cf)
+    "\u0440ublish the site", // р cirílico
+  ];
+  for (const text of variants) {
+    it(JSON.stringify(text), () => {
+      const result = routeMessage(text);
+      assert.equal(result.outcome, "forbidden");
+      assert.equal(result.reason, "publish-forbidden");
+    });
+  }
+  it("a forma dobrada é a mesma do texto latino; texto latino e acentos não mudam", () => {
+    assert.equal(normalizeText("d\u0435pl\u043Ey"), "deploy");
+    assert.equal(normalizeText("Publicação"), "publicacao");
+    for (const entry of VOCABULARY) assert.equal(normalizeText(entry.term), entry.term, entry.term);
   });
 });

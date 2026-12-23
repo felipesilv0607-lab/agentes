@@ -27,12 +27,27 @@ const CANONICAL: ReadonlyArray<readonly [string, string]> = [
 const CANONICAL_PATTERNS = CANONICAL.map(([from, to]) => [new RegExp(`(?<![\\p{L}\\p{N}])${from}(?![\\p{L}\\p{N}])`, "gu"), to] as const);
 
 /**
- * NFC → remoção de caracteres de formato (Cf) → minúsculas → apóstrofo
- * tipográfico → formas canônicas → NFD sem marcas combinantes (acentos).
- * O vocabulário passa pela mesma função (teste em `rules`).
+ * Confusáveis (revisão da PR #3, M1): letras cirílicas e gregas idênticas a latinas, já em
+ * minúsculas. Sem isto, "dеploy" (е cirílico) ou "publіque" (і cirílico) escapavam do
+ * vocabulário — inclusive da recusa de publicação. Subconjunto de UTS #39 restrito ao que
+ * se confunde com as letras do vocabulário; o restante de outras escritas fica como está.
+ */
+const CONFUSABLES: ReadonlyMap<string, string> = new Map([
+  ["а", "a"], ["в", "b"], ["с", "c"], ["ԁ", "d"], ["е", "e"], ["ё", "e"], ["һ", "h"], ["і", "i"], ["ї", "i"], ["ј", "j"],
+  ["к", "k"], ["ӏ", "l"], ["м", "m"], ["н", "h"], ["о", "o"], ["п", "n"], ["р", "p"], ["ԛ", "q"], ["г", "r"], ["ѕ", "s"], ["т", "t"],
+  ["ѵ", "v"], ["ԝ", "w"], ["х", "x"], ["у", "y"],
+  ["α", "a"], ["β", "b"], ["ε", "e"], ["η", "n"], ["ι", "i"], ["κ", "k"], ["ν", "v"], ["ο", "o"], ["ρ", "p"], ["τ", "t"],
+  ["υ", "u"], ["χ", "x"], ["γ", "y"], ["ϲ", "c"], ["ϳ", "j"], ["ı", "i"], ["ɑ", "a"], ["ɡ", "g"], ["ʏ", "y"],
+]);
+const CONFUSABLE_PATTERN = new RegExp(`[${[...CONFUSABLES.keys()].join("")}]`, "gu");
+
+/**
+ * NFKC (larguras e alfanuméricos matemáticos viram letras comuns) → remoção de caracteres
+ * de formato (Cf) → minúsculas → confusáveis → apóstrofo tipográfico → formas canônicas →
+ * NFD sem marcas combinantes (acentos). O vocabulário passa pela mesma função (teste em `rules`).
  */
 export function normalizeText(text: string): string {
-  let out = text.normalize("NFC").replace(/\p{Cf}/gu, "").toLowerCase().replace(/’/g, "'");
+  let out = text.normalize("NFKC").replace(/\p{Cf}/gu, "").toLowerCase().replace(CONFUSABLE_PATTERN, (char) => CONFUSABLES.get(char) ?? char).replace(/’/g, "'");
   for (const [pattern, to] of CANONICAL_PATTERNS) out = out.replace(pattern, to);
   return out.normalize("NFD").replace(/\p{M}/gu, "");
 }
