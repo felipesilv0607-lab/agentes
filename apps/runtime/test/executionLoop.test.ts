@@ -132,7 +132,7 @@ test("M3: com o lançador REAL (rede não isolada no Node 24) o Coordinator recu
     engine: createPermissionEngine(catalog.agents, { isolationEnabled: false }),
     accessModeOf: (id) => catalog.get(id)?.accessMode,
     // Portão aberto SÓ aqui: prova que, mesmo com ele aberto, o isolamento incompleto bloqueia.
-    gate: { realExecution: true },
+    gate: { realExecution: true, s20Stage: "write" },
     taskInfo: () => ({ state: "planned", agentIds: ["security-reviewer"], planHash: createHash("sha256").update("p").digest("hex") }),
     baseCommit: () => "c".repeat(40),
     workspace: (agentId, baseCommit) => ({ files, manifest: { baseCommit, agentId, entries: [{ path: "README.md", sha256: createHash("sha256").update("leia-me").digest("hex"), size: 7, executable: false }], excluded: [] } }),

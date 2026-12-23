@@ -30,7 +30,8 @@ test("S20: o portão é um literal fechado e congelado, sem leitura de ambiente"
   assert.equal(S20_GATE.realExecution, false);
   assert.ok(Object.isFrozen(S20_GATE));
   const text = readFileSync(path.join(SRC, "execution/gate.ts"), "utf8");
-  assert.match(text, /export const S20_GATE = Object\.freeze\(\{ realExecution: false as const \}\);/);
+  assert.match(text, /export const S20_GATE = Object\.freeze\(\{ realExecution: false as const, s20Stage: "closed" as const \}\);/);
+  assert.equal(S20_GATE.s20Stage, "closed");
   assert.doesNotMatch(text, /process|env|import\s/, "nenhuma configuração externa abre o portão");
 });
 
@@ -91,6 +92,12 @@ test("S20 (AST): nenhum arquivo de produção importa um lançador real (com ou 
         if (init.kind !== ts.SyntaxKind.FalseKeyword) offenders.push(`${rel}: realExecution = ${node.initializer.getText(source)}`);
       }
       if (ts.isShorthandPropertyAssignment(node) && node.name.getText(source) === "realExecution") offenders.push(`${rel}: realExecution abreviado`);
+      // P1: a etapa da S20 em produção só pode ser o literal "closed" (nem variável, nem abreviação).
+      if (ts.isPropertyAssignment(node) && node.name.getText(source).replace(/["']/g, "") === "s20Stage") {
+        const init = ts.isAsExpression(node.initializer) ? node.initializer.expression : node.initializer;
+        if (!ts.isStringLiteral(init) || init.text !== "closed") offenders.push(`${rel}: s20Stage = ${node.initializer.getText(source)}`);
+      }
+      if (ts.isShorthandPropertyAssignment(node) && node.name.getText(source) === "s20Stage") offenders.push(`${rel}: s20Stage abreviado`);
     });
   }
   assert.deepEqual(offenders, []);

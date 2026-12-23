@@ -16,13 +16,13 @@ import { loadRuntimeCatalog } from "../src/catalog.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
 import { createExecutionCoordinator, ExecutionError, MAX_CODE_ATTEMPTS, STOP_CONFIRM_MS } from "../src/execution/coordinator.ts";
 import type { CoordinatorOptions, ExecutionGate, SandboxPort } from "../src/execution/coordinator.ts";
-import { S20_GATE } from "../src/execution/gate.ts";
+import { accessModesForStage, gateAllows, S20_GATE, S20_STAGES } from "../src/execution/gate.ts";
 import type { LoopHandle, LoopIsolation, LoopLauncher } from "../src/execution/loopProcess.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
 import type { PermissionEngine } from "../src/permissions/engine.ts";
 
 const catalog = loadRuntimeCatalog(DEFAULT_REPO_ROOT);
-const OPEN: ExecutionGate = { realExecution: true };
+const OPEN: ExecutionGate = { realExecution: true, s20Stage: "write" };
 const SECRET_CONTENT = "CONTEUDO-DO-ARQUIVO-QUE-NUNCA-VAI-PARA-O-DTO";
 // Montado em tempo de execução: o literal no fonte seria (corretamente) acusado pela varredura de segredos,
 // e permitir o hash do cabeçalho liberaria qualquer chave PKCS#8 real.
@@ -798,4 +798,51 @@ test("Z22: código de aprovação com 8 símbolos do alfabeto sem ambíguos, tod
   }
   // 1600 símbolos: com gerador uniforme a chance de faltar algum dos 32 é desprezível (< 1e-20).
   assert.equal(seen.size, 32);
+});
+
+test("revisão da PR #4, P1: etapa somente leitura aprova revisor e recusa (423, sem consumir nada) papel escritor", async () => {
+  const readOnly: ExecutionGate = { realExecution: true, s20Stage: "read-only" };
+  const writer = setup({ agentId: "developer", gate: readOnly });
+  const dto = writer.coordinator.prepare("conv-1", "task-1", "developer");
+  assert.equal(dto.state, "awaiting-approval", "preparar (prévia) continua possível");
+  assert.equal(errorCode(() => approve(writer, dto)), "execution-gate-closed:423");
+  assert.equal(writer.launcher.handles.length, 0, "nada lançado");
+  // A recusa vem antes do código: a execução continua aguardando e repetir dá a mesma recusa (não esgota tentativas).
+  assert.equal(writer.coordinator.get(dto.executionId).state, "awaiting-approval");
+  for (let i = 0; i < MAX_CODE_ATTEMPTS + 1; i += 1) assert.equal(errorCode(() => approve(writer, dto)), "execution-gate-closed:423");
+  assert.equal(writer.coordinator.get(dto.executionId).state, "awaiting-approval");
+  const reviewer = setup({ agentId: "code-reviewer", gate: readOnly });
+  const ok = reviewer.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(approve(reviewer, ok).state, "queued");
+});
+
+test("revisão da PR #4, P1: realExecution com etapa closed recusa todo papel; etapas são cumulativas e nenhuma libera modo desconhecido", () => {
+  const closedStage = setup({ gate: { realExecution: true, s20Stage: "closed" } });
+  const dto = closedStage.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(errorCode(() => approve(closedStage, dto)), "execution-gate-closed:423");
+  assert.deepEqual(S20_STAGES, ["closed", "read-only", "docs", "tests", "write"]);
+  assert.deepEqual(accessModesForStage("closed"), []);
+  assert.deepEqual(accessModesForStage("read-only"), ["read-only"]);
+  for (let index = 1; index < S20_STAGES.length; index += 1) {
+    for (const mode of accessModesForStage(S20_STAGES[index - 1]!)) assert.ok(accessModesForStage(S20_STAGES[index]!).includes(mode), `${S20_STAGES[index]} inclui ${mode}`);
+  }
+  for (const stage of S20_STAGES) {
+    assert.equal(gateAllows({ realExecution: false, s20Stage: stage }, "read-only"), false, `portão fechado, ${stage}`);
+    assert.equal(gateAllows({ realExecution: true, s20Stage: stage }, undefined), false);
+    assert.equal(gateAllows({ realExecution: true, s20Stage: stage }, "publish"), false);
+  }
+  assert.equal(gateAllows({ realExecution: true, s20Stage: "__proto__" as never }, "read-only"), false, "etapa fora da lista");
+  assert.equal(gateAllows(S20_GATE, "read-only"), false);
+});
+
+test("revisão da PR #4, P1: etapa reduzida entre a aprovação e o lançamento → nada é lançado (conferência em profundidade)", async () => {
+  const gate = { realExecution: true, s20Stage: "write" as ExecutionGate["s20Stage"] };
+  const s = setup({ agentId: "developer", gate });
+  const dto = s.coordinator.prepare("conv-1", "task-1", "developer");
+  assert.equal(approve(s, dto).state, "queued");
+  gate.s20Stage = "read-only";
+  await flush();
+  assert.equal(s.launcher.handles.length, 0);
+  const after = s.coordinator.get(dto.executionId);
+  assert.equal(after.state, "failed");
 });

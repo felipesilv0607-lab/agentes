@@ -344,7 +344,7 @@ test("M1 ponta a ponta (Docker real): Coordinator cancela durante a rodada → '
     approvals: createApprovalService(catalog.ids),
     engine: createPermissionEngine(catalog.agents, { isolationEnabled: false }),
     accessModeOf: (id) => catalog.get(id)?.accessMode,
-    gate: { realExecution: true }, // SÓ neste teste, com laço falso e comando de espera
+    gate: { realExecution: true, s20Stage: "write" }, // SÓ neste teste, com laço falso e comando de espera
     taskInfo: () => ({ state: "planned", agentIds: ["qa-engineer"], planHash: "a".repeat(64) }),
     baseCommit: () => "c".repeat(40),
     workspace: (agentId, baseCommit) => ({ files, manifest: { baseCommit, agentId, entries: [{ path: "README.md", sha256: createHash("sha256").update("base\n").digest("hex"), size: 5, executable: false }], excluded: [] } }),

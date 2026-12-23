@@ -191,7 +191,7 @@ test("ponta a ponta (portão aberto SÓ neste teste): Coordinator aceita o lanç
     approvals: createApprovalService(catalog.ids),
     engine: createPermissionEngine(catalog.agents, { isolationEnabled: false }),
     accessModeOf: (id) => catalog.get(id)?.accessMode,
-    gate: { realExecution: true },
+    gate: { realExecution: true, s20Stage: "write" },
     taskInfo: () => ({ state: "planned", agentIds: ["security-reviewer"], planHash: createHash("sha256").update("p").digest("hex") }),
     baseCommit: () => "c".repeat(40),
     workspace: (agentId, baseCommit) => ({ files, manifest: { baseCommit, agentId, entries: [{ path: "README.md", sha256: createHash("sha256").update("leia-me").digest("hex"), size: 7, executable: false }], excluded: [] } }),

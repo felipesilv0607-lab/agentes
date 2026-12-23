@@ -60,6 +60,8 @@ import { writeTar } from "../sandbox/tar.ts";
 import { validateChangeset } from "../workspace/changeset.ts";
 import { DEFAULT_WORKSPACE_LIMITS } from "../workspace/workspaceManager.ts";
 import type { SelectedFile, WorkspaceManifest } from "../workspace/workspaceManager.ts";
+import { gateAllows } from "./gate.ts";
+import type { ExecutionGate } from "./gate.ts";
 import { fullyIsolated } from "./loopProcess.ts";
 import type { LoopHandle, LoopLauncher } from "./loopProcess.ts";
 import { commandFromArgs, createMemoryWorkspace, runFileTool, toolsForRole } from "./tools.ts";
@@ -93,10 +95,7 @@ export const LOCAL_APPROVER_ID = "local-user";
 export const STOP_CONFIRM_MS = 90_000;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-/** Portão da S20. O runtime usa sempre `S20_GATE` (fechado). */
-export interface ExecutionGate {
-  readonly realExecution: boolean;
-}
+export type { ExecutionGate } from "./gate.ts";
 
 export interface ExecutionTaskInfo {
   readonly state: string;
@@ -539,6 +538,8 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     }
     // Defesa em profundidade: o portão é conferido de novo antes de qualquer processo.
     if (options.gate.realExecution !== true || options.launcher === null) return fail(record, "internal-error");
+    // P1 (liberação por papel): o modo de acesso do agente precisa estar na etapa aberta.
+    if (!gateAllows(options.gate, options.accessModeOf(record.binding.agentId))) return fail(record, "internal-error");
     // M3: sem isolamento completo do filho (no Node 24, a rede), nada é lançado.
     if (!fullyIsolated(options.launcher.isolation)) return fail(record, "isolation-unavailable");
     // Reentrância (assinante que cancelou durante `preparing`): nada é lançado (revisão, achado 2).
@@ -694,6 +695,9 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       if (typeof bindingHash !== "string" || !/^[0-9a-f]{64}$/.test(bindingHash) || typeof code !== "string" || code.length > 64) throw new ExecutionError("invalid-request");
       // S20: portão fechado = nenhuma execução real. Nada é consumido.
       if (options.gate.realExecution !== true) throw new ExecutionError("execution-gate-closed");
+      // P1 (revisão da PR #4): a etapa aberta não libera este papel = portão fechado para ele.
+      // Nada é consumido (código, tentativas e vínculo ficam como estavam).
+      if (!gateAllows(options.gate, options.accessModeOf(record.binding.agentId))) throw new ExecutionError("execution-gate-closed");
       // Recuperação da inicialização precisa ter terminado com sucesso (fail-closed).
       if (closing) throw new ExecutionError("runtime-closing");
       if (recovery !== "done") throw new ExecutionError("recovery-pending");
