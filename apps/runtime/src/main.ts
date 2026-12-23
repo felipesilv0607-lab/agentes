@@ -32,6 +32,8 @@ async function main(): Promise<void> {
       ` | persistência: ${runtime.journal ? `SQLite (journal na sequência ${runtime.journal.head().seq})` : "memória (perde tudo ao reiniciar)"}`,
   );
 
+  if (runtime.execution?.recoveryState() === "failed") console.error("recuperação das execuções FALHOU na inicialização: nenhuma aprovação será aceita até reiniciar (fail-closed)");
+
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;

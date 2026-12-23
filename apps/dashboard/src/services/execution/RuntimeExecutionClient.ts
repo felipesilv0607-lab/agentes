@@ -64,6 +64,10 @@ export function executionErrorMessage(error: unknown): string {
       return "O serviço de aprovação recusou o pedido. Nada foi executado.";
     case "isolation-unavailable":
       return "O isolamento do processo do agente não está garantido neste ambiente (rede não restringida). Nada foi executado.";
+    case "intervention-required":
+      return "Uma parada anterior não foi confirmada (processo ou contêiner podem continuar vivos). Verifique o computador e reinicie o runtime; nenhuma aprovação é aceita até lá.";
+    case "runtime-closing":
+      return "O runtime está encerrando. Nada foi executado.";
     case "recovery-pending":
       return "O runtime ainda não concluiu a recuperação da inicialização (ou ela falhou). Nenhuma aprovação é aceita até lá.";
     case "invalid-request":

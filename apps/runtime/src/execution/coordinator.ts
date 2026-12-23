@@ -150,7 +150,9 @@ export type ExecutionErrorCode =
   | "invalid-approval-code"
   | "approval-refused"
   | "isolation-unavailable"
-  | "recovery-pending";
+  | "recovery-pending"
+  | "intervention-required"
+  | "runtime-closing";
 
 const STATUS_OF: Readonly<Record<ExecutionErrorCode, number>> = {
   "invalid-request": 400,
@@ -165,6 +167,8 @@ const STATUS_OF: Readonly<Record<ExecutionErrorCode, number>> = {
   "approval-refused": 403,
   "isolation-unavailable": 423,
   "recovery-pending": 503,
+  "intervention-required": 503,
+  "runtime-closing": 503,
 };
 
 export class ExecutionError extends Error {
@@ -244,6 +248,8 @@ export interface ExecutionCoordinator {
    * com sucesso, nenhuma aprovação é aceita (`recovery-pending`, fail-closed).
    */
   recover(): Promise<number>;
+  /** Estado da recuperação da inicialização (para o aviso no terminal). */
+  recoveryState(): "pending" | "done" | "failed";
   /**
    * Encerramento do runtime: execução ativa é PARADA (filho e rodada) e vira `failed` com
    * `runtime-restarted` (interrompida, resultado desconhecido — nunca `cancelled` nem
@@ -263,6 +269,9 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
   const records = new Map<string, ExecutionRecord>();
   const listeners = new Set<(dto: ExecutionDto) => void>();
   let recovery: "pending" | "done" | "failed" = "pending";
+  let recovering: Promise<number> | null = null;
+  let interventionRequired = false;
+  let closing = false;
 
   const toDto = (record: ExecutionRecord): ExecutionDto =>
     Object.freeze({
@@ -351,14 +360,24 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     record.handle?.kill();
     record.stopTimer = setTimeout(() => {
       if (record.stopping === null) return;
-      const unconfirmed: ExecutionReason = record.round !== null ? "sandbox-stop-unconfirmed" : "stop-unconfirmed";
-      record.stopping = null;
-      record.round = null;
-      move(record, "failed", unconfirmed);
+      failUnconfirmed(record, record.round !== null ? "sandbox-stop-unconfirmed" : "stop-unconfirmed");
     }, STOP_CONFIRM_MS);
     record.stopTimer.unref();
     emit(record);
   };
+
+  /**
+   * Parada NÃO confirmada: a execução termina como `failed` (nunca "cancelada"), mas o
+   * processo ou o contêiner podem continuar vivos. A fila de 1 (S14) não pode ser liberada
+   * para outra execução: trava até intervenção (reinício do runtime + `recover()`)
+   * (revisão adversarial 2026-12-23, achado 1, reproduzido).
+   */
+  function failUnconfirmed(record: ExecutionRecord, reason: "stop-unconfirmed" | "sandbox-stop-unconfirmed"): void {
+    interventionRequired = true;
+    record.stopping = null;
+    record.round = null;
+    move(record, "failed", reason);
+  }
 
   const fail = (record: ExecutionRecord, reason: ExecutionReason): void => {
     end(record, "failed", reason);
@@ -427,10 +446,8 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       // Parada pedida durante a rodada: só fecha se o motor CONFIRMOU (ou a rodada já tinha
       // terminado sozinha). Falha da porta ou parada não confirmada nunca vira "cancelada".
       const confirmed = outcome !== null && (outcome.status !== "cancelled" || outcome.stop === "confirmed");
-      if (!confirmed && !TERMINAL_STATES.has(record.state)) {
-        record.stopping = null;
-        move(record, "failed", "sandbox-stop-unconfirmed");
-      } else settleStop(record);
+      if (!confirmed && !TERMINAL_STATES.has(record.state)) failUnconfirmed(record, "sandbox-stop-unconfirmed");
+      else settleStop(record);
       return { ok: false, data: "stopped" };
     }
     if (outcome === null) return { ok: false, data: "sandbox-failed" };
@@ -506,16 +523,22 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     if (options.gate.realExecution !== true || options.launcher === null) return fail(record, "internal-error");
     // M3: sem isolamento completo do filho (no Node 24, a rede), nada é lançado.
     if (!fullyIsolated(options.launcher.isolation)) return fail(record, "isolation-unavailable");
+    // Reentrância (assinante que cancelou durante `preparing`): nada é lançado (revisão, achado 2).
+    if (record.state !== "preparing" || record.stopping !== null) return;
     let handle: LoopHandle;
     try {
       handle = options.launcher.launch();
     } catch {
       return fail(record, "loop-start-failed");
     }
+    record.usage = newBudgetUsage(monotonic());
+    if (!move(record, "running")) {
+      // Estado mudou entre o lançamento e o `running`: o filho nunca fica sem dono.
+      handle.kill();
+      return;
+    }
     record.handle = handle;
     record.childAlive = true;
-    record.usage = newBudgetUsage(monotonic());
-    if (!move(record, "running")) return;
     record.timer = setTimeout(() => {
       if (record.state === "running") end(record, "budget-exceeded", "budget-wallClockMs");
     }, record.binding.budget.wallClockMs);
@@ -565,6 +588,7 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
   return Object.freeze({
     prepare(conversationId: string, taskId: string, agentId: string): ExecutionDto {
       for (const value of [conversationId, taskId, agentId]) if (typeof value !== "string" || !SAFE_ID.test(value)) throw new ExecutionError("invalid-request");
+      if (closing) throw new ExecutionError("runtime-closing");
       const info = options.taskInfo(conversationId, taskId);
       if (info === null || info.state !== "planned") throw new ExecutionError("task-not-planned");
       // Só um agente do plano da tarefa (o orquestrador escolheu; o cliente não inventa).
@@ -649,7 +673,10 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       // S20: portão fechado = nenhuma execução real. Nada é consumido.
       if (options.gate.realExecution !== true) throw new ExecutionError("execution-gate-closed");
       // Recuperação da inicialização precisa ter terminado com sucesso (fail-closed).
+      if (closing) throw new ExecutionError("runtime-closing");
       if (recovery !== "done") throw new ExecutionError("recovery-pending");
+      // Parada anterior não confirmada: processo/contêiner podem estar vivos (fila de 1 travada).
+      if (interventionRequired) throw new ExecutionError("intervention-required");
       // M3: lançador ausente ou sem isolamento completo → recusa ANTES de consumir algo.
       if (options.launcher === null || !fullyIsolated(options.launcher.isolation)) throw new ExecutionError("isolation-unavailable");
       // S14: fila de tamanho 1.
@@ -714,18 +741,26 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       return () => listeners.delete(listener);
     },
 
-    async recover(): Promise<number> {
-      try {
-        const removed = options.sandbox === null ? 0 : await options.sandbox.removeOrphans();
-        recovery = "done";
-        return removed;
-      } catch (error) {
-        recovery = "failed";
-        throw error;
-      }
+    /** Uma vez por inicialização (memorizada): nunca roda de novo com execução viva; falha é definitiva. */
+    recover(): Promise<number> {
+      recovering ??= (async () => {
+        try {
+          const removed = options.sandbox === null ? 0 : await options.sandbox.removeOrphans();
+          recovery = "done";
+          return removed;
+        } catch (error) {
+          recovery = "failed";
+          throw error;
+        }
+      })();
+      return recovering;
     },
 
+    recoveryState: () => recovery,
+
     async shutdown(): Promise<void> {
+      // Nada novo é preparado nem aprovado durante o encerramento (revisão, achado 3).
+      closing = true;
       const pending: Promise<void>[] = [];
       for (const record of records.values()) {
         if (TERMINAL_STATES.has(record.state)) continue;

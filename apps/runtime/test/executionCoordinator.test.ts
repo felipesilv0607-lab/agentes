@@ -36,7 +36,7 @@ interface FakeHandle extends LoopHandle {
   killed: boolean;
 }
 
-const FULL_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: true });
+const FULL_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: true, signals: true });
 
 /**
  * Lançador falso. `kill` confirma a saída no próximo ciclo, como um processo real; com
@@ -544,7 +544,11 @@ test("M1/M3: sandbox que nunca responde ou processo que não sai → failed não
   t.mock.timers.tick(STOP_CONFIRM_MS);
   await flush();
   assert.deepEqual([stubborn.coordinator.get(dto.executionId).state, stubborn.coordinator.get(dto.executionId).reason], ["failed", "stop-unconfirmed"]);
-  assert.equal(stubborn.coordinator.activeCount(), 0, "a fila de 1 é liberada mesmo sem confirmação (o motivo registra o risco)");
+  assert.equal(stubborn.coordinator.activeCount(), 0);
+  // O processo pode estar vivo: NENHUMA outra execução é aprovada até intervenção (revisão, achado 1).
+  const next = stubborn.coordinator.prepare("conv-1", "task-2", "code-reviewer");
+  assert.equal(errorCode(() => approve(stubborn, next)), "intervention-required:503");
+  assert.equal(stubborn.launcher.handles.length, 1, "nenhum segundo processo");
 });
 
 test("M1: concorrência — conclusão, orçamento e cancelamento no mesmo ciclo: a PRIMEIRA causa vence, uma única transição terminal", async () => {
@@ -561,7 +565,7 @@ test("M1: concorrência — conclusão, orçamento e cancelamento no mesmo ciclo
 });
 
 test("M3: lançador sem isolamento completo (rede no Node 24) → aprovação recusada ANTES de consumir; start também recusa (fail-closed)", async () => {
-  const s = setup({ launcherOptions: { isolation: { filesystem: true, childProcesses: true, workers: true, network: false } } });
+  const s = setup({ launcherOptions: { isolation: { filesystem: true, childProcesses: true, workers: true, network: false, signals: false } } });
   await flush();
   const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
   assert.equal(errorCode(() => approve(s, dto)), "isolation-unavailable:423");
@@ -571,7 +575,7 @@ test("M3: lançador sem isolamento completo (rede no Node 24) → aprovação re
   // O código certo continua valendo: a recusa não contou como tentativa.
   assert.equal(errorCode(() => approve(s, dto)), "isolation-unavailable:423");
   // Com o portão fechado, a resposta continua 423 do portão (verificado antes).
-  const closed = setup({ gate: S20_GATE, launcherOptions: { isolation: { filesystem: true, childProcesses: true, workers: true, network: false } } });
+  const closed = setup({ gate: S20_GATE, launcherOptions: { isolation: { filesystem: true, childProcesses: true, workers: true, network: false, signals: false } } });
   const c = closed.coordinator.prepare("conv-1", "task-1", "code-reviewer");
   assert.equal(errorCode(() => approve(closed, c)), "execution-gate-closed:423");
 });
@@ -642,7 +646,7 @@ test("M3 (defesa em profundidade): isolamento que se degrada entre a aprovação
     handles: degrading.handles,
     get isolation(): LoopIsolation {
       reads += 1;
-      return reads === 1 ? FULL_ISOLATION : { ...FULL_ISOLATION, network: false };
+      return reads === 1 ? FULL_ISOLATION : { ...FULL_ISOLATION, network: false, signals: false };
     },
     launch: () => degrading.launch(),
   };
@@ -654,4 +658,39 @@ test("M3 (defesa em profundidade): isolamento que se degrada entre a aprovação
   const final = s.coordinator.get(dto.executionId);
   assert.deepEqual([final.state, final.reason], ["failed", "isolation-unavailable"]);
   assert.equal(degrading.handles.length, 0);
+});
+
+test("revisão, achado 2: assinante que cancela durante `preparing` → nada é lançado (sem filho órfão)", async () => {
+  const s = setup();
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  s.coordinator.subscribe((event) => {
+    if (event.executionId === dto.executionId && event.state === "preparing") s.coordinator.cancel(dto.executionId);
+  });
+  approve(s, dto);
+  await flush();
+  assert.equal(s.coordinator.get(dto.executionId).state, "cancelled");
+  assert.equal(s.launcher.handles.length, 0, "nenhum processo lançado");
+});
+
+test("revisão, achado 3: durante o encerramento nada é preparado nem aprovado", async () => {
+  const s = setup();
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  const closing = s.coordinator.shutdown();
+  assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-2", "code-reviewer")), "runtime-closing:503");
+  assert.equal(errorCode(() => approve(s, dto)), "execution-not-awaiting:409");
+  await closing;
+  assert.equal(s.launcher.handles.length, 0);
+});
+
+test("revisão, achado 4: recover() roda UMA vez (memorizada); falha é definitiva", async () => {
+  let calls = 0;
+  let fail = true;
+  const s = setup({ skipRecover: true, sandbox: { imageDigest: `sha256:${"e".repeat(64)}`, run: async () => ({ status: "completed", exitCode: 0, stop: "not-requested" }), removeOrphans: async () => { calls += 1; if (fail) throw new Error("x"); return 0; } } });
+  await assert.rejects(s.coordinator.recover());
+  fail = false;
+  await assert.rejects(s.coordinator.recover(), "não vira sucesso numa segunda chamada");
+  assert.equal(calls, 1, "removeOrphans nunca roda de novo (poderia remover contêiner vivo)");
+  assert.equal(s.coordinator.recoveryState(), "failed");
 });
