@@ -204,6 +204,10 @@ interface FakeOptions {
   readonly volumes?: string;
   /** Saída de `docker container prune`. */
   readonly prune?: string;
+  /** `false` = o motor ainda mostra o contêiner depois do `rm` (remoção não confirmada). */
+  readonly removed?: boolean;
+  /** Resposta de `inspect {{.State.Running}}` (`true`/`false`/`erro`); ausente = trava. */
+  readonly running?: string;
 }
 
 async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
@@ -219,16 +223,22 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
       return true; // ignora o sinal: nunca fecha
     };
     child.stdin.resume();
-    const reply = (stdout: string, code: number) => setImmediate(() => {
+    const reply = (stdout: string, code: number, stderr = "") => setImmediate(() => {
       child.stdout.end(stdout);
-      child.stderr.end();
+      child.stderr.end(stderr);
       child.emit("close", code);
     });
     if (cmd[0] === "image") reply(cmd.includes("{{json .Config.Volumes}}") ? `${options.volumes ?? "null"}\n` : "sha256:imagem\n", 0);
     else if (cmd[0] === "create") reply(`${CONTAINER_ID}\n`, 0);
     else if (cmd[0] === "rm") reply("", 0);
     else if (cmd[0] === "container" && cmd[1] === "prune") reply(options.prune ?? "", 0);
-    else if (cmd[0] === "inspect" && options.inspect !== undefined) reply(`${options.inspect}\n`, 0);
+    // Confirmação da remoção (M1): por padrão o motor responde que o objeto não existe mais.
+    else if (cmd[0] === "inspect" && cmd[2] === "{{.Id}}") {
+      if (options.removed !== false) reply("", 1, `Error: No such object: ${CONTAINER_ID}\n`);
+      else reply(`${CONTAINER_ID}\n`, 0);
+    }
+    else if (cmd[0] === "inspect" && cmd[2] === "{{.State.Running}}" && options.running !== undefined) reply(`${options.running}\n`, options.running === "erro" ? 1 : 0);
+    else if (cmd[0] === "inspect" && cmd[2] !== "{{.State.Running}}" && options.inspect !== undefined) reply(`${options.inspect}\n`, 0);
     else if (cmd[0] === "kill" && options.killCloses === true) {
       reply("", 0);
       setImmediate(() => {
@@ -329,8 +339,10 @@ test("D6: saída acima do teto, docker kill travado e cliente que ignora SIGKILL
   assert.ok(fake.signals.includes("start:SIGKILL"), "o cliente local é derrubado");
   assert.ok(fake.signals.includes("kill:SIGKILL"), "o `docker kill` travado também é derrubado pelo próprio tempo-limite");
   assert.ok(fake.start.stdout.destroyed && fake.start.stderr.destroyed, "os pipes do cliente são destruídos");
-  assert.deepEqual(fake.calls.at(-1), ["rm", "--force", "--volumes", CONTAINER_ID], "o `finally` sempre tenta remover");
-  assert.ok(!fake.calls.some((c) => c[0] === "inspect"), "resultado forçado não consulta o motor");
+  assert.deepEqual(fake.calls.at(-2), ["rm", "--force", "--volumes", CONTAINER_ID], "a remoção é sempre tentada");
+  assert.deepEqual(fake.calls.at(-1), ["inspect", "--format", "{{.Id}}", CONTAINER_ID], "e conferida no motor (M1)");
+  assert.equal(result.removal, "confirmed");
+  assert.ok(!fake.calls.some((c) => c[0] === "inspect" && c[2] !== "{{.Id}}"), "resultado forçado não consulta o estado do agente");
 });
 
 test("D6: cliente mudo além do tempo do agente + 30 s → docker kill; sem resposta em 15 s → engine-failed", async (t) => {
@@ -358,8 +370,8 @@ test("D6: cliente mudo além do tempo do agente + 30 s → docker kill; sem resp
   assert.equal(result.output, null);
   assert.ok(fake.signals.includes("start:SIGKILL"));
   assert.ok(fake.start?.stdout.destroyed && fake.start.stderr.destroyed);
-  assert.ok(!fake.calls.some((c) => c[0] === "inspect"));
-  assert.deepEqual(fake.calls.at(-1), ["rm", "--force", "--volumes", CONTAINER_ID]);
+  assert.ok(!fake.calls.some((c) => c[0] === "inspect" && c[2] !== "{{.Id}}"));
+  assert.deepEqual(fake.calls.slice(-2).map((c) => c[0]), ["rm", "inspect"]);
 });
 
 test("D6 (caminho feliz): o cliente fecha após docker kill → output-too-large, guarda não dispara, sem SIGKILL local", async (t) => {
@@ -377,7 +389,7 @@ test("D6 (caminho feliz): o cliente fecha após docker kill → output-too-large
   assert.equal(result.status, "output-too-large");
   assert.equal(result.output, null);
   assert.ok(!fake.signals.includes("start:SIGKILL"), "o cliente local não é derrubado");
-  assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start", "kill", "inspect", "rm"]);
+  assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start", "kill", "inspect", "rm", "inspect"]);
 });
 
 test("auditoria de 2026-12-23: imagem com VOLUME declarado é recusada (volume anônimo gravável apesar de --read-only)", async (t) => {
@@ -435,4 +447,78 @@ test("RV-B-I3 + B1: rótulos de instância e de execução; limpeza só de parad
   // Cada execução recebe um id próprio.
   const runOf = (a: string[]) => a.find((x) => x.startsWith("agentes.run="));
   assert.notEqual(runOf(runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS)), runOf(runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS)));
+});
+
+// ---------------------------------------------------------------------------
+// M1 (Adendo 3, 2026-12-23): cancelamento real da rodada, com confirmação no motor.
+// ---------------------------------------------------------------------------
+
+const cancelRequest = (signal: AbortSignal) => ({ ...fakeRequest(), signal });
+
+test("M1: cancelar durante a rodada → `docker kill` SÓ do id da execução, estado conferido, remoção conferida; nunca prune", async (t) => {
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { killCloses: true, running: "false" });
+  const controller = new AbortController();
+  const pending = runner.runInSandbox(cancelRequest(controller.signal));
+  await untilStarted(fake);
+  controller.abort();
+  controller.abort(); // cancelamento repetido: idempotente
+  const result = await pending;
+  assert.deepEqual([result.status, result.stop, result.removal], ["cancelled", "confirmed", "confirmed"]);
+  assert.equal(result.output, null, "resultado do agente descartado");
+  const kills = fake.calls.filter((c) => c[0] === "kill");
+  assert.deepEqual(kills, [["kill", CONTAINER_ID]], "um único kill, direcionado ao id");
+  assert.ok(!fake.calls.some((c) => c[0] === "container" || c.includes("prune")), "cancelamento nunca usa prune");
+  assert.deepEqual(fake.calls.slice(-3), [["inspect", "--format", "{{.State.Running}}", CONTAINER_ID], ["rm", "--force", "--volumes", CONTAINER_ID], ["inspect", "--format", "{{.Id}}", CONTAINER_ID]]);
+});
+
+test("M1: motor ainda mostra o contêiner em execução, ou não responde → `unconfirmed` (nunca presume encerrado)", async (t) => {
+  for (const running of ["true", "erro"]) {
+    const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { killCloses: true, running, removed: false });
+    const controller = new AbortController();
+    const pending = runner.runInSandbox(cancelRequest(controller.signal));
+    await untilStarted(fake);
+    controller.abort();
+    const result = await pending;
+    assert.deepEqual([result.status, result.stop, result.removal], ["cancelled", "unconfirmed", "unconfirmed"], running);
+  }
+});
+
+test("M1: `docker kill` travado e cliente que ignora sinais → guarda de 15 s; parada só confirmada pelo motor", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { running: "true" });
+  const controller = new AbortController();
+  let settled = false;
+  const pending = runner.runInSandbox(cancelRequest(controller.signal)).then((result) => ((settled = true), result));
+  await untilStarted(fake);
+  controller.abort();
+  await settle();
+  t.mock.timers.tick(14_999);
+  await settle();
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await settle(60);
+  const result = await pending;
+  assert.deepEqual([result.status, result.stop], ["cancelled", "unconfirmed"], "o motor ainda informa em execução");
+  assert.ok(fake.signals.includes("start:SIGKILL"));
+});
+
+test("M1: cancelado antes de existir contêiner → nada é criado; resultado natural antes do cancelamento é preservado", async (t) => {
+  const natural = await loadRunnerWithFakeDocker(t, (child) => {
+    child.stdout.end("saida-sem-enquadramento");
+    child.stderr.end();
+    setImmediate(() => child.emit("close", 0));
+  }, { inspect: "false 0" });
+  const early = new AbortController();
+  early.abort();
+  const result = await natural.runner.runInSandbox(cancelRequest(early.signal));
+  assert.deepEqual([result.status, result.stop, result.removal], ["cancelled", "confirmed", "not-created"]);
+  assert.deepEqual(natural.fake.calls, [], "nem consulta o motor");
+
+  // Rodada que termina sozinha: o cancelamento depois do fim não muda o resultado nem envia kill.
+  const late = new AbortController();
+  const done = await natural.runner.runInSandbox(cancelRequest(late.signal));
+  late.abort();
+  assert.equal(done.status, "invalid-output");
+  assert.equal(done.stop, "not-requested");
+  assert.ok(!natural.fake.calls.some((c) => c[0] === "kill"));
 });
