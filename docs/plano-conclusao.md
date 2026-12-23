@@ -481,8 +481,17 @@ O usuário pediu para retomar o comando mestre, incorporar o Adendo 5 (§0.5) e 
 - dashboard não alterado nesta etapa: a última evidência é a do §0.5 (87/87);
 - **CI remoto não executado**: nada foi enviado.
 
+**Publicação autorizada pelo usuário (2026-12-23):**
+- verificação antes do push:
+  - branch `feat/block-5b`, árvore limpa;
+  - exatamente 9 commits à frente e 0 atrás de `origin` (ainda em `f0c45b8`);
+  - nada em `.github/**`; patches de proposta conferidos;
+- `git push origin feat/block-5b`: avanço rápido `f0c45b8..1d66138`, sem force; a PR #4 (rascunho) passou a apontar para `1d66138`;
+- **CI 51452126310** (`workflow_dispatch` sobre `1d66138`): **sucesso** — `verify-and-build`, `scope-checker-tests`, `codeql`, `secret-scan-history` e `build-pages-artifact` com sucesso; `deploy` pulado (só na `main`);
+- CI verde **não** é aprovação de segurança nem revisão humana. A PR #3 não foi alterada. Sem merge e sem deploy. S20 fechada.
+
 **Decisões do usuário (sem mudança de escopo):**
-- push de `feat/block-5b`, agora à frente de `origin` com 9 commits (`d314343`…`12c190d` e este registro), e/ou da `feat/block-5b-pendencias`;
+- ~~push de `feat/block-5b`~~ (feito, ver acima), agora à frente de `origin` com 9 commits (`d314343`…`12c190d` e este registro), e/ou da `feat/block-5b-pendencias`;
 - contrato 404;
 - B4 C/D (retenção, ADR 0007);
 - emenda de isolamento e integração do lançador (agora com isolamento medido) à produção;
