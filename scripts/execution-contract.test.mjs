@@ -63,7 +63,11 @@ test("máquina de estados: terminais sem saída, cancelamento em todo estado ati
     const after = stateAfterRestart(state);
     assert.ok(TERMINAL_STATES.has(after.state));
     assert.equal(after.reason, TERMINAL_STATES.has(state) ? null : "runtime-restarted");
+    // B2: o mapeamento respeita a própria tabela de transições.
+    if (!TERMINAL_STATES.has(state)) assert.ok(canTransition(state, after.state), `${state} → ${after.state} fora da tabela`);
   }
+  assert.equal(stateAfterRestart("awaiting-approval").state, "cancelled", "nunca rodou");
+  assert.equal(stateAfterRestart("running").state, "failed", "resultado desconhecido");
 });
 
 test("orçamentos Z23: cobrança antes da ação, estouro em cada dimensão, relógio que volta e sem modelo", () => {

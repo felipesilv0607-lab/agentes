@@ -467,3 +467,17 @@ test("B1 (revisão de persistência): relógio que VOLTA (1 s, 1 h) não impede 
   forge(absurd, [{ op: "idempotency", key, hash: "a".repeat(64), response: {}, expiresAt: clock + 15 * 60 * 1000 + 25 * 60 * 60 * 1000 }]);
   await assert.rejects(start(absurd), RangeError);
 });
+
+test("B3 (revisão de persistência): falha na inicialização DEPOIS de abrir o journal o fecha — o mesmo diretório reabre em seguida", async (t) => {
+  const dir = tempDir(t);
+  const config = loadConfig(
+    { AGENTES_RUNTIME_TOKEN: TEST_TOKEN, AGENTES_RUNTIME_PORT: "0", AGENTES_RUNTIME_DATA_DIR: dir, AGENTES_RUNTIME_CHAT_ENABLED: "true", AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN },
+    { allowEphemeralPort: true, heartbeatMs: 50 },
+  );
+  // Falha simulada numa construção posterior ao journal (gateway de modelos).
+  const broken = { openai: { apiKey: { reveal: (): string => { throw new Error("falha simulada"); } } } } as never;
+  await assert.rejects(startRuntime(config, { modelGateway: broken }), /falha simulada/);
+  const runtime = await start(dir);
+  t.after(() => runtime.close());
+  assert.ok(runtime.journal !== null, "journal reaberto: a tentativa anterior não deixou o banco travado");
+});

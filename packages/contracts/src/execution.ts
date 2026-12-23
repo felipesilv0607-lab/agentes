@@ -64,11 +64,14 @@ export function canTransition(from: ExecutionState, to: ExecutionState): boolean
 }
 
 /**
- * SR-5: na inicialização, toda execução não terminal vira `failed` com motivo
- * `runtime-restarted`; nada é retomado sem nova aprovação.
+ * SR-5: na inicialização, toda execução não terminal termina com motivo `runtime-restarted`;
+ * nada é retomado sem nova aprovação. A que só AGUARDAVA aprovação nunca rodou: `cancelled`
+ * (a tabela não permite awaiting-approval → failed); as demais: `failed` (resultado
+ * desconhecido). Mesmo mapeamento do encerramento do Coordinator (revisão de persistência, B2).
  */
 export function stateAfterRestart(state: ExecutionState): { readonly state: ExecutionState; readonly reason: "runtime-restarted" | null } {
-  return TERMINAL_STATES.has(state) ? { state, reason: null } : { state: "failed", reason: "runtime-restarted" };
+  if (TERMINAL_STATES.has(state)) return { state, reason: null };
+  return { state: state === "awaiting-approval" ? "cancelled" : "failed", reason: "runtime-restarted" };
 }
 
 // ---------------------------------------------------------------------------
