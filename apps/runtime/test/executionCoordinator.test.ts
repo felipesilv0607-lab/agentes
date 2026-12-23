@@ -704,3 +704,19 @@ test("M1 (revisão, achado 4): rodada cuja REMOÇÃO do contêiner não se confi
   const next = s.coordinator.prepare("conv-1", "task-2", "code-reviewer");
   assert.equal(errorCode(() => approve(s, next)), "intervention-required:503");
 });
+
+test("revisão de backend, bug 1: tarefa cancelada → execução AGUARDANDO aprovação encerrada já (sem ocupar capacidade); outra tarefa intacta", async () => {
+  const s = setup();
+  await flush();
+  const a = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  const b = s.coordinator.prepare("conv-1", "task-2", "code-reviewer");
+  s.coordinator.taskChanged("conv-1", "task-1");
+  assert.equal(s.coordinator.get(a.executionId).state, "awaiting-approval", "tarefa ainda planejada: nada muda");
+  s.tasks.set("task-1", { ...s.tasks.get("task-1")!, state: "cancelled" });
+  s.coordinator.taskChanged("conv-1", "task-1");
+  assert.deepEqual([s.coordinator.get(a.executionId).state, s.coordinator.get(a.executionId).reason], ["cancelled", "task-not-planned"]);
+  assert.equal(s.coordinator.get(b.executionId).state, "awaiting-approval");
+  // Conversa diferente com o mesmo id de tarefa não é afetada.
+  s.coordinator.taskChanged("conv-2", "task-2");
+  assert.equal(s.coordinator.get(b.executionId).state, "awaiting-approval");
+});

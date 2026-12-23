@@ -156,3 +156,20 @@ test("I28: o DTO de execução nunca carrega o código, tokens nem conteúdo; o 
     await runtime.close();
   }
 });
+
+test("revisão de backend, bug 1 (HTTP): cancelar a TAREFA encerra a execução que aguarda aprovação (SSE/GET mostram cancelled)", async () => {
+  const { runtime } = await start(true);
+  const port = runtime.port;
+  try {
+    const { cid, tid, agentId } = await plannedTask(port);
+    const created = parseExecutionDto(JSON.parse((await post(port, `/api/conversations/${cid}/tasks/${tid}/executions`, { agentId })).body));
+    assert.equal(created.state, "awaiting-approval");
+    const task = JSON.parse((await get(port, `/api/conversations/${cid}/tasks/${tid}`)).body) as { version: number };
+    const cancelled = await post(port, `/api/conversations/${cid}/tasks/${tid}/cancel`, {}, { "If-Match": `"${task.version}"` });
+    assert.equal(cancelled.status, 200, cancelled.body);
+    const after = parseExecutionDto(JSON.parse((await get(port, `/api/executions/${created.executionId}`)).body));
+    assert.deepEqual([after.state, after.reason], ["cancelled", "task-not-planned"]);
+  } finally {
+    await runtime.close();
+  }
+});

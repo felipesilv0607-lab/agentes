@@ -250,6 +250,12 @@ export interface ExecutionCoordinator {
    * com sucesso, nenhuma aprovação é aceita (`recovery-pending`, fail-closed).
    */
   recover(): Promise<number>;
+  /**
+   * A tarefa mudou (ex.: cancelada no chat): execuções não terminais dela cujo vínculo não
+   * vale mais são encerradas JÁ (`cancelled/task-not-planned`), inclusive as que aguardam
+   * aprovação (revisão de backend 2026-12-23, bug 1: ficavam pendentes e ocupavam capacidade).
+   */
+  taskChanged(conversationId: string, taskId: string): void;
   /** Estado da recuperação da inicialização (para o aviso no terminal). */
   recoveryState(): "pending" | "done" | "failed";
   /**
@@ -764,6 +770,15 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     },
 
     recoveryState: () => recovery,
+
+    taskChanged(conversationId: string, taskId: string): void {
+      for (const record of records.values()) {
+        if (record.conversationId !== conversationId || record.taskId !== taskId || TERMINAL_STATES.has(record.state)) continue;
+        const info = options.taskInfo(conversationId, taskId);
+        if (info !== null && info.state === "planned" && info.planHash === record.binding.planHash && info.agentIds.includes(record.binding.agentId)) continue;
+        end(record, "cancelled", "task-not-planned");
+      }
+    },
 
     async shutdown(): Promise<void> {
       // Nada novo é preparado nem aprovado durante o encerramento (revisão, achado 3).

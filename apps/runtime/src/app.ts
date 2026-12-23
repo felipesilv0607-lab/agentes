@@ -173,6 +173,11 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
       announceCode: options.announceExecutionCode ?? (() => {}),
       now,
     });
+    // Tarefa cancelada ou alterada no chat: execuções dela que não valem mais são encerradas já.
+    const coordinator = execution;
+    chatService.subscribe((event) => {
+      if (event.name === "task.updated") coordinator.taskChanged(event.data.conversationId, event.data.task.id);
+    });
     // Recuperação da inicialização (Adendo 3): fail-closed. Execuções vivem só em memória
     // (nada a retomar; ADR 0007 pendente); sem sandbox, nada a remover. Falha deixa o
     // Coordinator recusando aprovações (`recovery-pending`) — nunca retoma nada.
