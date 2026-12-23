@@ -205,7 +205,11 @@ function canonical(value: unknown): string {
 /** Únicas variáveis que o processo filho recebe. Nenhum token, chave ou configuração do runtime. */
 export const CHILD_ENV_ALLOWLIST = ["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG"] as const;
 
-/** Ambiente do filho: só a lista acima, e mesmo nela recusa valores que pareçam credenciais. */
+/**
+ * Ambiente do filho: só a lista acima, com limite de tamanho por valor. Não inspeciona os
+ * valores (o ambiente pai é do operador); com chaves repetidas em caixas diferentes
+ * (`Path`/`PATH`), vence a última (revisão de segurança B2: comentário corrigido).
+ */
 export function childEnvironment(parent: Readonly<Record<string, string | undefined>>): Record<string, string> {
   const env: Record<string, string> = {};
   const allowed = new Set<string>(CHILD_ENV_ALLOWLIST);

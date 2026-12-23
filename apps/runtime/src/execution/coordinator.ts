@@ -70,6 +70,9 @@ export const DEFAULT_EXECUTION_LIMITS: SandboxLimits = Object.freeze({ cpus: 1, 
 /** Estados de uma rodada (mesmos de `SandboxStatus` do Sandbox Runner). */
 export type SandboxRoundStatus = "completed" | "agent-failed" | "timeout" | "memory-limit" | "output-too-large" | "invalid-output" | "engine-failed";
 
+/** Mensagens do filho em espera (SR-10 é uma chamada por vez; folga para `step`s). */
+export const MAX_QUEUED_CHILD_MESSAGES = 64;
+
 /** Janela para aprovar uma execução preparada (mesma validade da aprovação, ADR 0006 D11). */
 export const APPROVE_WINDOW_MS = 15 * 60 * 1000;
 /** Tentativas de código de aprovação por execução (Z22); depois, `expired`. */
@@ -181,6 +184,8 @@ interface ExecutionRecord {
   workspace: MemoryWorkspace | null;
   timer: ReturnType<typeof setTimeout> | null;
   chain: Promise<void>;
+  /** Mensagens do filho na fila (limite: MAX_QUEUED_CHILD_MESSAGES). */
+  queued: number;
 }
 
 /** SHA-256 (hex) do JSON canônico (chaves ordenadas) do plano da tarefa: entra no vínculo (`planHash`). */
@@ -425,17 +430,38 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     }, record.binding.budget.wallClockMs);
     // Temporizadores não seguram o processo: quem mantém o runtime vivo é o servidor HTTP.
     record.timer.unref();
-    handle.onExit(() => {
-      if (record.state === "running") fail(record, "loop-exited");
-    });
+    // A saída entra na MESMA fila das linhas (revisão cruzada 2026-12-23, achado 1): um `done`
+    // enviado antes de o filho sair é processado antes do `loop-exited`.
+    const enqueue = (work: () => void | Promise<void>): void => {
+      record.queued += 1;
+      record.chain = record.chain
+        .then(work)
+        .catch(() => {
+          // Cadeia SEMPRE resolvida (achado 4): uma falha aqui nunca vira rejeição não tratada.
+          try {
+            if (!TERMINAL_STATES.has(record.state)) fail(record, "internal-error");
+          } catch {
+            // nada a fazer: o registro já está em estado terminal ou inconsistente demais
+          }
+        })
+        .finally(() => {
+          record.queued -= 1;
+        });
+    };
+    handle.onExit(() =>
+      enqueue(() => {
+        if (record.state === "running") fail(record, "loop-exited");
+      }),
+    );
     // SR-10: uma mensagem por vez, na ordem; a próxima espera a anterior (inclusive rodadas do sandbox).
+    // Fila limitada (revisão de segurança M2): o protocolo é de uma chamada por vez, então um filho
+    // que inunda o runtime enquanto uma ação está pendente é encerrado em vez de crescer a memória.
     handle.onLine((line) => {
-      record.chain = record.chain.then(
-        () => handleLine(record, line),
-        () => undefined,
-      ).catch(() => {
-        if (!TERMINAL_STATES.has(record.state)) fail(record, "internal-error");
-      });
+      if (record.queued >= MAX_QUEUED_CHILD_MESSAGES) {
+        if (record.state === "running") fail(record, "loop-protocol");
+        return;
+      }
+      enqueue(() => handleLine(record, line));
     });
     handle.send({ type: "start", executionId: record.executionId, bindingHash: record.bindingHash });
   }
@@ -495,6 +521,7 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
         workspace: null,
         timer: null,
         chain: new Promise<void>((resolve) => resolve()),
+        queued: 0,
       };
       records.set(record.executionId, record);
       record.timer = setTimeout(() => expireIfDue(record), approveWindow + 1);

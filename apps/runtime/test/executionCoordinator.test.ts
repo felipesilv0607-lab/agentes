@@ -417,3 +417,33 @@ test("SR-5/S18: encerramento cancela a ativa; um runtime novo não conhece execu
   assert.equal(errorCode(() => fresh.coordinator.get(dto.executionId)), "not-found:404");
   assert.equal(await fresh.coordinator.recover(), 0);
 });
+
+test("revisão cruzada (achado 1): filho que envia `done` e sai durante uma rodada do sandbox conclui — a saída entra na mesma fila", async () => {
+  let release: () => void = () => undefined;
+  const sandbox: SandboxPort = {
+    imageDigest: `sha256:${"e".repeat(64)}`,
+    run: () => new Promise((resolve) => (release = () => resolve({ status: "completed", exitCode: 0 }))),
+    removeOrphans: async () => 0,
+  };
+  const s = setup({ sandbox, commands: [["node", "--version"]] });
+  const { dto, handle } = await running(s);
+  handle.push(request("run_command", { argv: '["node","--version"]' }));
+  handle.push(JSON.stringify({ type: "done", reason: "finished" }));
+  handle.exit(0);
+  await flush();
+  release();
+  await flush();
+  assert.equal(s.coordinator.get(dto.executionId).state, "completed", "o done enfileirado não é perdido pela saída");
+});
+
+test("revisão de segurança (M2): inundação de mensagens com uma ação pendente encerra o laço em vez de crescer a memória", async () => {
+  const sandbox: SandboxPort = { imageDigest: `sha256:${"e".repeat(64)}`, run: () => new Promise(() => undefined), removeOrphans: async () => 0 };
+  const s = setup({ sandbox, commands: [["node", "--version"]] });
+  const { dto, handle } = await running(s);
+  handle.push(request("run_command", { argv: '["node","--version"]' }));
+  for (let i = 0; i < 1000; i += 1) handle.push(JSON.stringify({ type: "step", summary: "x" }));
+  await flush();
+  const final = s.coordinator.get(dto.executionId);
+  assert.deepEqual([final.state, final.reason], ["failed", "loop-protocol"]);
+  assert.equal(handle.killed, true);
+});
