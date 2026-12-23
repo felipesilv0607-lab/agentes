@@ -161,3 +161,21 @@ test("mensagens do filho: esquema estrito (dado não confiável)", () => {
     "x".repeat(64 * 1024 + 1),
   ]) assert.throws(() => parseChildMessage(raw), ExecutionContractError, raw.slice(0, 60));
 });
+
+test("revisão da PR #3, B4: limite da mensagem do filho é em BYTES UTF-8, não em unidades UTF-16", async () => {
+  const { parseChildMessage, MAX_CHILD_MESSAGE_BYTES } = await import("../packages/contracts/src/execution.ts");
+  // "€" ocupa 1 unidade UTF-16 e 3 bytes: cabe pelo .length e pelos limites de campo, passa do limite em bytes.
+  const big = "€".repeat(10_000);
+  const euros = JSON.stringify({ type: "tool-request", callId: "call_0123456789abcdef", tool: "read_file", args: { a: big, b: big, c: big, d: big } });
+  assert.ok(euros.length <= MAX_CHILD_MESSAGE_BYTES && new TextEncoder().encode(euros).length > MAX_CHILD_MESSAGE_BYTES);
+  const ascii = JSON.stringify({ type: "tool-request", callId: "call_0123456789abcdef", tool: "read_file", args: { a: "x".repeat(10_000) } });
+  assert.equal(parseChildMessage(ascii).type, "tool-request", "controle: mesma forma, dentro do limite");
+  assert.throws(() => parseChildMessage(euros), /fora do contrato/);
+});
+
+test("utf8ByteLength igual ao TextEncoder (ASCII, 2, 3 e 4 bytes, surrogates soltos)", async () => {
+  const { utf8ByteLength } = await import("../packages/contracts/src/execution.ts");
+  for (const text of ["", "abc", "ção", "€", "😀", "a😀b", "\uD800", "\uDC00x", "\uD800\uD800\uDC00", "x".repeat(1000) + "€😀"]) {
+    assert.equal(utf8ByteLength(text), new TextEncoder().encode(text).length, JSON.stringify(text));
+  }
+});

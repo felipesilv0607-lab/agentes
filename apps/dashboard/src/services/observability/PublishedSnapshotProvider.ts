@@ -125,29 +125,38 @@ export class PublishedSnapshotProvider implements DashboardDataProvider {
     const messages: string[] = [];
     try {
       const snapshot = parsePublicSnapshot(await this.#getJson("latest.json", MAX_PUBLIC_SNAPSHOT_BYTES), CATALOG_IDS);
-      this.#latest = snapshot;
-      let history: DashboardData["history"] = null;
-      try {
-        const index = parsePublicSnapshotIndex(await this.#getJson("index.json", MAX_PUBLIC_INDEX_BYTES));
-        history = index.entries.map((entry) => ({ publishedAt: entry.publishedAt, eventsTotal: entry.eventsTotal, agentsByStatus: { ...entry.agentsByStatus } }));
-        if (index.entries[0]?.publishedAt !== snapshot.publishedAt) messages.push("O histórico (index.json) e o último snapshot (latest.json) divergem; exibindo latest.json.");
-      } catch {
-        messages.push("Histórico de publicações indisponível ou inválido.");
+      // Revisão da PR #3, B4: snapshot mais antigo que o já exibido (cache velho da CDN, reenvio)
+      // não substitui o mais novo; o painel nunca volta no tempo.
+      if (this.#latest !== null && snapshot.publishedAt < this.#latest.publishedAt) {
+        this.#update({
+          connection: this.#connectionFor(this.#latest),
+          message: "O snapshot publicado recebido é mais antigo que o exibido; mantendo o mais recente.",
+        });
+      } else {
+        this.#latest = snapshot;
+        let history: DashboardData["history"] = null;
+        try {
+          const index = parsePublicSnapshotIndex(await this.#getJson("index.json", MAX_PUBLIC_INDEX_BYTES));
+          history = index.entries.map((entry) => ({ publishedAt: entry.publishedAt, eventsTotal: entry.eventsTotal, agentsByStatus: { ...entry.agentsByStatus } }));
+          if (index.entries[0]?.publishedAt !== snapshot.publishedAt) messages.push("O histórico (index.json) e o último snapshot (latest.json) divergem; exibindo latest.json.");
+        } catch {
+          messages.push("Histórico de publicações indisponível ou inválido.");
+        }
+        this.#update({
+          connection: this.#connectionFor(snapshot),
+          // Data e hora completas: um snapshot pode ter dias, e "HH:MM" sozinho seria ambíguo (revisão C-10).
+          agents: toAgentSnapshot("published", snapshot.publishedAt, snapshot.agents.map((agent) => ({ ...agent, currentTask: null })), (iso) =>
+            iso === null ? "Sem atividade registrada" : formatDateTime(iso),
+          ),
+          agentsAreLastKnown: true,
+          health: healthFromSnapshot(snapshot),
+          events: { kind: "real", total: snapshot.events.total, items: eventItemsFromSnapshot(snapshot) },
+          lastUpdatedAt: snapshot.publishedAt,
+          healthUpdatedAt: snapshot.publishedAt,
+          history,
+          message: messages.length > 0 ? messages.join(" ") : null,
+        });
       }
-      this.#update({
-        connection: this.#connectionFor(snapshot),
-        // Data e hora completas: um snapshot pode ter dias, e "HH:MM" sozinho seria ambíguo (revisão C-10).
-        agents: toAgentSnapshot("published", snapshot.publishedAt, snapshot.agents.map((agent) => ({ ...agent, currentTask: null })), (iso) =>
-          iso === null ? "Sem atividade registrada" : formatDateTime(iso),
-        ),
-        agentsAreLastKnown: true,
-        health: healthFromSnapshot(snapshot),
-        events: { kind: "real", total: snapshot.events.total, items: eventItemsFromSnapshot(snapshot) },
-        lastUpdatedAt: snapshot.publishedAt,
-        healthUpdatedAt: snapshot.publishedAt,
-        history,
-        message: messages.length > 0 ? messages.join(" ") : null,
-      });
     } catch {
       // Sem dados novos válidos: mantém o último snapshot válido (se houver), sem simular nada.
       this.#update({

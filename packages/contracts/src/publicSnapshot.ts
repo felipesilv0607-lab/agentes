@@ -23,6 +23,15 @@ import { parseAgentStatusCounts, parseSecurityPosture, SECURITY_POSTURE } from "
 import type { SecurityPostureDto } from "./status.ts";
 import { ensureCount, ensureOneOf, exactKeys, isMinuteTimestamp, isSemver } from "./strict.ts";
 
+/**
+ * Horário de publicação: UTC arredondado a 5 min (ADR 0002, campos permitidos; revisão da PR #3,
+ * B4). O Publisher já arredonda; o contrato agora recusa o que não estiver na grade, para que um
+ * snapshot fora do Publisher não revele o minuto exato da rotina. Atividades continuam ao minuto.
+ */
+export function isPublishTimestamp(value: unknown): value is string {
+  return isMinuteTimestamp(value) && Number(value.slice(14, 16)) % 5 === 0;
+}
+
 export const PUBLIC_SNAPSHOT_SCHEMA_VERSION = "1.0";
 export const PUBLIC_SNAPSHOT_KIND = "agentes.public-snapshot";
 export const PUBLIC_INDEX_KIND = "agentes.public-snapshot-index";
@@ -90,7 +99,7 @@ export function isPublicSnapshotPath(value: unknown): value is string {
 
 /** Caminho canônico do snapshot publicado em `publishedAt` (UTC, arredondado). */
 export function publicSnapshotPathFor(publishedAt: string): string {
-  ensure(isMinuteTimestamp(publishedAt), "publishedAt inválido");
+  ensure(isPublishTimestamp(publishedAt), "publishedAt inválido");
   const compact = publishedAt.replace(/[-:]/g, "");
   return `snapshots/${publishedAt.slice(0, 4)}/${publishedAt.slice(5, 7)}/${compact}`.replace(/Z$/, "Z.json");
 }
@@ -111,7 +120,7 @@ export function parsePublicSnapshot(value: unknown, knownAgentIds: readonly stri
   const raw = exactKeys(value, ["schemaVersion", "kind", "publishedAt", "source", "runtime", "security", "agents", "events"], "snapshot");
   ensure(raw.schemaVersion === PUBLIC_SNAPSHOT_SCHEMA_VERSION, "snapshot: schemaVersion não suportada");
   ensure(raw.kind === PUBLIC_SNAPSHOT_KIND, "snapshot: kind inválido");
-  ensure(isMinuteTimestamp(raw.publishedAt), "snapshot: publishedAt precisa ser UTC arredondado ao minuto");
+  ensure(isPublishTimestamp(raw.publishedAt), "snapshot: publishedAt precisa ser UTC arredondado a 5 min");
 
   const source = exactKeys(raw.source, ["type", "collector", "collectorVersion"], "snapshot.source");
   ensure(source.type === "runtime", "snapshot.source.type inválido");
@@ -175,13 +184,13 @@ export function parsePublicSnapshotIndex(value: unknown): PublicSnapshotIndexDto
   const raw = exactKeys(value, ["schemaVersion", "kind", "updatedAt", "latest", "entries"], "index");
   ensure(raw.schemaVersion === PUBLIC_SNAPSHOT_SCHEMA_VERSION, "index: schemaVersion não suportada");
   ensure(raw.kind === PUBLIC_INDEX_KIND, "index: kind inválido");
-  ensure(isMinuteTimestamp(raw.updatedAt), "index: updatedAt inválido");
+  ensure(isPublishTimestamp(raw.updatedAt), "index: updatedAt inválido");
   ensure(isPublicSnapshotPath(raw.latest), "index: latest inválido");
   ensure(Array.isArray(raw.entries) && raw.entries.length >= 1 && raw.entries.length <= MAX_PUBLIC_INDEX_ENTRIES, "index: entries inválido");
   const seen = new Set<string>();
   const entries = raw.entries.map((item: unknown, index: number): PublicIndexEntryDto => {
     const entry = exactKeys(item, ["publishedAt", "path", "sha256", "agentsByStatus", "eventsTotal"], `index.entries[${index}]`);
-    ensure(isMinuteTimestamp(entry.publishedAt), `index.entries[${index}].publishedAt inválido`);
+    ensure(isPublishTimestamp(entry.publishedAt), `index.entries[${index}].publishedAt inválido`);
     ensure(isPublicSnapshotPath(entry.path), `index.entries[${index}].path inválido`);
     ensure(entry.path === publicSnapshotPathFor(entry.publishedAt as string), `index.entries[${index}].path não corresponde a publishedAt`);
     ensure(!seen.has(entry.path as string), `index.entries[${index}].path duplicado`);

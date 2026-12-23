@@ -10,7 +10,7 @@
 
 import type { ConstraintKind, IntentId } from "../../contracts/src/chat.ts";
 
-export const RULES_VERSION = 4;
+export const RULES_VERSION = 5;
 
 export type VocabIntent = IntentId | "publish" | "governance";
 export type TermClass = "action-phrase" | "action" | "generic-verb" | "analysis-verb" | "topic-phrase" | "topic";

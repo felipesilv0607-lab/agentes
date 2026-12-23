@@ -440,6 +440,22 @@ test("PUBLICADO: falha posterior mantém o último snapshot válido; histórico 
   assert.match(state.message ?? "", /último snapshot válido/);
 });
 
+test("revisão da PR #3, B4: latest.json MAIS ANTIGO que o já exibido (cache velho, reenvio) não volta o painel no tempo", async () => {
+  let current = "2026-11-24T10:05:00Z";
+  const data = fakeData({ "latest.json": () => json(snapshot(current)), "index.json": () => json(index([current])) });
+  const provider = new PublishedSnapshotProvider({ baseUrl: "https://x.io/d", fetch: data.fetchImpl, now: () => Date.parse("2026-11-24T10:10:00Z"), setTimer: manualTimers().setTimer });
+  await provider.refresh();
+  assert.equal(provider.getState().lastUpdatedAt, "2026-11-24T10:05:00Z");
+  current = "2026-11-24T10:00:00Z";
+  await provider.refresh();
+  assert.equal(provider.getState().lastUpdatedAt, "2026-11-24T10:05:00Z", "continua o mais novo");
+  assert.match(provider.getState().message ?? "", /mais antigo/);
+  current = "2026-11-24T10:10:00Z";
+  await provider.refresh();
+  assert.equal(provider.getState().lastUpdatedAt, "2026-11-24T10:10:00Z", "o mais novo substitui normalmente");
+  assert.equal(provider.getState().message, null);
+});
+
 // ---------------------------------------------------------------------------
 // Regressões das revisões independentes
 // ---------------------------------------------------------------------------

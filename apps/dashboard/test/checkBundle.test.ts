@@ -32,7 +32,7 @@ function check(js: string): { status: number | null; out: string } {
 test("check-bundle: marcas do chat no bundle fazem a verificação falhar", () => {
   const clean = check("console.log('ok')");
   for (const marker of ["/api/conversations", "idempotency-key", "executores bloqueados (A-M3", "/api/executions", "AGENTES_RUNTIME_EXECUTION_ENABLED"]) {
-    assert.doesNotMatch(clean.out, new RegExp(`contém "${marker.replace(/[()]/g, "\\$&")}"`), `controle sem ${marker}`);
+    assert.doesNotMatch(clean.out, new RegExp(`contém "${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`), `controle sem ${marker}`);
     const dirty = check(`const x = ${JSON.stringify(`${marker} …`)};`);
     assert.equal(dirty.status, 1, marker);
     assert.ok(dirty.out.includes(`contém "${marker}"`), `${marker}: ${dirty.out}`);

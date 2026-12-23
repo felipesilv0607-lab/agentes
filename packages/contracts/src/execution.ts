@@ -238,6 +238,21 @@ export type ChildToParent =
   | { readonly type: "done"; readonly reason: "finished" | "gave-up" };
 
 export const MAX_CHILD_MESSAGE_BYTES = 64 * 1024;
+
+/** Tamanho em bytes UTF-8 (igual a TextEncoder; substituto U+FFFD = 3 bytes), sem global nem E/S. */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length && (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      index += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
 const CALL_ID = /^call_[0-9a-f]{16}$/;
 const TOOL = /^[a-z][a-z_]{1,31}$/;
 
@@ -249,7 +264,9 @@ export function parseChildMessage(raw: string): ChildToParent {
   const fail = (): never => {
     throw new ExecutionContractError("mensagem do processo filho fora do contrato");
   };
-  if (typeof raw !== "string" || raw.length > MAX_CHILD_MESSAGE_BYTES) fail();
+  // Limite em BYTES UTF-8 (revisão da PR #3): `.length` conta unidades UTF-16 e deixava passar
+  // até ~3× o limite com caracteres de 3 bytes. O teste barato por unidades vem antes.
+  if (typeof raw !== "string" || raw.length > MAX_CHILD_MESSAGE_BYTES || utf8ByteLength(raw) > MAX_CHILD_MESSAGE_BYTES) fail();
   let value: unknown;
   try {
     value = JSON.parse(raw);

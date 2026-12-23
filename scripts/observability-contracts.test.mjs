@@ -270,3 +270,17 @@ test("snapshot público: lastActivityAt e occurredAt não podem ser posteriores 
   assert.throws(() => parsePublicSnapshot(snapshot({ events: { ...snapshot().events, recent: [{ type: "task", occurredAt: "2026-11-24T18:06:00Z", agentId: null }] } }), IDS), ContractError);
   assert.doesNotThrow(() => parsePublicSnapshot(snapshot({ agents: [snapshot().agents[0], { id: "developer", status: "resting", lastActivityAt: "2026-11-24T18:05:00Z" }] }), IDS));
 });
+
+test("revisão da PR #3, B4: publishedAt (snapshot, índice e caminho) só na grade de 5 min da ADR 0002; atividade continua ao minuto", () => {
+  for (const off of ["2026-11-24T18:03:00Z", "2026-11-24T18:01:00Z", "2026-11-24T18:59:00Z"]) {
+    assert.throws(() => parsePublicSnapshot(snapshot({ publishedAt: off }), IDS), ContractError, off);
+    assert.throws(() => publicSnapshotPathFor(off), ContractError, off);
+  }
+  for (const ok of ["2026-11-24T18:00:00Z", "2026-11-24T18:55:00Z"]) assert.doesNotThrow(() => publicSnapshotPathFor(ok), ok);
+  const entry = { publishedAt: "2026-11-24T18:05:00Z", path: publicSnapshotPathFor("2026-11-24T18:05:00Z"), sha256: "a".repeat(64), agentsByStatus: { ...zeroStatus }, eventsTotal: 0 };
+  const index = { schemaVersion: "1.0", kind: "agentes.public-snapshot-index", updatedAt: "2026-11-24T18:05:00Z", latest: entry.path, entries: [entry] };
+  assert.doesNotThrow(() => parsePublicSnapshotIndex(index));
+  assert.throws(() => parsePublicSnapshotIndex({ ...index, updatedAt: "2026-11-24T18:07:00Z" }), ContractError);
+  assert.throws(() => parsePublicSnapshotIndex({ ...index, entries: [{ ...entry, publishedAt: "2026-11-24T18:07:00Z" }] }), ContractError);
+  assert.doesNotThrow(() => parsePublicSnapshot(snapshot({ agents: [snapshot().agents[0], { id: "developer", status: "resting", lastActivityAt: "2026-11-24T18:01:00Z" }] }), IDS));
+});

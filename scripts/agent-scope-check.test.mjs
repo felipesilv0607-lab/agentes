@@ -94,7 +94,7 @@ test("parseNameStatusZ falha fechado diante de status desconhecido ou saída tru
 
 test("qa-engineer: aceita testes e fixtures autorizados", () => {
   assert.deepEqual(
-    violatedPaths("qa-engineer", "scripts/encoding.test.mjs", "scripts/x/novo.test.mjs", "scripts/fixtures/a.json",
+    violatedPaths("qa-engineer", "scripts/novo.test.mjs", "scripts/x/novo.test.mjs", "scripts/fixtures/a.json",
       "apps/dashboard/src/data/x.test.ts", "apps/dashboard/src/features/x/View.test.tsx"),
     [],
   );
@@ -104,6 +104,10 @@ test("qa-engineer: rejeita testes de governança, código, CI, docs, políticas 
   // contract, adapters e governance são testes de governança (fonte única), além dos três excluídos no catálogo.
   const forbidden = ["scripts/agent-catalog.test.mjs", "scripts/agent-scope-check.test.mjs", "scripts/security-baseline.test.mjs", "scripts/agent-scope-check.mjs",
     "scripts/contract.test.mjs", "scripts/agent-adapters.test.mjs", "scripts/governance.test.mjs",
+    // Revisão da PR #3, M4: testes de contrato que o CI executa também são governança.
+    "scripts/encoding.test.mjs", "scripts/chat-contract.test.mjs", "scripts/contracts-package.test.mjs", "scripts/observability-contracts.test.mjs",
+    // M5: arquivos do dashboard que decidem o provedor (e o que entra no bundle publicado).
+    "apps/dashboard/src/services/chat/selectChatProvider.ts", "apps/dashboard/src/services/observability/providerFactory.ts",
     "apps/dashboard/src/App.tsx", "scripts/a.test.mjs.bak", ".github/workflows/deploy.yml", "docs/a.md", "README.md",
     "standards/AI-AGENT-POLICY.md", "AGENTS.md", ".codex/agents/qa-engineer.toml", "apps/dashboard/package.json"];
   assert.deepEqual(violatedPaths("qa-engineer", ...forbidden), forbidden);
@@ -947,4 +951,11 @@ test("2026-12-23 (achado 2): nomes curtos 8.3, ':', dispositivos, ponto/espaço 
     assert.notEqual(unsafePathReason(p), null, JSON.stringify(p));
   }
   for (const p of ["docs/a~b.md", "docs/ação.md", "docs/a b.md", "docs/a-b.md"]) assert.equal(unsafePathReason(p), null, p);
+});
+
+test("revisão da PR #3, M5: developer não altera os arquivos que escolhem o provedor do dashboard; continua alterando o resto do dashboard", () => {
+  const governed = ["apps/dashboard/src/services/chat/selectChatProvider.ts", "apps/dashboard/src/services/chat/RuntimeChatProvider.ts",
+    "apps/dashboard/src/services/observability/providerFactory.ts", "apps/dashboard/src/services/observability/selectProvider.ts"];
+  assert.deepEqual(violatedPaths("developer", ...governed), governed);
+  assert.deepEqual(violatedPaths("developer", "apps/dashboard/src/features/chat/ChatPanel.tsx"), []);
 });
