@@ -127,7 +127,7 @@ Continuam **pendentes de decisão humana** (não tratadas como aprovadas): ADRs 
 - `npm audit`: 0 no runtime e 0 no dashboard;
 - secret-scan: árvore e histórico ok, com 275 arquivos.
 
-A evidência remota deste estado vem do CI disparado depois do push.
+**Evidência REMOTA deste estado:** CI `51405018803` (`workflow_dispatch`) sobre `c9241b0` — verify-and-build, scope-checker-tests, codeql, secret-scan-history e build-pages-artifact com sucesso; deploy pulado (só em main). O commit seguinte só altera este registro. O CI não roda o Docker real (`test:sandbox` só local).
 
 **Limitações e riscos pendentes**, nenhum tratado como aprovado:
 1. **Rede e sinais do filho:** bloqueiam o lançamento. É preciso decidir a proposta abaixo.
