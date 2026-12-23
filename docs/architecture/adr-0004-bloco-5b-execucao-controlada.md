@@ -1,6 +1,6 @@
 # ADR 0004 — Bloco 5B: execução controlada, isolamento e changesets (proposta)
 
-**Status:** proposta, **revisão 2 (2026-12-17)**. **Não aceita.** O aceite (Z1) é decisão humana; até lá, Tool Registry e Execution Coordinator **não** são implementados, e a execução real continua desativada (`isolationEnabled: false`, trava `enabled` do Sandbox Runner, nenhuma rota de aprovação ou execução).
+**Status:** **ACEITA (Z1) em 2026-12-23** pelo responsável (Felipe), **revisão 2**, **com a S20 atrás de portão próprio** (não aprovada). Registro, escopo e limites do aceite: **seção R11**. O texto aceito é o blob `ab4946dcea7faad232c10bfeb1b62449f0c0190e` (commit `2247952` da branch `docs/adr-0004-rev2`); depois do aceite, só esta linha mudou e a seção R11 foi acrescentada. Status anterior, preservado: *"proposta, revisão 2 (2026-12-17). Não aceita. O aceite (Z1) é decisão humana; até lá, Tool Registry e Execution Coordinator não são implementados, e a execução real continua desativada (`isolationEnabled: false`, trava `enabled` do Sandbox Runner, nenhuma rota de aprovação ou execução)."*
 **Revisão 1:** 2026-12-14, commit `4261e32` na branch local `docs/adr-0004-execucao-5b` (nunca enviada). O texto integral da revisão 1 está preservado no **Anexo A** deste arquivo, dentro de um bloco cercado (blob `fb2cedf2a61454941dc4d57a8d26257230c53801`). Os identificadores S, Z e I do Anexo A são os da revisão 1; onde divergirem, valem as seções R1–R8.
 **Relacionado:** ADR 0001, ADR 0003 (seção 12.4), ADR 0005 (governança; proposta), ADR 0006 (sandbox Docker, Approval Service, Workspace Manager, changeset; proposta), `docs/event-contract.md`, `standards/AI-AGENT-POLICY.md`, `standards/SECURITY-BASELINE.md`.
 **Decisões humanas de 2026-12-17:** Z13, Z14, Z15, Z18, Z19, Z21, Z22, Z23, Z24 aprovadas **como diretrizes arquiteturais**; Z20 aprovada como princípio; Z16 decidida (manter a branch). Ver **R9**. Aprovar uma diretriz **não** é aceite da ADR e **não** autoriza implementação.
@@ -257,6 +257,39 @@ Pendências antes de reapresentar esta ADR: aceite das ADRs 0005 (G1) e 0006; G5
 - **CI remoto:** M3, P1 (CI) e a correção do Publisher continuam **não verificados**. O workflow só dispara em `push`/`pull_request` para a `main` e em `workflow_dispatch`; a rota de validação é decisão humana pendente.
 - **Achados da revisão independente que afetam esta ADR (não corrigidos; exigem autorização):** RV-B-M1 (o fluxo de referência monta o tar de entrada lendo o disco; o requisito é exportar dos objetos Git em memória), RV-B-M2 (o hash da aprovação não cobre digest da imagem, argv exato e limites; `runInSandbox` não exige aprovação consumida; reforça Z21) e a ausência de teste que impeça um chamador de produção para sandbox, aprovação e workspace antes do 5B. Detalhe: `docs/matriz-requisitos.md`, seção "Revisão independente".
 - Pendências antes de reapresentar esta ADR: as mesmas da atualização anterior, mais RV-B-M1 e RV-B-M2 como requisitos de 5B-3 e 5B-9 (`docs/plano-conclusao.md`, seção 4). **Nada disto autoriza implementação.**
+
+## R11. Aceite (Z1) — 2026-12-23
+
+**Declaração do responsável, literal:** "ACEITO A ADR-0004 REV.2, COM A S20 ATRÁS DE UM PORTÃO PRÓPRIO." (Felipe, 2026-12-23, no "Adendo 2" da missão de conclusão.)
+
+| Campo | Valor |
+|---|---|
+| Versão aceita | Revisão 2: seções R1–R10 e Anexo A deste arquivo |
+| Identificação do texto | blob Git `ab4946dcea7faad232c10bfeb1b62449f0c0190e`; SHA-256 do arquivo `b2efd2231e51ad36cca965d5255de9bf20a8c4eb608296564f7c6e2d931f7a83`; último commit `2247952` (branch local `docs/adr-0004-rev2`, integrada por merge em `feat/block-5b` sem rebase) |
+| Conferência | O blob integrado em `feat/block-5b` é idêntico ao da branch (`git rev-parse` nos dois lados); nenhuma alteração entre a revisão apresentada e a aceita |
+| Responsável | Felipe (pessoa responsável pelo projeto) |
+| Data | 2026-12-23 |
+| Registro redigido por | Claude (agente); o registro **não** é revisão nem aprovação independente |
+
+**Escopo do aceite:**
+1. A revisão 2 passa a ser a **arquitetura de referência** do Bloco 5B: A1 (laço no runtime, contêiner só para comandos fechados), A3 (patch aplicado pela pessoa), A4 (concessão por tarefa, ainda proposta) e os requisitos SR-1 a SR-13.
+2. As diretrizes de R9 (Z13–Z24) continuam valendo como estão, inclusive **Z15** (nenhuma execução de comandos na v1; sem download nem build de imagem), **Z9** (nenhum provedor) e **Z22** (código de uso único no terminal).
+3. **Autorização por etapa (Z20).** O mesmo Adendo 2 autoriza implementar, em ordem, 5B.1 a 5B.7:
+   - ciclo de vida;
+   - Execution Coordinator;
+   - aprovação vinculada à execução exata;
+   - processo filho sem tokens;
+   - orçamentos;
+   - integração com o sandbox;
+   - integração com chat e dashboard.
+
+   Isso cobre os passos 2 a 5 de R7 e a preparação dos passos 6 e 7, sem ativá-los. A autorização vale **para essas etapas e para os arquivos de governança que elas exigem** (`apps/runtime/src/execution/**`, `tools/**`, `approval/**`, rotas e testes correspondentes). Não é autorização geral para arquivos de governança.
+
+**Fora do aceite (continuam pendentes ou proibidos):**
+- **S20 (execução real), em todas as etapas:** atrás de portão próprio, **desligado**. Testes verdes não o abrem. A ativação exige autorização específica posterior do responsável e, antes da etapa 1, a revisão de segurança independente **humana** (SR-8, R7 passo 6).
+- **ADRs 0005, 0006 e 0007:** continuam propostas. A recomendação de Z1 era aceitar esta ADR depois delas; o responsável a aceitou antes. Fica registrado o risco de a implementação depender de controles dessas ADRs (fonte única de governança, sandbox, Approval Service) que existem em código e têm testes, mas não foram aceitos.
+- **Decisões ainda abertas:** G5/Z17, Z5, Z6/A4, Z8, Z10–Z12 e o teto de tokens de Z23. Sem teto, o orçamento de tokens fica em **zero** (nenhuma chamada de modelo).
+- **Também fora do aceite:** aplicação de patch (R7 passo 8, I29), comandos no contêiner (Z15) e provedores (Z9).
 
 ## Anexo A — Revisão 1 (2026-12-14), texto integral preservado
 
