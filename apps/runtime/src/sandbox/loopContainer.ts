@@ -45,7 +45,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -53,7 +53,11 @@ import { LoopLaunchError, wireLoopChild } from "../execution/loopProcess.ts";
 import type { LoopHandle, LoopIsolation, LoopLauncher } from "../execution/loopProcess.ts";
 import { CONFIRM_TIMEOUT_MS, dockerCall, dockerClient, INSTANCE_LABEL_KEY, RUN_LABEL_KEY, SANDBOX_INSTANCE, SANDBOX_LABEL, SANDBOX_UID, sandboxAvailable } from "./dockerRunner.ts";
 
-/** Medido no Docker real (`loopContainer.docker.ts`): só vale onde esses testes passam. */
+/**
+ * TETO do que este lançador pode declarar (medido no Docker real, `loopContainer.docker.ts`).
+ * A isolação EFETIVA de cada lançador é o "e" deste teto com a sondagem real do ambiente
+ * (`probeLoopIsolation`, na fábrica): nada é declarado só por constante.
+ */
 export const CONTAINER_LAUNCHER_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: true, signals: true });
 
 export const LOOP_CONTAINER_ROLE_LABEL = "agentes.role=loop";
@@ -75,6 +79,93 @@ const STAGE_PREFIX = "agentes-loop-";
 export const LOOP_SUPERVISOR = 'L=$1; shift; exec 3<&0; "$@" <&3 3<&- & c=$!; exec 3<&-; n=0; while [ "$n" -lt "$L" ]; do s=$(cut -d" " -f3 "/proc/$c/stat" 2>/dev/null); if [ -z "$s" ] || [ "$s" = Z ]; then break; fi; sleep 1; n=$((n+1)); done; kill -9 "$c" 2>/dev/null; wait "$c"; exit $?';
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
 
+/** Endurecimento comum ao laço e à sondagem (a sondagem mede EXATAMENTE estas opções). */
+export const LOOP_HARDENING_ARGS: readonly string[] = Object.freeze([
+  "--network", "none",
+  "--ipc", "none",
+  "--read-only",
+  "--cap-drop", "ALL",
+  "--security-opt", "no-new-privileges",
+  "--pids-limit", String(LOOP_CONTAINER_LIMITS.pids),
+  "--memory", `${LOOP_CONTAINER_LIMITS.memoryMiB}m`,
+  "--memory-swap", `${LOOP_CONTAINER_LIMITS.memoryMiB}m`,
+  "--cpus", String(LOOP_CONTAINER_LIMITS.cpus),
+  "--ulimit", `nofile=${LOOP_CONTAINER_LIMITS.nofile}:${LOOP_CONTAINER_LIMITS.nofile}`,
+  "--ulimit", "core=0",
+  "--user", `${SANDBOX_UID}:${SANDBOX_UID}`,
+  "--log-driver", "none",
+  "--no-healthcheck",
+]);
+
+/**
+ * Sondagem (PID 1 = este `sh`): interfaces ATIVAS (IFF_UP) além de `lo` — as de reserva do
+ * kernel (tunl0, sit0…) ficam inativas —, capacidades efetivas, no_new_privs, modo seccomp,
+ * socket do Docker, usuário, PID próprio (1 = namespace de PID próprio) e a opção `ro` da
+ * montagem `/` (não a permissão do usuário: revisão de 2026-12-23, achado 1). Ilegível →
+ * valor vazio → não isolado. Uma linha `chave=valor` por item; nada do host é impresso.
+ * Mede um contêiner com o MESMO endurecimento, sem o bind de `/loop` e uma vez por fábrica.
+ */
+export const LOOP_ISOLATION_PROBE = 'c=0; if [ -r /sys/class/net/lo/flags ]; then for f in /sys/class/net/*; do n=${f##*/}; [ "$n" = lo ] && continue; fl=$(cat "$f/flags" 2>/dev/null) || { c=; break; }; [ $((fl & 1)) -ne 0 ] && c=$((c+1)); done; else c=; fi; echo "ifaces=$c"; echo "capeff=$(sed -n "s/^CapEff:[[:space:]]*//p" /proc/self/status)"; echo "nnp=$(sed -n "s/^NoNewPrivs:[[:space:]]*//p" /proc/self/status)"; echo "seccomp=$(sed -n "s/^Seccomp:[[:space:]]*//p" /proc/self/status)"; if [ -e /var/run/docker.sock ] || [ -e /run/docker.sock ]; then echo sock=1; else echo sock=0; fi; echo "uid=$(id -u)"; echo "self=$$"; if [ "$(awk \'$2=="/"{split($4,o,",");r=o[1]} END{print r}\' /proc/self/mounts 2>/dev/null)" = ro ]; then echo rootro=1; else echo rootro=0; fi';
+
+const NOT_ISOLATED: LoopIsolation = Object.freeze({ filesystem: false, childProcesses: false, workers: false, network: false, signals: false });
+const PROBE_KEYS = ["ifaces", "capeff", "nnp", "seccomp", "sock", "uid", "self", "rootro"] as const;
+
+/**
+ * Interpreta a saída da sondagem. Estrito: cada chave exatamente uma vez, nada além delas;
+ * qualquer desvio → nada isolado (falha fechada). O resultado nunca passa do teto.
+ */
+export function parseIsolationProbe(stdout: string): LoopIsolation {
+  const values = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line === "") continue;
+    const match = /^([a-z]+)=([0-9a-f]*)$/.exec(line);
+    if (match === null || values.has(match[1] as string) || !(PROBE_KEYS as readonly string[]).includes(match[1] as string)) return NOT_ISOLATED;
+    values.set(match[1] as string, match[2] as string);
+  }
+  if (values.size !== PROBE_KEYS.length) return NOT_ISOLATED;
+  const get = (key: (typeof PROBE_KEYS)[number]): string => values.get(key) as string;
+  const confined = /^0+$/.test(get("capeff")) && get("nnp") === "1" && get("seccomp") === "2";
+  const ownPidNamespace = get("self") === "1";
+  const measured: LoopIsolation = {
+    filesystem: confined && get("rootro") === "1" && get("sock") === "0" && get("uid") === String(SANDBOX_UID),
+    childProcesses: confined && ownPidNamespace,
+    workers: confined && ownPidNamespace,
+    network: get("ifaces") === "0",
+    signals: confined && ownPidNamespace,
+  };
+  const ceiling = CONTAINER_LAUNCHER_ISOLATION;
+  return Object.freeze({
+    filesystem: ceiling.filesystem && measured.filesystem,
+    childProcesses: ceiling.childProcesses && measured.childProcesses,
+    workers: ceiling.workers && measured.workers,
+    network: ceiling.network && measured.network,
+    signals: ceiling.signals && measured.signals,
+  });
+}
+
+/** Roda a sondagem num contêiner efêmero com o MESMO endurecimento do laço. Falha → nada isolado. */
+export async function probeLoopIsolation(image: string): Promise<LoopIsolation> {
+  const name = `agentes-loop-probe-${randomUUID()}`;
+  const result = await dockerCall([
+    "run", "--rm", "--pull", "never",
+    "--name", name,
+    "--label", SANDBOX_LABEL,
+    "--label", `${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`,
+    "--label", "agentes.role=loop-probe",
+    ...LOOP_HARDENING_ARGS,
+    "--entrypoint", "sh",
+    image,
+    "-c", LOOP_ISOLATION_PROBE,
+  ], CONFIRM_TIMEOUT_MS);
+  if (result.status !== 0) {
+    // Tempo-limite ou erro: o contêiner pode ter ficado; remoção pelo nome EXATO (nunca prune).
+    // Removido antes de o motor criar? O --rm e o script curto encerram sozinhos; a falha fechada não depende disso.
+    await dockerCall(["rm", "--force", name], CONFIRM_TIMEOUT_MS);
+    return NOT_ISOLATED;
+  }
+  return parseIsolationProbe(result.stdout);
+}
+
 export interface ContainerLauncherOptions {
   /** `nome@sha256:<64 hex>` local, sem `VOLUME` (mesma regra do sandbox; sem pull). */
   readonly image: string;
@@ -88,6 +179,56 @@ export interface ContainerLauncherOptions {
 }
 
 const MODULE = /^(?![\\/])(?!.*(?:^|[\\/])\.\.?(?:[\\/]|$))[A-Za-z0-9._\-\\/]+\.(ts|mts|js|mjs)$/;
+
+const sameEntry = (a: { dev: bigint; ino: bigint }, b: { dev: bigint; ino: bigint }): boolean => a.dev === b.dev && a.ino === b.ino;
+
+/**
+ * Diretório de preparo opaco com CÓPIAS dos módulos (TOCTOU, revisão do Adendo 4).
+ * Origem: `lstat` → abre → `fstat` do descritor tem de ser o MESMO arquivo comum, com um só
+ * vínculo e identidade não nula → o caminho real do CAMINHO (resolvido de novo depois de abrir;
+ * no Linux também o do descritor, via /proc/self/fd) tem de ser exatamente `<raiz real>/<módulo>`.
+ * O conteúdo vem do descritor já conferido.
+ * Destino: subdiretórios criados por nós dentro do `mkdtemp` novo, caminho real conferido, e
+ * arquivo criado com `wx` (exclusivo: nada plantado é seguido nem sobrescrito).
+ * Residual (sem `openat` no Node): no Windows, uma troca dupla de componente intermediário
+ * entre abrir e resolver o caminho passa (o caminho é resolvido de novo, não o descritor). Exige
+ * escrita nos fontes do runtime pelo mesmo usuário — quem tem isso já controla o runtime.
+ */
+export function stageLoopModules(root: string, files: readonly string[], parent: string = tmpdir()): string {
+  for (const file of files) if (!MODULE.test(file)) throw new LoopLaunchError("módulo do laço inválido");
+  const realRoot = realpathSync.native(root);
+  const dir = mkdtempSync(path.join(parent, STAGE_PREFIX));
+  try {
+    const realDir = realpathSync.native(dir);
+    for (const file of files) {
+      const expected = path.join(realRoot, file);
+      const before = lstatSync(expected, { bigint: true });
+      if (!before.isFile()) throw new LoopLaunchError("módulo do laço não é arquivo comum");
+      const fd = openSync(expected, "r");
+      let content: Buffer;
+      try {
+        const opened = fstatSync(fd, { bigint: true });
+        if (!opened.isFile() || !sameEntry(before, opened)) throw new LoopLaunchError("módulo do laço trocado durante o preparo");
+        // Hardlink para fora da raiz passaria por todas as conferências de caminho; ino 0 anula a comparação.
+        if (opened.nlink !== 1n || opened.ino === 0n) throw new LoopLaunchError("módulo do laço com vínculo múltiplo ou sem identidade");
+        if (realpathSync.native(expected) !== expected) throw new LoopLaunchError("caminho do módulo do laço passa por link");
+        // No Linux, o caminho do DESCRITOR aberto (não o caminho atual) também tem de conferir.
+        if (process.platform === "linux" && readlinkSync(`/proc/self/fd/${fd}`) !== expected) throw new LoopLaunchError("caminho do módulo do laço passa por link");
+        content = readFileSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const target = path.join(realDir, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      if (realpathSync.native(path.dirname(target)) !== path.dirname(target)) throw new LoopLaunchError("diretório de preparo alterado");
+      writeFileSync(target, content, { flag: "wx" });
+    }
+    return dir;
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
 
 /** Fábrica: confere motor e imagem ANTES de qualquer lançamento (falha fechada). */
 export async function createContainerLauncher(options: ContainerLauncherOptions): Promise<LoopLauncher> {
@@ -114,23 +255,12 @@ export async function createContainerLauncher(options: ContainerLauncherOptions)
     }
   }
 
-  /** Diretório de preparo opaco com CÓPIAS dos módulos (links e não-arquivos recusados). */
-  const stage = (): string => {
-    const dir = mkdtempSync(path.join(tmpdir(), STAGE_PREFIX));
-    try {
-      for (const file of files) {
-        const source = path.join(options.root, file);
-        if (!lstatSync(source).isFile()) throw new LoopLaunchError("módulo do laço não é arquivo comum");
-        const target = path.join(dir, file);
-        mkdirSync(path.dirname(target), { recursive: true });
-        copyFileSync(source, target);
-      }
-      return dir;
-    } catch (error) {
-      rmSync(dir, { recursive: true, force: true });
-      throw error;
-    }
-  };
+  // Isolação MEDIDA neste ambiente (não declarada): o Coordinator recusa o lançador que não
+  // for completamente isolado (`isolation-unavailable`).
+  const isolation = await probeLoopIsolation(options.image);
+
+  /** Diretório de preparo opaco com CÓPIAS conferidas dos módulos (`stageLoopModules`). */
+  const stage = (): string => stageLoopModules(options.root, files);
 
   /** O motor confirma que o contêiner NÃO existe mais; remove à força se preciso. */
   const confirmGone = async (name: string): Promise<boolean> => {
@@ -160,7 +290,7 @@ export async function createContainerLauncher(options: ContainerLauncherOptions)
   };
 
   return Object.freeze({
-    isolation: CONTAINER_LAUNCHER_ISOLATION,
+    isolation,
     launch(): LoopHandle {
       const runId = randomUUID();
       const name = `agentes-loop-${runId}`;
@@ -173,20 +303,7 @@ export async function createContainerLauncher(options: ContainerLauncherOptions)
         "--label", `${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`,
         "--label", `${RUN_LABEL_KEY}=${runId}`,
         "--label", LOOP_CONTAINER_ROLE_LABEL,
-        "--network", "none",
-        "--ipc", "none",
-        "--read-only",
-        "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges",
-        "--pids-limit", String(LOOP_CONTAINER_LIMITS.pids),
-        "--memory", `${LOOP_CONTAINER_LIMITS.memoryMiB}m`,
-        "--memory-swap", `${LOOP_CONTAINER_LIMITS.memoryMiB}m`,
-        "--cpus", String(LOOP_CONTAINER_LIMITS.cpus),
-        "--ulimit", `nofile=${LOOP_CONTAINER_LIMITS.nofile}:${LOOP_CONTAINER_LIMITS.nofile}`,
-        "--ulimit", "core=0",
-        "--user", `${SANDBOX_UID}:${SANDBOX_UID}`,
-        "--log-driver", "none",
-        "--no-healthcheck",
+        ...LOOP_HARDENING_ARGS,
         "--mount", `type=bind,source=${dir},target=/loop,readonly,bind-propagation=rprivate`,
         "--workdir", "/loop",
         // PID 1 = supervisor: teto de vida que não depende do Node nem do runtime (M2).

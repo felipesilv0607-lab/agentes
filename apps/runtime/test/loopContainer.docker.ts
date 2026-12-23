@@ -25,7 +25,7 @@ import { createExecutionCoordinator } from "../src/execution/coordinator.ts";
 import { fullyIsolated } from "../src/execution/loopProcess.ts";
 import type { LoopHandle } from "../src/execution/loopProcess.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
-import { CONTAINER_LAUNCHER_ISOLATION, createContainerLauncher, LOOP_CONTAINER_HOSTNAME } from "../src/sandbox/loopContainer.ts";
+import { CONTAINER_LAUNCHER_ISOLATION, createContainerLauncher, LOOP_CONTAINER_HOSTNAME, LOOP_HARDENING_ARGS, LOOP_ISOLATION_PROBE, parseIsolationProbe, probeLoopIsolation } from "../src/sandbox/loopContainer.ts";
 import { SANDBOX_TEST_IMAGE } from "./fixtures/sandboxImage.ts";
 
 const IMAGE = SANDBOX_TEST_IMAGE;
@@ -207,4 +207,25 @@ test("ponta a ponta (portão aberto SÓ neste teste): Coordinator aceita o lanç
   assert.deepEqual([done.state, done.reason], ["completed", null], JSON.stringify(done.history));
   assert.deepEqual(done.usage, { steps: 2, toolCalls: 1, sandboxRounds: 0 });
   assert.equal(loopContainers(), "");
+});
+
+test("sondagem do isolamento (Docker real): o lançador declara o que MEDIU; rede ligada ou PID do host são detectados", async () => {
+  const measured = await probeLoopIsolation(IMAGE);
+  assert.equal(fullyIsolated(measured), true, JSON.stringify(measured));
+  const launcher = await createContainerLauncher({ image: IMAGE, root: RUNTIME_ROOT, program: WIRE[0] as string, modules: WIRE.slice(1) });
+  assert.deepEqual(launcher.isolation, measured, "a fábrica usa a medição, não a constante");
+  // Controles negativos: o MESMO script, com uma proteção a menos, tem de ser reprovado.
+  const run = (replace: (args: string[]) => string[]) => {
+    const result = docker("run", "--rm", "--pull", "never", "--label", "agentes.sandbox=1", "--label", "agentes.role=loop-probe", ...replace([...LOOP_HARDENING_ARGS]), "--entrypoint", "sh", IMAGE, "-c", LOOP_ISOLATION_PROBE);
+    assert.equal(result.status, 0, result.stderr);
+    return parseIsolationProbe(result.stdout);
+  };
+  const withNetwork = run((args) => args.map((value, index) => (value === "none" && args[index - 1] === "--network" ? "bridge" : value)));
+  assert.equal(withNetwork.network, false, "rede ligada → network=false");
+  assert.equal(fullyIsolated(withNetwork), false);
+  const hostPid = run((args) => [...args, "--pid", "host"]);
+  assert.deepEqual([hostPid.signals, hostPid.childProcesses], [false, false], "PID do host → sinais e processos não isolados");
+  const writableRoot = run((args) => args.filter((value) => value !== "--read-only"));
+  assert.equal(writableRoot.filesystem, false, "raiz gravável → filesystem=false");
+  assert.equal(docker("ps", "--all", "--quiet", "--filter", "label=agentes.role=loop-probe").stdout.trim(), "", "nada da sondagem sobra");
 });

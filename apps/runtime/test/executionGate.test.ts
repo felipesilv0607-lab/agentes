@@ -64,7 +64,7 @@ test("S20/Z15: a montagem do runtime usa S20_GATE, sem lançador, sem sandbox e 
 // ---------------------------------------------------------------------------
 
 /** Lançadores reais e a declaração de isolamento: nunca importados por código de produção. */
-const LAUNCHERS = new Set(["createProcessLauncher", "createContainerLauncher", "CONTAINER_LAUNCHER_ISOLATION"]);
+const LAUNCHERS = new Set(["createProcessLauncher", "createContainerLauncher", "CONTAINER_LAUNCHER_ISOLATION", "probeLoopIsolation"]);
 const DEFINERS = new Set(["apps/runtime/src/execution/loopProcess.ts", "apps/runtime/src/sandbox/loopContainer.ts"]);
 
 function walk(node: TsNode, visit: (node: TsNode) => void): void {
