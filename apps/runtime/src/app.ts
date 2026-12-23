@@ -96,7 +96,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   let restored;
   let events: EventStore;
   try {
-    restored = journal === null ? null : reduceJournal(journal.ops);
+    restored = journal === null ? null : reduceJournal(journal.takeOps());
     events = createInMemoryEventStore({ maxEvents: config.maxEvents, planningReserve, ...(journal ? { journal, initial: restored!.events } : {}) });
   } catch (error) {
     journal?.close();
