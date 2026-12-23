@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { parsePublicSnapshot, parsePublicSnapshotIndex } from "../../../packages/contracts/src/index.ts";
 import { buildPublicSnapshot } from "../src/build.ts";
 import { PublisherError } from "../src/config.ts";
 import { CONFIRMATION_WORD, publishToDataRepo, validateTarget } from "../src/publish.ts";
-import { sha256, storeSnapshot } from "../src/store.ts";
+import { readRegular, sha256, storeSnapshot } from "../src/store.ts";
 import { collected, IDS, storedEvent, tempDir } from "./helpers.ts";
 
 const build = (iso: string, events = 0) => buildPublicSnapshot(collected({ events: Array.from({ length: events }, (_, i) => storedEvent(i + 1)) }), { now: new Date(iso) }).serialized;
@@ -120,4 +120,16 @@ test("C-06: segunda publicação só grava o que é novo e informa o que já exi
   assert.deepEqual([second.copied, second.skipped], [1, 1]);
   const index = parsePublicSnapshotIndex(JSON.parse(readFileSync(path.join(target, "index.json"), "utf8")));
   assert.deepEqual(index.entries.map((e) => [e.publishedAt, e.eventsTotal]), [["2026-11-24T11:00:00Z", 2], ["2026-11-24T10:00:00Z", 0]]);
+});
+
+test("readRegular (CodeQL js/file-system-race): ausente → null; diretório, link e excesso recusados; conteúdo lido do descritor", (t) => {
+  const dir = tempDir(t);
+  assert.equal(readRegular(path.join(dir, "nao-existe.json"), 10), null);
+  writeFileSync(path.join(dir, "ok.json"), "0123456789");
+  assert.equal(readRegular(path.join(dir, "ok.json"), 10), "0123456789", "exatamente no limite");
+  assert.throws(() => readRegular(path.join(dir, "ok.json"), 9), /grande demais/);
+  mkdirSync(path.join(dir, "pasta.json"));
+  assert.throws(() => readRegular(path.join(dir, "pasta.json"), 10), /não é arquivo regular/);
+  symlinkSync(path.join(dir, "pasta.json"), path.join(dir, "link.json"), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => readRegular(path.join(dir, "link.json"), 10), /não é arquivo regular/);
 });
