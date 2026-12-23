@@ -30,7 +30,7 @@ type TsNode = import("../../dashboard/node_modules/typescript/lib/typescript.js"
 const ts: TS = createRequire(import.meta.url)(path.join(DEFAULT_REPO_ROOT, "apps/dashboard/node_modules/typescript/lib/typescript.js"));
 
 /** Pontos de entrada de produção (scripts de `apps/runtime/package.json`). */
-const ENTRYPOINTS = ["apps/runtime/src/main.ts", "apps/runtime/src/models/smoke.ts"] as const;
+const ENTRYPOINTS = ["apps/runtime/src/main.ts", "apps/runtime/src/models/smoke.ts", "apps/runtime/src/storage/cli.ts"] as const;
 
 /**
  * Ligações à produção que dependem de aceite humano (ADR 0004/0006, Z20).
@@ -198,4 +198,13 @@ test("F5 (controle negativo): a guarda detecta importação direta, reexportaç�
     const { violations } = walk(["apps/runtime/src/main.ts"], read);
     assert.ok(violations.some((v) => c.expect.test(v)), `${c.name}: guarda não detectou (${JSON.stringify(violations)})`);
   }
+});
+
+test("F5: a lista de pontos de entrada cobre TODOS os scripts de produção do package.json (revisão adversarial A3)", () => {
+  const pkg = JSON.parse(readFileSync(path.join(DEFAULT_REPO_ROOT, "apps/runtime/package.json"), "utf8")) as { scripts: Record<string, string> };
+  const used = Object.entries(pkg.scripts)
+    .filter(([name]) => !name.startsWith("test") && name !== "typecheck")
+    .flatMap(([, command]) => command.match(/src\/[\w/]+\.ts/g) ?? [])
+    .map((file) => `apps/runtime/${file}`);
+  for (const file of used) assert.ok((ENTRYPOINTS as readonly string[]).includes(file), `script de produção fora do F5: ${file}`);
 });
