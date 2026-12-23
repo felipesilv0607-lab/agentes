@@ -1,6 +1,7 @@
-// Contrato de execução do Bloco 5B (PREPARAÇÃO, 2026-12-23). Nada aqui executa agentes:
-// os testes conferem o contrato puro e que nenhum código do runtime ou do dashboard o
-// importa antes do aceite da ADR 0004 (Z1) e da autorização por etapa (Z20).
+// Contrato de execução do Bloco 5B. Nada aqui executa agentes: os testes conferem o
+// contrato puro e quem pode importá-lo. Desde o aceite da ADR 0004 rev. 2 (Z1,
+// 2026-12-23) e a autorização por etapa (Z20, 5B.1–5B.7), só a LISTA FECHADA abaixo
+// consome o contrato; um consumidor novo exige mudar este teste (governança).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -9,20 +10,32 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  canonicalExecutionBinding, canTransition, chargeBudget, CHILD_ENV_ALLOWLIST, childEnvironment, DEFAULT_EXECUTION_BUDGET,
+  canonicalExecutionBinding, canTransition, ExecutionContractError, chargeBudget, CHILD_ENV_ALLOWLIST, childEnvironment, DEFAULT_EXECUTION_BUDGET,
   EXECUTION_BINDING_FIELDS, EXECUTION_STATES, newBudgetUsage, parseChildMessage, stateAfterRestart, TERMINAL_STATES,
 } from "../packages/contracts/src/execution.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("sem consumidor: nenhum arquivo de apps/ importa o contrato de execução (ADR 0004 não aceita)", () => {
+/** Únicos consumidores autorizados (prefixos de caminho relativos à raiz, com /). */
+const ALLOWED_CONSUMERS = [
+  "apps/runtime/src/approval/approvalService.ts",
+  "apps/runtime/src/execution/",
+  "apps/runtime/test/",
+  "apps/dashboard/src/runtime/",
+  "apps/dashboard/test/",
+];
+
+test("consumidores do contrato de execução: só a lista fechada (Approval Service, Execution Coordinator, cliente do dashboard, testes)", () => {
   const offenders = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
       if (name === "node_modules" || name === "dist") continue;
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) walk(full);
-      else if (/\.(ts|tsx|mjs|js)$/.test(name) && /contracts\/src\/execution/.test(readFileSync(full, "utf8"))) offenders.push(path.relative(ROOT, full));
+      else if (/\.(ts|tsx|mjs|js)$/.test(name) && /contracts\/src\/execution/.test(readFileSync(full, "utf8"))) {
+        const rel = path.relative(ROOT, full).split(path.sep).join("/");
+        if (!ALLOWED_CONSUMERS.some((prefix) => (prefix.endsWith("/") ? rel.startsWith(prefix) : rel === prefix))) offenders.push(rel);
+      }
     }
   };
   walk(path.join(ROOT, "apps"));
@@ -101,14 +114,14 @@ test("vínculo da aprovação (Z21): ordem das chaves não importa; QUALQUER cam
   assert.deepEqual(Object.keys(changes).sort(), EXECUTION_BINDING_FIELDS.filter((f) => f !== "network").sort(), "todo campo variável testado");
   for (const [field, value] of Object.entries(changes)) assert.notEqual(hashOf(binding({ [field]: value })), base, field);
   // Campos fora do contrato, digest inválido, rede e comandos malformados são recusados.
-  assert.throws(() => canonicalExecutionBinding({ ...binding(), extra: 1 }), TypeError);
+  assert.throws(() => canonicalExecutionBinding({ ...binding(), extra: 1 }), ExecutionContractError);
   const { imageDigest, ...missing } = binding();
   void imageDigest;
-  assert.throws(() => canonicalExecutionBinding(missing), TypeError);
-  assert.throws(() => canonicalExecutionBinding(binding({ imageDigest: "node:24" })), TypeError);
-  assert.throws(() => canonicalExecutionBinding(binding({ network: "bridge" })), TypeError);
-  assert.throws(() => canonicalExecutionBinding(binding({ commands: [[]] })), TypeError);
-  assert.throws(() => canonicalExecutionBinding(binding({ limits: { cpus: Number.POSITIVE_INFINITY } })), TypeError);
+  assert.throws(() => canonicalExecutionBinding(missing), ExecutionContractError);
+  assert.throws(() => canonicalExecutionBinding(binding({ imageDigest: "node:24" })), ExecutionContractError);
+  assert.throws(() => canonicalExecutionBinding(binding({ network: "bridge" })), ExecutionContractError);
+  assert.throws(() => canonicalExecutionBinding(binding({ commands: [[]] })), ExecutionContractError);
+  assert.throws(() => canonicalExecutionBinding(binding({ limits: { cpus: Number.POSITIVE_INFINITY } })), ExecutionContractError);
 });
 
 test("processo filho (Z19): ambiente só com a lista fechada; tokens e chaves nunca passam", () => {
@@ -139,5 +152,5 @@ test("mensagens do filho: esquema estrito (dado não confiável)", () => {
     JSON.stringify({ type: "step", summary: "x".repeat(501) }),
     JSON.stringify({ type: "done", reason: "approved-myself" }),
     "x".repeat(64 * 1024 + 1),
-  ]) assert.throws(() => parseChildMessage(raw), TypeError, raw.slice(0, 60));
+  ]) assert.throws(() => parseChildMessage(raw), ExecutionContractError, raw.slice(0, 60));
 });

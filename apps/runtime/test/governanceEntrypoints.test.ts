@@ -32,8 +32,18 @@ const ts: TS = createRequire(import.meta.url)(path.join(DEFAULT_REPO_ROOT, "apps
 /** Pontos de entrada de produção (scripts de `apps/runtime/package.json`). */
 const ENTRYPOINTS = ["apps/runtime/src/main.ts", "apps/runtime/src/models/smoke.ts"] as const;
 
-/** Diretórios cuja ligação à produção depende de aceite humano (ADR 0004/0006, Z20). */
-const BLOCKED_PREFIXES = ["apps/runtime/src/sandbox/", "apps/runtime/src/approval/", "apps/runtime/src/workspace/"] as const;
+/**
+ * Ligações à produção que dependem de aceite humano (ADR 0004/0006, Z20).
+ *
+ * Atualizado em 2026-12-23 (ADR 0004 rev. 2 ACEITA; autorização por etapa 5B.1–5B.7):
+ * Approval Service e Workspace Manager passam a ter chamador de produção (o Execution
+ * Coordinator, atrás de `AGENTES_RUNTIME_EXECUTION_ENABLED` e do portão da S20 fechado),
+ * assim como o leitor/escritor de tar e os limites. O CLIENTE DOCKER continua bloqueado:
+ * Z15 proíbe execução de comandos na v1, então `sandbox/` inteiro segue bloqueado,
+ * exceto os dois arquivos puros abaixo.
+ */
+const BLOCKED_PREFIXES = ["apps/runtime/src/sandbox/"] as const;
+const ALLOWED_IN_BLOCKED = new Set(["apps/runtime/src/sandbox/tar.ts", "apps/runtime/src/sandbox/limits.ts"]);
 
 type ReadSource = (repoRelative: string) => string;
 
@@ -76,7 +86,7 @@ function walk(entries: readonly string[], read: ReadSource): { reached: Map<stri
     if (reached.has(file)) continue;
     reached.set(file, chain);
     // Sem distinção de caixa: no Windows o Node carrega "./Sandbox/x.ts" como "./sandbox/x.ts" (revisão de 2026-12-21).
-    if (BLOCKED_PREFIXES.some((prefix) => file.toLowerCase().startsWith(prefix))) {
+    if (BLOCKED_PREFIXES.some((prefix) => file.toLowerCase().startsWith(prefix)) && !ALLOWED_IN_BLOCKED.has(file)) {
       violations.push(`${file} alcançado por: ${chain.join(" → ")}`);
       continue;
     }
@@ -109,13 +119,17 @@ function walk(entries: readonly string[], read: ReadSource): { reached: Map<stri
 
 const readRepo: ReadSource = (rel) => readFileSync(path.join(DEFAULT_REPO_ROOT, ...rel.split("/")), "utf8");
 
-test("F5: nenhum ponto de entrada de produção alcança sandbox/, approval/ ou workspace/", () => {
+test("F5: nenhum ponto de entrada de produção alcança o cliente Docker (sandbox/, exceto tar.ts e limits.ts)", () => {
   const { reached, violations } = walk(ENTRYPOINTS, readRepo);
   assert.deepEqual(violations, []);
   // Sanidade: o grafo foi de fato percorrido (servidor HTTP e chat fazem parte dele).
   assert.ok(reached.has("apps/runtime/src/app.ts"), "app.ts deveria ser alcançado por main.ts");
   assert.ok(reached.has("apps/runtime/src/http/server.ts"), "server.ts deveria ser alcançado");
   assert.ok(reached.has("apps/runtime/src/chat/chatService.ts"), "chatService.ts deveria ser alcançado");
+  // 5B autorizado: o Coordinator e o Approval Service fazem parte do grafo; o Docker, não.
+  assert.ok(reached.has("apps/runtime/src/execution/coordinator.ts"));
+  assert.ok(reached.has("apps/runtime/src/approval/approvalService.ts"));
+  assert.ok(!reached.has("apps/runtime/src/sandbox/dockerRunner.ts"));
   assert.ok(reached.size >= 20, `grafo pequeno demais (${reached.size} arquivos): o percurso pode ter falhado`);
 });
 
@@ -128,27 +142,35 @@ test("F5 (controle negativo): a guarda detecta importação direta, reexportaç�
     },
     {
       name: "reexportação",
-      files: { "apps/runtime/src/main.ts": 'export * from "./approval/approvalService.ts";\n' },
-      expect: /approval\/approvalService\.ts alcançado/,
+      files: { "apps/runtime/src/main.ts": 'export * from "./sandbox/dockerRunner.ts";\n' },
+      expect: /sandbox\/dockerRunner\.ts alcançado/,
     },
     {
       name: "importação só de tipo",
-      files: { "apps/runtime/src/main.ts": 'import type { X } from "./workspace/workspaceManager.ts";\n' },
-      expect: /workspace\/workspaceManager\.ts alcançado/,
+      files: { "apps/runtime/src/main.ts": 'import type { X } from "./sandbox/dockerRunner.ts";\n' },
+      expect: /sandbox\/dockerRunner\.ts alcançado/,
     },
     {
       name: "tipo por import()",
-      files: { "apps/runtime/src/main.ts": 'let x: import("./workspace/changeset.ts").Y;\n' },
-      expect: /workspace\/changeset\.ts alcançado/,
+      files: { "apps/runtime/src/main.ts": 'let x: import("./sandbox/dockerRunner.ts").Y;\n' },
+      expect: /sandbox\/dockerRunner\.ts alcançado/,
     },
     {
       name: "transitiva",
       files: {
         "apps/runtime/src/main.ts": 'import { a } from "./app.ts";\n',
         "apps/runtime/src/app.ts": 'import { b } from "./chat/x.ts";\nexport const a = 1;\n',
-        "apps/runtime/src/chat/x.ts": 'import { c } from "../sandbox/tar.ts";\nexport const b = 1;\n',
+        "apps/runtime/src/chat/x.ts": 'import { c } from "../sandbox/dockerRunner.ts";\nexport const b = 1;\n',
       },
-      expect: /sandbox\/tar\.ts alcançado por: apps\/runtime\/src\/main\.ts → apps\/runtime\/src\/app\.ts → apps\/runtime\/src\/chat\/x\.ts → /,
+      expect: /sandbox\/dockerRunner\.ts alcançado por: apps\/runtime\/src\/main\.ts → apps\/runtime\/src\/app\.ts → apps\/runtime\/src\/chat\/x\.ts → /,
+    },
+    {
+      name: "transitiva através de arquivo permitido (tar.ts → Docker)",
+      files: {
+        "apps/runtime/src/main.ts": 'import { a } from "./sandbox/tar.ts";\n',
+        "apps/runtime/src/sandbox/tar.ts": 'import { b } from "./dockerRunner.ts";\nexport const a = 1;\n',
+      },
+      expect: /sandbox\/dockerRunner\.ts alcançado por: apps\/runtime\/src\/main\.ts → apps\/runtime\/src\/sandbox\/tar\.ts → /,
     },
     {
       name: "import() dinâmico",
@@ -167,8 +189,8 @@ test("F5 (controle negativo): a guarda detecta importação direta, reexportaç�
     },
     {
       name: "caminho com ..",
-      files: { "apps/runtime/src/main.ts": 'import { a } from "./chat/../sandbox/tar.ts";\n' },
-      expect: /sandbox\/tar\.ts alcançado/,
+      files: { "apps/runtime/src/main.ts": 'import { a } from "./chat/../sandbox/dockerRunner.ts";\n' },
+      expect: /sandbox\/dockerRunner\.ts alcançado/,
     },
   ];
   for (const c of cases) {

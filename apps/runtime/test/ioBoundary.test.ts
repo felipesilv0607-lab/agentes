@@ -77,6 +77,13 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
     "node:http": ["createServer", "type IncomingMessage", "type Server", "type ServerResponse"],
     "node:net": ["type AddressInfo"],
   },
+  // Execution Coordinator (ADR 0004 rev. 2 aceita, 5B.2/5B.3): hash do vínculo, código de uso
+  // único do terminal (Z22) por bytes aleatórios e comparação em tempo constante; id da execução.
+  "apps/runtime/src/execution/coordinator.ts": { "node:crypto": ["createHash", "randomBytes", "randomUUID", "timingSafeEqual"] },
+  // Processo filho do laço (Z19, 5B.4): binário do Node por argumentos fixos, sem shell, cwd temporário.
+  // Rotas de execução (5B.7): síncronas; só o tipo da requisição.
+  "apps/runtime/src/execution/executionRoutes.ts": { "node:http": ["type IncomingMessage"] },
+  "apps/runtime/src/execution/loopProcess.ts": { "node:child_process": ["spawn", "type ChildProcess"], "node:os": ["tmpdir"] },
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
@@ -112,6 +119,8 @@ const ALLOWED_GLOBALS = new Set([
 const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   // Approval Service: validade medida no relógio monotônico (revisão cruzada B2, 2026-12-23).
   "apps/runtime/src/approval/approvalService.ts": ["performance"],
+  // Execution Coordinator: orçamento no relógio monotônico, prazo de aprovação e tempo total (Z23).
+  "apps/runtime/src/execution/coordinator.ts": ["performance", "setTimeout", "clearTimeout"],
   // Model Gateway: desativado por padrão e sem chamador; único uso do fetch global.
   "apps/runtime/src/models/gateway.ts": ["fetch"],
   // Contratos (governança): obtém o construtor URL sem depender de tipos do DOM; só `(globalThis as ...).URL` (conferido).
