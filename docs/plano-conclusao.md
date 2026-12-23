@@ -45,6 +45,29 @@ Commits (`feat/block-5a`, depois de `6595cf2`): `41b2ba4` Approval Service limit
 
 **Bloqueios reais (não contornáveis pelo agente):** revisão humana das PRs #1 e #3 (proteção de branch); aceite das ADRs 0004, 0005, 0006 e 0007 (propostas); o Bloco 5B continua BLOQUEADO POR DECISÃO (Z20 e ADR 0004 não aceita): nenhuma rota de aprovação ou execução foi criada; execução real e provedores continuam desligados.
 
+### 0.2 Adendo 2 (2026-12-23, noite) — ADR 0004 rev. 2 ACEITA; Bloco 5B implementado com a S20 FECHADA
+
+**Decisão humana registrada:** "ACEITO A ADR-0004 REV.2, COM A S20 ATRÁS DE UM PORTÃO PRÓPRIO." (Felipe, 2026-12-23). Texto aceito: blob `ab4946d` (SHA-256 `b2efd223…7a83`), conferido idêntico depois do merge (`8012f83`); registro na ADR, seção R11 (`1f0af97`). **O aceite não autoriza execução real**: a S20 continua atrás do portão `S20_GATE = { realExecution: false }` (literal, congelado, sem ambiente). Abrir o portão exige autorização específica posterior e a SR-8 (revisão humana de segurança).
+
+Branch `feat/block-5b` (a partir de `c216307`): `8012f83` merge da rev. 2 · `1f0af97` aceite · `2ae85d5` 5B.3 vínculo · `2b8fe3b` runtime 5B.1–5B.7 · `c561e4b` guardas · `67779fb` teste PEM · `9e52ef7` achados das revisões · `cf38273` proxy · `3d5cbe9` dashboard.
+
+| Etapa | Estado | Evidência |
+| --- | --- | --- |
+| 5B.1 ciclo de vida | IMPLEMENTADO E VALIDADO (sem persistência: SR-5 por construção) | `executionCoordinator.test.ts` |
+| 5B.2 Execution Coordinator | IMPLEMENTADO E VALIDADO (componente do runtime, não um 10º agente) | idem, `executionHttp.test.ts` |
+| 5B.3 aprovação vinculada (11 campos, código Z22 no terminal, uso único) | IMPLEMENTADO E VALIDADO | `approval.test.ts`, réplica/troca/hash/5 tentativas/concorrência |
+| 5B.4 processo filho sem tokens | IMPLEMENTADO E VALIDADO no Windows (processos reais); **sem `--permission` nem Job Object (M3, bloqueante da S20)** | `executionLoop.test.ts` |
+| 5B.5 orçamentos Z23 | IMPLEMENTADO E VALIDADO (valores da diretriz, sem invenção; tokens = zero até Z9) | coordinator + approval |
+| 5B.6 sandbox | PARCIAL: porta `SandboxPort` e cobrança de rodada testadas com sandbox falso; **produção sem sandbox (Z15)**; cliente Docker inalcançável (F5); rodada sem abort (M1, bloqueante da S20) | coordinator; F5 |
+| 5B.7 chat/dashboard | IMPLEMENTADO E VALIDADO atrás de `AGENTES_RUNTIME_EXECUTION_ENABLED` (desligado) no runtime e no proxy; hash recalculado no navegador | `executionHttp.test.ts`, `apps/dashboard/test/execution.test.ts` |
+| S20 execução real | **BLOQUEADO POR DECISÃO** (portão fechado; sem lançador, sandbox nem comandos em produção) | `executionGate.test.ts`, 423 no runtime real |
+
+Evidência local (Windows 11, Node 24.15) sobre `3d5cbe9`: runtime 287 + 1 pulado; scripts 241 + 2 pulados; dashboard 83 + build + check-bundle demo e published; typechecks limpos; lint 0; `npm audit` 0; secret-scan ok (271 arquivos). Mutação nas proteções novas: 13/13 mortos (portão, hash, código, fila de 1, motor na leitura, ambiente, limite de linha, Docker alcançável, teto de tokens, cobrança de chamada, tarefa cancelada, fila de mensagens, saída na fila).
+
+Revisões cruzadas por subagentes (NÃO são revisão humana): sem achado Crítico ou Alto. Corrigidos: saída do filho fora da fila (Média), inundação de mensagens (Média, +256 MiB reproduzido), cadeia rejeitada, comentário do ambiente. **Abertos, bloqueantes para abrir a S20:** M1 rodada do sandbox sem `AbortSignal`; M3 filho Node sem `--permission`/Job Object (netos sobrevivem no Windows); `exit` antes de `close` no lançador real (plausível); validação do vínculo só na aprovação (Baixa); `recover()` não ligado em `app.ts`; guardas estáticas do portão contornáveis por reescrita (Baixa; compensadas pelo teste comportamental 423); TEMP/HOMEPATH do filho revelam o nome da pasta da conta; aprovador = sessão local constante; execuções em memória.
+
+Continuam **pendentes de decisão humana** (não tratadas como aprovadas): ADRs 0005, 0006 e 0007; criptografia em repouso; retenção e compactação; mudança da G3; Z9 (provedores e teto de tokens); Z15 (comandos); I29 (aplicação do patch); revisão humana das PRs; liberação de produção.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
