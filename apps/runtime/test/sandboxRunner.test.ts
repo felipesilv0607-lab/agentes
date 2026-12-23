@@ -212,6 +212,10 @@ interface FakeOptions {
   readonly killReply?: () => number;
   /** Chamado DENTRO do spawn de `docker start` (antes de o runner registrar o listener). */
   readonly onStartSpawn?: () => void;
+  /** stderr da confirmação de remoção com status 1 (ex.: motor fora do ar); ausente = "No such object". */
+  readonly removedStderr?: string;
+  /** Chamado quando o `docker create` responde (para abortar entre create e start). */
+  readonly onCreate?: () => void;
 }
 
 async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
@@ -233,12 +237,16 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
       child.emit("close", code);
     });
     if (cmd[0] === "image") reply(cmd.includes("{{json .Config.Volumes}}") ? `${options.volumes ?? "null"}\n` : "sha256:imagem\n", 0);
-    else if (cmd[0] === "create") reply(`${CONTAINER_ID}\n`, 0);
+    else if (cmd[0] === "create") {
+      reply(`${CONTAINER_ID}\n`, 0);
+      options.onCreate?.(); // antes de o motor responder: o runner vê o abort logo depois do create
+    }
     else if (cmd[0] === "rm") reply("", 0);
     else if (cmd[0] === "container" && cmd[1] === "prune") reply(options.prune ?? "", 0);
     // Confirmação da remoção (M1): por padrão o motor responde que o objeto não existe mais.
     else if (cmd[0] === "inspect" && cmd[2] === "{{.Id}}") {
-      if (options.removed !== false) reply("", 1, `Error: No such object: ${CONTAINER_ID}\n`);
+      if (options.removedStderr !== undefined) reply("", 1, options.removedStderr);
+      else if (options.removed !== false) reply("", 1, `Error: No such object: ${CONTAINER_ID}\n`);
       else reply(`${CONTAINER_ID}\n`, 0);
     }
     else if (cmd[0] === "inspect" && cmd[2] === "{{.State.Running}}" && options.running !== undefined) reply(`${options.running}\n`, options.running === "erro" ? 1 : 0);
@@ -443,6 +451,8 @@ test("RV-B-I3 + B1: rótulos de instância e de execução; limpeza só de parad
   assert.ok(runner.ORPHAN_MIN_AGE_SECONDS >= 600, "idade mínima maior que o intervalo create→start/exit→inspect");
   // Revisão M1, achado 3: `until` conta da CRIAÇÃO; precisa passar da vida máxima de uma rodada viva de OUTRA instância.
   assert.ok(runner.ORPHAN_MIN_AGE_SECONDS > 3600 + 30, "idade mínima maior que o teto de tempo aprovado + folga do host");
+  // Revisão de testes (D4): a margem sobre o teto cobre o intervalo create→start e a coleta.
+  assert.ok(runner.ORPHAN_MIN_AGE_SECONDS >= 3600 + 30 + 600, "margem de pelo menos 10 min sobre o teto + folga");
   assert.ok(!fake.calls.some((cmd) => cmd[0] === "rm" || cmd[0] === "kill"), "nunca rm/kill direto na limpeza");
   await assert.rejects(runner.removeOrphanSandboxes(-1), runner.SandboxError);
 
@@ -557,4 +567,57 @@ test("M1 (revisão, achado 2): abort que chega DURANTE o spawn do `docker start`
   const result = await runner.runInSandbox(cancelRequest(controller.signal));
   assert.deepEqual(fake.calls.filter((c) => c[0] === "kill"), [["kill", CONTAINER_ID]]);
   assert.deepEqual([result.status, result.stop], ["cancelled", "confirmed"]);
+});
+
+// ---------------------------------------------------------------------------
+// Revisão de testes (IA, 2026-12-23): mutantes sobreviventes D3, D5, D7, D8.
+// ---------------------------------------------------------------------------
+
+test("D3: motor fora do ar na confirmação ('error during connect', status 1) NUNCA vira remoção confirmada", async (t) => {
+  const { runner } = await loadRunnerWithFakeDocker(t, (child) => {
+    child.stdout.end("saida-sem-enquadramento");
+    child.stderr.end();
+    setImmediate(() => child.emit("close", 0));
+  }, { inspect: "false 0", removedStderr: "error during connect: Get \"http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.47/containers/x/json\": open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.\n" });
+  const result = await runner.runInSandbox(fakeRequest());
+  assert.equal(result.removal, "unconfirmed", "só 'No such object/container' prova a remoção");
+});
+
+test("D5: abort entre create e start → parada conferida no motor; contêiner que o motor mostra vivo = unconfirmed", async (t) => {
+  const controller = new AbortController();
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { running: "true", removed: false, onCreate: () => controller.abort() });
+  const result = await runner.runInSandbox(cancelRequest(controller.signal));
+  assert.deepEqual([result.status, result.stop], ["cancelled", "unconfirmed"]);
+  assert.ok(fake.calls.some((c) => c[0] === "inspect" && c[2] === "{{.State.Running}}"), "o motor foi consultado");
+  assert.ok(!fake.calls.some((c) => c[0] === "start"), "nunca iniciado");
+});
+
+test("D7: abort DEPOIS do resultado natural não envia `docker kill` nem arma a guarda de 15 s (listener removido no fim)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, (child) => {
+    child.stdout.end("saida-sem-enquadramento");
+    child.stderr.end();
+    setImmediate(() => child.emit("close", 0));
+  }, { inspect: "false 0" });
+  const controller = new AbortController();
+  const result = await runner.runInSandbox(cancelRequest(controller.signal));
+  controller.abort();
+  await settle(20);
+  t.mock.timers.tick(15_000);
+  await settle(20);
+  assert.equal(result.status, "invalid-output");
+  assert.ok(!fake.calls.some((c) => c[0] === "kill"), "nenhum kill espúrio");
+  assert.deepEqual(fake.signals, [], "nenhum SIGKILL tardio no cliente já encerrado");
+});
+
+test("D8: estouro de saída E cancelamento juntos → uma única parada (um kill)", async (t) => {
+  const controller = new AbortController();
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, (child) => {
+    child.stdout.write(Buffer.alloc(4096, 0x41));
+    setImmediate(() => controller.abort());
+  }, { killCloses: true, running: "false" });
+  const result = await runner.runInSandbox({ ...cancelRequest(controller.signal), maxOutputBytes: 1024 });
+  await settle(20);
+  assert.equal(fake.calls.filter((c) => c[0] === "kill").length, 1);
+  assert.ok(["cancelled", "output-too-large"].includes(result.status), result.status);
 });

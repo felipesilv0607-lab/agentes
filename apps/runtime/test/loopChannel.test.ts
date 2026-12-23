@@ -113,6 +113,16 @@ test("saída parcial: linha final sem \\n não é mensagem; linha acima do limit
   await flush();
   g.child.emit("close", 0);
   assert.deepEqual(g.events, ["linha:null", "fim:0"]);
+
+  // Limite EXATO (revisão de testes, L3): linha parcial com exatamente o máximo ainda é válida.
+  const h = fake();
+  wire(h);
+  h.stdout.write("x".repeat(MAX_CHILD_MESSAGE_BYTES));
+  await flush();
+  h.stdout.write("\n");
+  await flush();
+  h.child.emit("close", 0);
+  assert.deepEqual(h.events.map((event) => event.slice(0, 12)), [`linha:${"x".repeat(6)}`, "fim:0"], "no limite: entregue, nunca null");
 });
 
 test("processo encerrado durante a leitura (pedaços divididos no meio da linha) e mensagens pendentes: entregues inteiras e em ordem", async () => {

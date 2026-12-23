@@ -731,3 +731,47 @@ test("contrato `revision` (revisão de frontend F2): cresce a cada mudança emit
   const revisions = s.events.filter((event) => event.executionId === dto.executionId).map((event) => event.revision);
   assert.ok(revisions.every((value, index) => index === 0 || value > revisions[index - 1]!), `monotônica: ${revisions.join(",")}`);
 });
+
+// Revisão de testes (IA, 2026-12-23): mutantes sobreviventes C5, C6, C8.
+
+test("C5: agente RETIRADO do plano com o mesmo planHash → aprovação recusada (binding-changed) e execução cancelada", async () => {
+  const s = setup();
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  s.tasks.set("task-1", { ...s.tasks.get("task-1")!, agentIds: [] });
+  assert.equal(errorCode(() => approve(s, dto)), "binding-changed:409");
+  assert.deepEqual([s.coordinator.get(dto.executionId).state, s.coordinator.get(dto.executionId).reason], ["cancelled", "task-not-planned"]);
+  assert.equal(s.launcher.handles.length, 0);
+});
+
+test("C6: o código do terminal vale sem diferenciar maiúsculas e minúsculas (só normalização, mesma entropia)", async () => {
+  const s = setup();
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  const lower = s.codes.get(dto.executionId)!.toLowerCase();
+  assert.equal(s.coordinator.approve(dto.executionId, { bindingHash: dto.bindingHash, code: lower }).state, "queued");
+});
+
+test("C8: launch() reentrante que cancela a execução → o filho recém-lançado é morto, nunca fica sem dono", async () => {
+  let coordinatorRef: ReturnType<typeof createExecutionCoordinator> | null = null;
+  let target = "";
+  const inner = fakeLauncher();
+  const reentrant: typeof inner = {
+    ...inner,
+    launch() {
+      const handle = inner.launch();
+      coordinatorRef!.cancel(target);
+      return handle;
+    },
+  };
+  const s = setup({ launcher: reentrant });
+  coordinatorRef = s.coordinator;
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  target = dto.executionId;
+  approve(s, dto);
+  await flush();
+  assert.equal(inner.handles.length, 1);
+  assert.equal(inner.handles[0]!.killed, true, "filho morto");
+  assert.equal(s.coordinator.get(dto.executionId).state, "cancelled");
+});
