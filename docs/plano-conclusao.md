@@ -280,7 +280,7 @@ O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
 **Evidência REMOTA:**
 - `feat/block-5b` foi enviada sem force (`64a1a41..91d877f`, avanço rápido).
 - CI `51422248828` (`workflow_dispatch`) sobre `91d877f`: verify-and-build, scope-checker-tests, codeql, secret-scan-history e build-pages-artifact com sucesso; deploy pulado (só em main). Vale para `91d877f`.
-- O commit seguinte, `254683c` (F4), tem a evidência própria registrada no fim desta seção.
+- CI `51422855764` (`workflow_dispatch`) sobre `a7a78f3`, que inclui `254683c` (F4): os mesmos cinco jobs com sucesso e deploy pulado. O commit que registra esta linha só altera documentação.
 - O CI não roda o Docker real; o job que faria isso está só proposto.
 - CI verde não é aprovação de segurança, e o CI da PR #4 não aprova a PR #3.
 
