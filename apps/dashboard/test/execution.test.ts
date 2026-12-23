@@ -18,6 +18,7 @@ import type { TaskDto } from "../../../packages/contracts/src/chat.ts";
 import { classifyProxyRequest, MAX_EXECUTION_BODY_BYTES } from "../proxyGuard.ts";
 import type { ProxyRequestLike } from "../proxyGuard.ts";
 import { executionErrorMessage, ExecutionHttpError, RuntimeExecutionClient, supersedes } from "../src/services/execution/RuntimeExecutionClient.ts";
+import { formatExecutionDate } from "../src/features/chat/executionDates.ts";
 import { initialExecutionState, UnavailableExecutionClient } from "../src/services/execution/types.ts";
 import type { ExecutionClient, ExecutionState } from "../src/services/execution/types.ts";
 
@@ -293,7 +294,10 @@ test("tela: estados só do runtime; aprovação pede o código do terminal; port
     assert.match(waiting, /SOMENTE no terminal do runtime/);
     assert.ok(waiting.includes(dto().bindingHash), "hash visível");
     assert.ok(waiting.includes("c".repeat(40)), "commit-base visível");
-    assert.match(waiting, /Comandos fixos<\/dt><dd>nenhum \(Z15\)/);
+    assert.match(waiting, /Comandos fixos<\/dt><dd>nenhum \(a lista de comandos ainda não foi liberada\)/);
+    // F10: sem códigos internos (Bloco 5B, Z15) na tela; datas com dia, ano e fuso.
+    assert.doesNotMatch(waiting, /Bloco 5B|Z15|Commit-base/);
+    assert.match(waiting, /Aprovar até \d{2}\/\d{2}\/\d{4}, \d{2}:\d{2} \S+\./);
     assert.match(waiting, /Rede<\/dt><dd>nenhuma/);
     assert.doesNotMatch(waiting, /Concluída|Preparar execução/);
 
@@ -341,4 +345,11 @@ test("revisão de frontend F4: reconexão do SSE (ou reinício do runtime) relê
   await tick();
   assert.equal(gets, 1, "uma releitura por execução exibida");
   assert.deepEqual([t.c.getState().byTask[TID]?.state, t.c.getState().byTask[TID]?.reason], ["cancelled", "runtime-restarted"]);
+});
+
+test("F10: datas da execução têm dia, mês, ano, hora e fuso; data inválida não vira 'Invalid Date'", () => {
+  assert.equal(formatExecutionDate("2026-12-23T14:05:09.000Z", { timeZone: "UTC" }), "23/12/2026, 14:05 UTC");
+  assert.equal(formatExecutionDate("2026-12-23T14:05:09.000Z", { timeZone: "UTC", seconds: true }), "23/12/2026, 14:05:09 UTC");
+  assert.equal(formatExecutionDate("2026-12-23T23:30:00.000Z", { timeZone: "America/Sao_Paulo" }), "23/12/2026, 20:30 BRT");
+  assert.equal(formatExecutionDate("não é data"), "data inválida");
 });

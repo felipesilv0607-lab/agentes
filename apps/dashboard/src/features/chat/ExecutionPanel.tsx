@@ -5,6 +5,7 @@ import type { TaskDto } from "../../../../../packages/contracts/src/chat.ts";
 import { Icon } from "../../components/Icon";
 import { agentCatalog } from "../../data/agentCatalog";
 import type { ExecutionClient, ExecutionState } from "../../services/execution/types.ts";
+import { formatExecutionDate } from "./executionDates";
 import { EXECUTION_REASON_LABELS, EXECUTION_STATE_LABELS, TOOL_LABELS } from "./executionLabels";
 
 const agentName = (agentId: string): string => agentCatalog.find((agent) => agent.id === agentId)?.name ?? agentId;
@@ -15,16 +16,16 @@ function BindingDetails({ dto }: { dto: ExecutionDto }) {
   return (
     <dl className="execution-binding" aria-label="Parâmetros cobertos pela aprovação">
       <dt>Agente</dt><dd>{agentName(b.agentId)}</dd>
-      <dt>Commit-base</dt><dd><code>{b.baseCommit}</code></dd>
-      <dt>Hash do plano</dt><dd><code>{b.planHash}</code></dd>
+      <dt>Versão do código (commit)</dt><dd><code>{b.baseCommit}</code></dd>
+      <dt>Impressão digital do plano (hash)</dt><dd><code>{b.planHash}</code></dd>
       <dt>Ferramentas</dt><dd>{b.tools.map((tool) => TOOL_LABELS[tool] ?? tool).join(", ")}</dd>
       <dt>Rede</dt><dd>{b.network === "none" ? "nenhuma" : b.network}</dd>
-      <dt>Comandos fixos</dt><dd>{b.commands.length === 0 ? "nenhum (Z15)" : b.commands.map((argv) => argv.join(" ")).join(" · ")}</dd>
-      <dt>Concessões restritas</dt><dd>{b.restrictedGrants.length === 0 ? "nenhuma" : b.restrictedGrants.join(", ")}</dd>
-      <dt>Imagem do sandbox</dt><dd><code>{b.imageDigest}</code></dd>
-      <dt>Limites do contêiner</dt><dd>{b.limits.cpus} CPU · {b.limits.memoryMiB} MiB · {b.limits.pids} processos · {b.limits.timeoutSeconds} s · workspace {b.limits.workspaceMiB} MiB</dd>
+      <dt>Comandos fixos</dt><dd>{b.commands.length === 0 ? "nenhum (a lista de comandos ainda não foi liberada)" : b.commands.map((argv) => argv.join(" ")).join(" · ")}</dd>
+      <dt>Permissões especiais</dt><dd>{b.restrictedGrants.length === 0 ? "nenhuma" : b.restrictedGrants.join(", ")}</dd>
+      <dt>Imagem do ambiente isolado (sandbox)</dt><dd><code>{b.imageDigest}</code></dd>
+      <dt>Limites do contêiner</dt><dd>{b.limits.cpus} CPU · {b.limits.memoryMiB} MiB · {b.limits.pids} processos · {b.limits.timeoutSeconds} s · cópia do código {b.limits.workspaceMiB} MiB</dd>
       <dt>Orçamento</dt><dd>{b.budget.steps} passos · {b.budget.toolCalls} chamadas · {b.budget.sandboxRounds} rodadas · {Math.round(b.budget.wallClockMs / 60_000)} min · tokens do modelo: {b.budget.modelTokens ?? "nenhum (sem provedor)"}</dd>
-      <dt>Hash do vínculo</dt><dd><code>{dto.bindingHash}</code> <small>(recalculado neste navegador)</small></dd>
+      <dt>Impressão digital da aprovação (hash)</dt><dd><code>{dto.bindingHash}</code> <small>(recalculado neste navegador)</small></dd>
     </dl>
   );
 }
@@ -35,7 +36,7 @@ function Progress({ dto }: { dto: ExecutionDto }) {
     <ul className="execution-usage" aria-label="Consumo do orçamento">
       <li>Passos: {dto.usage.steps}/{b.steps}</li>
       <li>Chamadas: {dto.usage.toolCalls}/{b.toolCalls}</li>
-      <li>Rodadas no sandbox: {dto.usage.sandboxRounds}/{b.sandboxRounds}</li>
+      <li>Rodadas no ambiente isolado: {dto.usage.sandboxRounds}/{b.sandboxRounds}</li>
     </ul>
   );
 }
@@ -66,11 +67,11 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
   const unconfirmed = dto !== undefined && (dto.reason === "stop-unconfirmed" || dto.reason === "sandbox-stop-unconfirmed");
   const canPrepare = task.state === "planned" && (dto === undefined || terminal) && !unconfirmed;
   // F6: só afirma o estado do portão que o runtime informou.
-  const gateText = dto === undefined ? "Portão da S20: estado ainda não informado pelo runtime" : dto.executionGate === "open" ? "Portão da S20 aberto pelo runtime" : "Portão da S20 FECHADO: nenhuma execução real nesta versão";
+  const gateText = dto === undefined ? "Portão da S20: estado ainda não informado pelo runtime" : dto.executionGate === "open" ? "Portão da S20 aberto pelo runtime" : "Portão da S20 FECHADO: a execução real está bloqueada nesta versão e nada é executado";
   return (
     <section className="execution-panel" aria-label="Execução controlada do plano">
       <header>
-        <span className="eyebrow">Execução controlada (Bloco 5B)</span>
+        <span className="eyebrow">Execução controlada</span>
         <span className="execution-gate"><Icon name="alert" size={14} /> {gateText}</span>
       </header>
 
@@ -94,7 +95,7 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
         <>
           <Progress dto={dto} />
           {dto.state === "awaiting-approval" && (
-            <p className="plan-muted">Aprovar até {new Date(dto.approveBefore).toLocaleString("pt-BR")}. O código de uso único aparece SOMENTE no terminal do runtime.</p>
+            <p className="plan-muted">Aprovar até {formatExecutionDate(dto.approveBefore)}. O código de uso único aparece SOMENTE no terminal do runtime.</p>
           )}
           <details open={dto.state === "awaiting-approval"}>
             <summary>Tudo o que a aprovação cobre</summary>
@@ -102,14 +103,14 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
           </details>
           {dto.result !== null && (
             <p className="execution-result">
-              Resultado validado: {dto.result.changedFiles} arquivo(s) alterado(s) no workspace isolado, {dto.result.violations} violação(ões). Nada foi aplicado ao repositório (a aplicação do patch é manual e ainda não está liberada).
+              Resultado validado: {dto.result.changedFiles} arquivo(s) alterado(s) na cópia isolada do código, {dto.result.violations} violação(ões). Nada foi aplicado ao repositório (a aplicação do patch é manual e ainda não está liberada).
             </p>
           )}
           <details>
             <summary>Histórico ({dto.history.length})</summary>
             <ol className="execution-history">
               {dto.history.map((entry, index) => (
-                <li key={`${entry.at}-${index}`}>{new Date(entry.at).toLocaleTimeString("pt-BR")} · {EXECUTION_STATE_LABELS[entry.state]}{entry.reason !== null ? ` (${EXECUTION_REASON_LABELS[entry.reason]})` : ""}</li>
+                <li key={`${entry.at}-${index}`}>{formatExecutionDate(entry.at, { seconds: true })} · {EXECUTION_STATE_LABELS[entry.state]}{entry.reason !== null ? ` (${EXECUTION_REASON_LABELS[entry.reason]})` : ""}</li>
               ))}
             </ol>
           </details>
