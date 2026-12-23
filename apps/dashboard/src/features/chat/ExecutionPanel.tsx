@@ -75,6 +75,7 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
           <p className="execution-state" role="status" aria-live="polite">
             <strong className={`execution-state-${dto.state}`}>{EXECUTION_STATE_LABELS[dto.state]}</strong>
             {dto.reason !== null && <> — {EXECUTION_REASON_LABELS[dto.reason]}</>}
+            {dto.stopRequested && <> — parada solicitada, aguardando a confirmação do runtime</>}
           </p>
           <Progress dto={dto} />
           {dto.state === "awaiting-approval" && (
@@ -126,7 +127,7 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
             <button type="submit" disabled={busy || code.trim().length !== 8}>Conferir e aprovar</button>
           </form>
         )}
-        {dto !== undefined && !terminal && (
+        {dto !== undefined && !terminal && !dto.stopRequested && (
           <button type="button" className="button-secondary" disabled={busy} onClick={() => void client.cancel(task.id)}>
             Cancelar execução
           </button>

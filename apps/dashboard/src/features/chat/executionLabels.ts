@@ -31,6 +31,9 @@ export const EXECUTION_REASON_LABELS: Record<ExecutionReason, string> = {
   "loop-protocol": "mensagem inválida do processo do agente",
   "loop-gave-up": "o agente desistiu",
   "sandbox-failed": "falha no sandbox",
+  "stop-unconfirmed": "a parada do processo do agente NÃO foi confirmada (verifique o computador)",
+  "sandbox-stop-unconfirmed": "a parada do contêiner NÃO foi confirmada pelo Docker (verifique e remova contêineres do sandbox)",
+  "isolation-unavailable": "o isolamento do processo do agente não está garantido neste ambiente (rede)",
   "validation-failed": "as alterações foram reprovadas pelo validador",
   "internal-error": "erro interno (nada foi aplicado)",
 };

@@ -62,6 +62,10 @@ export function executionErrorMessage(error: unknown): string {
       return "Capacidade de execuções pendentes atingida. Cancele uma pendente ou aguarde expirar.";
     case "approval-refused":
       return "O serviço de aprovação recusou o pedido. Nada foi executado.";
+    case "isolation-unavailable":
+      return "O isolamento do processo do agente não está garantido neste ambiente (rede não restringida). Nada foi executado.";
+    case "recovery-pending":
+      return "O runtime ainda não concluiu a recuperação da inicialização (ou ela falhou). Nenhuma aprovação é aceita até lá.";
     case "invalid-request":
       return "Pedido de execução recusado (agente fora do plano ou corpo inválido).";
     case "not-found":

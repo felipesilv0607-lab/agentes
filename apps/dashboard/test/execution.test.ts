@@ -115,6 +115,7 @@ function dto(state: RunState = "awaiting-approval", change: Partial<ExecutionDto
     usage: { steps: 0, toolCalls: 0, sandboxRounds: 0 },
     result: null,
     history: [{ at: "2026-12-23T10:00:00Z", state, reason: null }],
+    stopRequested: false,
     ...change,
   };
 }
@@ -260,6 +261,11 @@ test("tela: estados só do runtime; aprovação pede o código do terminal; port
     assert.match(running, /Passos: 3\/30/);
     assert.doesNotMatch(running, /Concluída|Código do terminal/);
     assert.match(running, /Cancelar execução/);
+
+    // Parada pedida e ainda não confirmada: a tela diz isso e não oferece cancelar de novo nem mostra o fim.
+    const stopping = render({ ...initialExecutionState("available"), byTask: { [TID]: dto("running", { stopRequested: true }) } });
+    assert.match(stopping, /parada solicitada, aguardando a confirmação do runtime/);
+    assert.doesNotMatch(stopping, /Cancelar execução|Cancelada|Concluída/);
 
     const done = render({ ...initialExecutionState("available"), byTask: { [TID]: dto("completed", { result: { changedFiles: 2, violations: 0, changesetSha256: "d".repeat(64) } }) } });
     assert.match(done, /Concluída \(confirmada pelo runtime\)/);
