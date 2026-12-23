@@ -27,6 +27,7 @@ import { readTextLimited } from "./http.ts";
 import { CATALOG_IDS, emptyAgentSnapshot, toAgentSnapshot } from "./mapping.ts";
 import { createSseParser } from "./sse.ts";
 import type { DashboardData, DashboardDataProvider } from "./types.ts";
+import { STREAM_OPENED_EVENT } from "./types.ts";
 
 export const RECENT_EVENTS_LIMIT = 50;
 export const MAX_JSON_BYTES = 2 * 1024 * 1024;
@@ -226,6 +227,14 @@ export class RuntimeAgentProvider implements DashboardDataProvider {
     // O status inicial foi lido antes de o stream abrir (streams ativos = 0);
     // atualiza logo em seguida para o painel refletir a conexão atual.
     this.#refreshInBackground(controller);
+    // F4: (re)conexão — eventos perdidos enquanto o stream esteve fechado são relidos por quem assina.
+    for (const listener of [...this.#chatListeners]) {
+      try {
+        listener({ name: STREAM_OPENED_EVENT, data: null });
+      } catch {
+        // Assinante com erro não interfere no stream.
+      }
+    }
     const parser = createSseParser(
       (message) => {
         if (!this.#isCurrent(controller)) return;

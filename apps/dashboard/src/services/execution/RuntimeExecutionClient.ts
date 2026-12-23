@@ -14,6 +14,7 @@
  */
 
 import { canonicalExecutionBinding, parseExecutionDto, TERMINAL_STATES } from "../../../../../packages/contracts/src/execution.ts";
+import { STREAM_OPENED_EVENT } from "../observability/types.ts";
 import type { ExecutionDto } from "../../../../../packages/contracts/src/execution.ts";
 import { readTextLimited } from "../observability/http.ts";
 import { initialExecutionState } from "./types.ts";
@@ -144,6 +145,8 @@ export class RuntimeExecutionClient implements ExecutionClient {
     if (this.#off !== null) return;
     this.#off = this.#events.subscribe((event) => {
       if (event.name === "execution.updated") void this.#onEvent(event.data);
+      // F4: stream (re)aberto — o que mudou enquanto esteve fechado é relido do runtime.
+      else if (event.name === STREAM_OPENED_EVENT) for (const dto of Object.values(this.#state.byTask)) void this.#refresh(dto);
     });
   }
 

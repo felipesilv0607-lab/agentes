@@ -326,3 +326,19 @@ test("tela: estados só do runtime; aprovação pede o código do terminal; port
     await server.close();
   }
 });
+
+test("revisão de frontend F4: reconexão do SSE (ou reinício do runtime) relê as execuções exibidas; o servidor não forja o evento local", async () => {
+  let gets = 0;
+  const t = client((_url, init) => {
+    if (init?.method === "POST") return json(201, dto());
+    gets += 1;
+    return json(200, dto("cancelled", { revision: 2, reason: "runtime-restarted" }));
+  });
+  await t.c.prepare(CID, TID, "security-reviewer");
+  assert.equal(t.c.getState().byTask[TID]?.state, "awaiting-approval");
+  t.emit({ name: "stream.opened", data: null });
+  await tick();
+  await tick();
+  assert.equal(gets, 1, "uma releitura por execução exibida");
+  assert.deepEqual([t.c.getState().byTask[TID]?.state, t.c.getState().byTask[TID]?.reason], ["cancelled", "runtime-restarted"]);
+});
