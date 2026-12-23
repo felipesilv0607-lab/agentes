@@ -12,7 +12,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -42,13 +42,38 @@ export function ensureRealDirectory(dir: string): void {
   }
 }
 
-/** Lê um arquivo regular (nunca link) com limite de tamanho. `null` se não existe. */
+/**
+ * Lê um arquivo regular (nunca link) com limite de tamanho. `null` se não existe.
+ * Sem TOCTOU (alerta CodeQL js/file-system-race; revisão da PR #3): o arquivo conferido por
+ * `lstat` é o MESMO aberto (`fstat`: dev/ino), e o conteúdo vem do descritor, lido no máximo
+ * até `maxBytes + 1` (crescer depois da conferência também é recusado).
+ */
 export function readRegular(file: string, maxBytes: number): string | null {
-  if (!existsSync(file)) return null;
-  const stats = lstatSync(file);
-  if (!stats.isFile() || stats.isSymbolicLink()) throw new PublisherError(`não é arquivo regular: ${path.basename(file)}`);
-  if (stats.size > maxBytes) throw new PublisherError(`arquivo grande demais: ${path.basename(file)}`);
-  return readFileSync(file, "utf8");
+  let before;
+  try {
+    before = lstatSync(file, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  if (!before.isFile() || before.isSymbolicLink()) throw new PublisherError(`não é arquivo regular: ${path.basename(file)}`);
+  if (before.size > BigInt(maxBytes)) throw new PublisherError(`arquivo grande demais: ${path.basename(file)}`);
+  const fd = openSync(file, "r");
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new PublisherError(`arquivo trocado durante a leitura: ${path.basename(file)}`);
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const read = readSync(fd, buffer, total, buffer.length - total, null);
+      if (read === 0) break;
+      total += read;
+    }
+    if (total > maxBytes) throw new PublisherError(`arquivo grande demais: ${path.basename(file)}`);
+    return buffer.subarray(0, total).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function writeAtomic(root: string, relative: string, content: string): void {
