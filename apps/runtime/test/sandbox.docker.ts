@@ -201,6 +201,18 @@ test("I18 (parcial): contêineres órfãos do sandbox são removidos na iniciali
   assert.equal(leftovers(), 0);
 });
 
+test("RV-B-I3: limpeza de órfãos não derruba o contêiner EM EXECUÇÃO de outra instância", async (t) => {
+  const started = spawnSync("docker", ["run", "--detach", "--network", "none", "--label", SANDBOX_LABEL, "--label", "agentes.instance=outra", "--entrypoint", "sh", SANDBOX_TEST_IMAGE, "-c", "sleep 60"], { encoding: "utf8", windowsHide: true });
+  assert.equal(started.status, 0, started.stderr);
+  const id = started.stdout.trim();
+  t.after(() => spawnSync("docker", ["rm", "--force", id], { windowsHide: true }));
+  await removeOrphanSandboxes();
+  const state = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", id], { encoding: "utf8", windowsHide: true });
+  assert.equal(state.stdout.trim(), "true");
+  spawnSync("docker", ["rm", "--force", id], { windowsHide: true });
+  assert.equal(leftovers(), 0);
+});
+
 test("limites padrão da ADR 0004 são aceitos pelo motor real", async () => {
   const result = await runInSandbox({ enabled: true, image: SANDBOX_TEST_IMAGE, input: input(), command: ["sh", "/workspace/probe.sh", "basic"], limits: { ...DEFAULT_SANDBOX_LIMITS, timeoutSeconds: 30 }, maxOutputBytes: 2 * 1024 * 1024, readLimits: READ_LIMITS });
   assert.equal(result.status, "completed");

@@ -80,7 +80,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
-  "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:fs": ["statSync"], "node:fs/promises": ["mkdtemp"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
+  "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:crypto": ["randomUUID"], "node:fs": ["statSync"], "node:fs/promises": ["mkdtemp"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
   // Bloco 7 (ADR 0007, proposta): journal SQLite no diretório de dados (fora do repositório),
   // backup/restauração sem sobrescrever (wx, COPYFILE_EXCL, renomeação; nunca apaga).

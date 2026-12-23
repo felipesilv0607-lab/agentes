@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ApprovalError, APPROVAL_TTL_MS, createApprovalService, paramsHashOf, normalizeRequest } from "../src/approval/approvalService.ts";
+import { ApprovalError, APPROVAL_TTL_MS, createApprovalService, MAX_PENDING_APPROVALS, MAX_RETIRED_APPROVALS, paramsHashOf, normalizeRequest } from "../src/approval/approvalService.ts";
 import type { ApprovalRequest } from "../src/approval/approvalService.ts";
 import { loadRuntimeCatalog } from "../src/catalog.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
@@ -179,4 +179,43 @@ test("RV-B-M2 (c): limites aprovados usam os mesmos tetos e regras do Sandbox Ru
     assert.throws(() => buildCreateArgs(image, ["true"], limits), JSON.stringify(limits));
   }
   assert.doesNotThrow(() => buildCreateArgs(image, ["true"], base));
+});
+
+test("limites (2026-12-23): uma aprovação válida por tarefa; a anterior é revogada", () => {
+  const service = createApprovalService(ids);
+  const first = service.approve(request(), human);
+  const second = service.approve(request({ planHash: "c".repeat(64) }), human);
+  assert.equal(service.pendingCount(), 1);
+  assert.equal(code(() => service.consume(first.approvalId, request())), "approval-used");
+  assert.equal(service.consume(second.approvalId, request({ planHash: "c".repeat(64) })).approvalId, second.approvalId);
+});
+
+test("limites (2026-12-23): capacidade recusa a nova aprovação sem descartar as válidas; expiradas liberam vaga", () => {
+  let clock = 5_000_000;
+  const service = createApprovalService(ids, { now: () => clock });
+  const records = Array.from({ length: MAX_PENDING_APPROVALS }, (_, i) => service.approve(request({ taskId: `task-cap-${i}` }), human));
+  assert.equal(code(() => service.approve(request({ taskId: "task-extra" }), human)), "approval-capacity");
+  assert.equal(service.pendingCount(), MAX_PENDING_APPROVALS);
+  // Todas as válidas continuam consumíveis (nenhuma foi despejada).
+  assert.equal(service.consume(records[0]!.approvalId, request({ taskId: "task-cap-0" })).taskId, "task-cap-0");
+  clock += APPROVAL_TTL_MS;
+  assert.equal(service.pendingCount(), 0, "expiradas saem do mapa");
+  assert.equal(code(() => service.approve(request({ taskId: "task-extra" }), human)), "ok");
+  // Expirada podada: informada como expirada uma vez e depois como reutilizada.
+  assert.equal(code(() => service.consume(records[1]!.approvalId, request({ taskId: "task-cap-1" }))), "approval-expired");
+  assert.equal(code(() => service.consume(records[1]!.approvalId, request({ taskId: "task-cap-1" }))), "approval-used");
+});
+
+test("limites (2026-12-23): registro de aposentadas é limitado e um id esquecido continua recusado", () => {
+  let clock = 9_000_000;
+  const service = createApprovalService(ids, { now: () => clock });
+  const firstId = service.approve(request({ taskId: "task-old" }), human).approvalId;
+  service.revokeTask("task-old");
+  for (let i = 0; i < MAX_RETIRED_APPROVALS; i += 1) {
+    const r = service.approve(request({ taskId: `task-r-${i % 8}` }), human);
+    service.consume(r.approvalId, request({ taskId: `task-r-${i % 8}` }));
+    clock += 1;
+  }
+  assert.equal(code(() => service.consume(firstId, request({ taskId: "task-old" }))), "unknown-approval");
+  assert.equal(service.pendingCount(), 0);
 });

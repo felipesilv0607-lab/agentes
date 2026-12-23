@@ -11,6 +11,14 @@
  *
  * Estado em memória: reinício do runtime descarta aprovações pendentes (S18:
  * nada é retomado sem nova aprovação).
+ *
+ * Limites (revisão de 2026-12-23): no máximo UMA aprovação válida por tarefa (uma
+ * nova aprovação revoga a anterior, que vira "usada"); no máximo
+ * `MAX_PENDING_APPROVALS` pendentes no total (acima disso, recusa
+ * `approval-capacity`, nunca descarte de uma válida); expiradas saem do mapa a
+ * cada operação; o registro de aposentadas é limitado (FIFO). Esquecer um id
+ * aposentado é seguro: só o mapa de pendentes autoriza, e um id desconhecido
+ * também é recusado (`unknown-approval`).
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -20,6 +28,10 @@ import { EXECUTION_LIMIT_KEYS, validExecutionLimits } from "../sandbox/limits.ts
 import type { ExecutionLimits } from "../sandbox/limits.ts";
 
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
+/** Pendentes no total (uma por tarefa; a fila de execução da ADR 0004 tem tamanho 1). */
+export const MAX_PENDING_APPROVALS = 64;
+/** Ids aposentados lembrados para devolver `approval-used`/`approval-expired` em vez de `unknown-approval`. */
+export const MAX_RETIRED_APPROVALS = 4096;
 const SHA256 = /^[0-9a-f]{64}$/;
 const SHA1 = /^[0-9a-f]{40}$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -84,7 +96,8 @@ export type ApprovalErrorCode =
   | "unknown-approval"
   | "approval-expired"
   | "approval-used"
-  | "approval-mismatch";
+  | "approval-mismatch"
+  | "approval-capacity";
 
 export class ApprovalError extends Error {
   readonly code: ApprovalErrorCode;
@@ -166,7 +179,17 @@ export function createApprovalService(agentIds: readonly string[], options: { no
   const agents = new Set(agentIds);
   const agentsFolded = new Set(agentIds.map((id) => id.toLowerCase()));
   const pending = new Map<string, ApprovalRecord>();
-  const used = new Set<string>();
+  /** Aposentadas: motivo pelo qual não valem mais (ordem de inserção = FIFO). */
+  const retired = new Map<string, "used" | "expired">();
+  const retire = (id: string, reason: "used" | "expired"): void => {
+    pending.delete(id);
+    retired.delete(id);
+    retired.set(id, reason);
+    while (retired.size > MAX_RETIRED_APPROVALS) retired.delete(retired.keys().next().value as string);
+  };
+  const pruneExpired = (at: number): void => {
+    for (const [id, record] of pending) if (at >= record.expiresAt) retire(id, "expired");
+  };
 
   return Object.freeze({
     approve(raw: ApprovalRequest, approver: Approver): ApprovalRecord {
@@ -178,6 +201,10 @@ export function createApprovalService(agentIds: readonly string[], options: { no
       const folded = approverId.toLowerCase();
       if (agentsFolded.has(folded) || NON_HUMAN_IDS.has(folded)) throw new ApprovalError(folded === request.agentId.toLowerCase() ? "self-approval" : "approver-not-human");
       const approvedAt = now();
+      pruneExpired(approvedAt);
+      // Uma aprovação válida por tarefa: a anterior é revogada (nunca duas execuções da mesma tarefa).
+      for (const [id, existing] of pending) if (existing.taskId === request.taskId) retire(id, "used");
+      if (pending.size >= MAX_PENDING_APPROVALS) throw new ApprovalError("approval-capacity");
       const record: ApprovalRecord = Object.freeze({
         approvalId: randomUUID(),
         paramsHash: paramsHashOf(request),
@@ -192,13 +219,19 @@ export function createApprovalService(agentIds: readonly string[], options: { no
     },
     consume(approvalId: string, raw: ApprovalRequest): ApprovalRecord {
       if (typeof approvalId !== "string") throw new ApprovalError("unknown-approval");
-      if (used.has(approvalId)) throw new ApprovalError("approval-used");
+      const at = now();
+      pruneExpired(at);
+      const reason = retired.get(approvalId);
+      if (reason !== undefined) {
+        // Expirada: informada uma vez; tentativas seguintes contam como reutilização.
+        if (reason === "expired") retire(approvalId, "used");
+        throw new ApprovalError(reason === "expired" ? "approval-expired" : "approval-used");
+      }
       const record = pending.get(approvalId);
       if (record === undefined) throw new ApprovalError("unknown-approval");
       // Uso único: retirada antes de qualquer outra verificação (tentativa inválida também consome).
-      pending.delete(approvalId);
-      used.add(approvalId);
-      if (now() >= record.expiresAt) throw new ApprovalError("approval-expired");
+      retire(approvalId, "used");
+      if (at >= record.expiresAt) throw new ApprovalError("approval-expired");
       let request: ApprovalRequest;
       try {
         request = normalizeRequest(raw, agents);
@@ -214,13 +247,15 @@ export function createApprovalService(agentIds: readonly string[], options: { no
       let count = 0;
       for (const [id, record] of pending) {
         if (record.taskId === taskId) {
-          pending.delete(id);
-          used.add(id);
+          retire(id, "used");
           count += 1;
         }
       }
       return count;
     },
-    pendingCount: () => pending.size,
+    pendingCount: () => {
+      pruneExpired(now());
+      return pending.size;
+    },
   });
 }

@@ -20,6 +20,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,6 +32,15 @@ import { readTar, TarError } from "./tar.ts";
 import type { TarReadLimits, TarReadResult } from "./tar.ts";
 
 export const SANDBOX_LABEL = "agentes.sandbox=1";
+/**
+ * RV-B-I3: identificador aleatório DESTE processo do runtime e de cada execução, em
+ * rótulos do contêiner. Permite rastrear qual instância criou cada recurso e impede
+ * que a limpeza de órfãos de uma instância remova o contêiner em execução de outra.
+ */
+export const SANDBOX_INSTANCE = randomUUID();
+export const INSTANCE_LABEL_KEY = "agentes.instance";
+export const RUN_LABEL_KEY = "agentes.run";
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const SANDBOX_UID = 10001;
 const IMAGE_PATTERN = /^[a-z0-9][a-z0-9._/-]{0,127}@sha256:[0-9a-f]{64}$/;
 const ARG_PATTERN = /^[\x20-\x7e]{0,512}$/;
@@ -161,8 +171,9 @@ function checkLimits(limits: SandboxLimits): void {
 }
 
 /** Argumentos de `docker create` (função pura; testada sem Docker). */
-export function buildCreateArgs(image: string, command: readonly string[], limits: SandboxLimits): string[] {
+export function buildCreateArgs(image: string, command: readonly string[], limits: SandboxLimits, runId: string = randomUUID()): string[] {
   if (!IMAGE_PATTERN.test(image)) throw new SandboxError("image-not-pinned");
+  if (!RUN_ID.test(runId)) throw new SandboxError("invalid-command");
   if (command.length === 0 || command.length > 32 || command.some((arg) => typeof arg !== "string" || !ARG_PATTERN.test(arg))) throw new SandboxError("invalid-command");
   checkLimits(limits);
   return [
@@ -188,6 +199,8 @@ export function buildCreateArgs(image: string, command: readonly string[], limit
     "--env", "HOME=/tmp",
     "--workdir", "/workspace",
     "--label", SANDBOX_LABEL,
+    "--label", `${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`,
+    "--label", `${RUN_LABEL_KEY}=${runId}`,
     "--entrypoint", "sh",
     image,
     "-c", WRAPPER, "sh", String(limits.timeoutSeconds),
@@ -343,15 +356,24 @@ export async function sandboxAvailable(image: string): Promise<boolean> {
   return inspected.status === 0 && inspected.stdout.trim() === "null";
 }
 
-/** S18: remove contêineres do sandbox que sobraram (reinício do runtime). Retorna quantos. */
+/**
+ * S18 + RV-B-I3: remove contêineres do sandbox que sobraram (reinício do runtime).
+ * Só contêineres PARADOS (`created`, `exited`, `dead`), de qualquer instância: um
+ * contêiner em execução (mesmo de outra instância viva, ou desta) nunca é tocado.
+ * Linha que não seguir o formato esperado é ignorada (falha fechada: não remove).
+ * Retorna quantas remoções foram confirmadas (achado B3).
+ */
 export async function removeOrphanSandboxes(): Promise<number> {
-  const list = await docker(["ps", "--all", "--quiet", "--filter", `label=${SANDBOX_LABEL}`]);
+  const list = await docker(["ps", "--all", "--no-trunc", "--filter", `label=${SANDBOX_LABEL}`, "--format", "{{.ID}} {{.State}}"]);
   if (list.status !== 0) throw new SandboxError("engine-unavailable");
-  const ids = list.stdout.split(/\s+/).filter((id) => /^[0-9a-f]{12,64}$/.test(id));
-  // Conta só remoções confirmadas (achado B3). Chamar apenas na inicialização, antes de a fila aceitar trabalho:
-  // removeria também um contêiner em execução.
+  const stopped = new Set(["created", "exited", "dead"]);
+  const ids = list.stdout
+    .split(/\r?\n/)
+    .map((line) => /^([0-9a-f]{64}) ([a-z]+)$/.exec(line.trim()))
+    .filter((match): match is RegExpExecArray => match !== null && stopped.has(match[2]!))
+    .map((match) => match[1]!);
   let removed = 0;
-  for (const id of ids) if ((await docker(["rm", "--force", "--volumes", id])).status === 0) removed += 1;
+  for (const id of ids) if ((await docker(["rm", "--volumes", id])).status === 0) removed += 1;
   return removed;
 }
 

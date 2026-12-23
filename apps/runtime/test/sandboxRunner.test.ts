@@ -202,6 +202,8 @@ interface FakeOptions {
   readonly inspect?: string;
   /** `Config.Volumes` da imagem em JSON; ausente = `null` (sem volumes). */
   readonly volumes?: string;
+  /** Saída de `docker ps`. */
+  readonly ps?: string;
 }
 
 async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
@@ -225,6 +227,7 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
     if (cmd[0] === "image") reply(cmd.includes("{{json .Config.Volumes}}") ? `${options.volumes ?? "null"}\n` : "sha256:imagem\n", 0);
     else if (cmd[0] === "create") reply(`${CONTAINER_ID}\n`, 0);
     else if (cmd[0] === "rm") reply("", 0);
+    else if (cmd[0] === "ps") reply(options.ps ?? "", 0);
     else if (cmd[0] === "inspect" && options.inspect !== undefined) reply(`${options.inspect}\n`, 0);
     else if (cmd[0] === "kill" && options.killCloses === true) {
       reply("", 0);
@@ -410,4 +413,34 @@ test("RV-B-L2: 137 do próprio agente → agent-failed com saída; só o indicad
   const real = await loadRunnerWithFakeDocker(t, closeWith(frame(137, 1), 0), { inspect: "false 0" });
   const timedOut = await real.runner.runInSandbox(bigRequest());
   assert.deepEqual([timedOut.status, timedOut.output], ["timeout", null]);
+});
+
+test("RV-B-I3: rótulos de instância e de execução; limpeza remove só contêineres parados e nunca força", async (t) => {
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, {
+    ps: [
+      `${"a".repeat(64)} exited`,
+      `${"b".repeat(64)} running`,
+      `${"c".repeat(64)} created`,
+      `${"d".repeat(64)} paused`,
+      `${"e".repeat(64)} dead`,
+      "lixo exited",
+      `${"f".repeat(12)} exited`,
+    ].join("\n"),
+  });
+  assert.equal(await runner.removeOrphanSandboxes(), 3);
+  const rms = fake.calls.filter((cmd) => cmd[0] === "rm");
+  assert.deepEqual(rms, ["a", "c", "e"].map((x) => ["rm", "--volumes", x.repeat(64)]));
+  assert.ok(!rms.some((cmd) => cmd.includes("--force")), "nunca força (não derruba contêiner em execução)");
+  const ps = fake.calls.find((cmd) => cmd[0] === "ps")!;
+  assert.ok(ps.includes(`label=${runner.SANDBOX_LABEL}`));
+
+  const run = "12345678-1234-4234-8234-123456789abc";
+  const args = runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS, run);
+  const labels = args.filter((_, i) => args[i - 1] === "--label");
+  assert.deepEqual(labels, [runner.SANDBOX_LABEL, `agentes.instance=${runner.SANDBOX_INSTANCE}`, `agentes.run=${run}`]);
+  assert.match(runner.SANDBOX_INSTANCE, /^[0-9a-f-]{36}$/);
+  assert.throws(() => runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS, "x; rm -rf /"), runner.SandboxError);
+  // Cada execução recebe um id próprio.
+  const runOf = (a: string[]) => a.find((x) => x.startsWith("agentes.run="));
+  assert.notEqual(runOf(runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS)), runOf(runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS)));
 });
