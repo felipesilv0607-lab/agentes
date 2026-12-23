@@ -647,6 +647,52 @@ Consolidado por IA a partir dos §0.4–§0.6, das ADRs, da matriz e do runbook.
 
 **Próximo passo técnico sem decisão:** nenhum relevante. As frentes independentes estão esgotadas, e o que resta depende de D1–D11.
 
+### 0.8 Preparação da revisão humana das PRs #3 e #4 (2026-12-23, noite) — S20 continua FECHADA
+
+O relatório completo está em [`revisao-prs-3-4.md`](revisao-prs-3-4.md). É revisão de IA feita por 5 subagentes, **não humana**.
+
+**Estado confirmado:**
+- PR #3 em `c216307` e PR #4 em `8b67528`, ambas rascunho;
+- as revisões existentes são só do robô do CodeQL, sem nenhuma revisão humana;
+- `main` com 1 aprovação, `enforce_admins` e `strict: false`;
+- `2591310` contém só o §0.7 do plano (143 linhas), coerente com os §0.4–§0.6; **pendente de autorização de push**.
+
+**Corrigido localmente em `feat/block-5b`** (sem push):
+
+| Commit | O que corrige | Teste e evidência |
+|---|---|---|
+| `06a8ea8` (governança) | **A1, Alta:** a varredura de segredos liberava qualquer chave RSA/OPENSSH (hash do cabeçalho genérico na lista geral) | Teste novo; controle positivo; mutação morta |
+| `8f84e88` (governança) | TOCTOU real no `readRegular` do Publisher (alerta CodeQL) | Publisher 51/51 |
+| `c56f22c` | Código de aprovação com `randomInt` (o alerta CodeQL era falso positivo) | Teste de alfabeto; mutação morta |
+| `8b64738` | Achados da PR #4: sondagem exige `/loop` somente leitura; preparo 0755; `rmSync` protegido; passo do laço confere plano e agente | Mutações mortas |
+
+**Evidências locais:**
+- runtime: 350 testes (348 passaram, 2 pulados);
+- `test:sandbox` (Docker real): 27/27, sem sobras;
+- scripts: 244 passaram, 2 pulados;
+- Publisher 51/51;
+- lint rc 0;
+- secret-scan da árvore e do histórico ok;
+- CI remoto **não** executado para estes commits.
+
+**Abertos para decisão humana** (detalhe na revisão):
+- ordem de integração: a #4 contém correções de código da #3, inclusive A1, e a recomendação é portá-las para a #3;
+- homóglifos no orquestrador (Média);
+- etapas por papel antes da S20 (Média, pré-requisito da D6);
+- governança de testes de contrato e de arquivos do dashboard;
+- persistência com a ADR 0007 proposta;
+- `strict` na `main`;
+- dispensa formal dos alertas restantes do CodeQL.
+
+**Próximos passos D2–D11** (ordem do §0.7, sem mudança):
+- D1: convite e identificação do revisor humano pelo usuário;
+- depois, D4 e D5;
+- depois, D2 e D3;
+- D7, D8 e as etapas por papel (P1) e homóglifos (M1) como pré-requisitos da D6;
+- D6 com SR-8;
+- D10 e D11.
+- D9 é independente.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
