@@ -12,6 +12,7 @@
     "test": "node --test \"test/**/*.test.ts\"",
     "test:sandbox": "node --test --test-concurrency=1 test/sandbox.docker.ts",
     "model:smoke": "node src/models/smoke.ts",
+    "storage": "node --disallow-code-generation-from-strings src/storage/cli.ts",
     "typecheck": "node ../dashboard/node_modules/typescript/bin/tsc -p tsconfig.json"
   },
   "devDependencies": {

@@ -82,6 +82,14 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
   "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:fs": ["statSync"], "node:fs/promises": ["mkdtemp"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
+  // Bloco 7 (ADR 0007, proposta): journal SQLite no diretório de dados (fora do repositório),
+  // backup/restauração sem sobrescrever (wx, COPYFILE_EXCL, renomeação; nunca apaga).
+  "apps/runtime/src/storage/journal.ts": {
+    "node:crypto": ["createHash", "randomBytes"],
+    "node:fs": ["copyFileSync", "existsSync", "lstatSync", "mkdirSync", "readFileSync", "renameSync", "writeFileSync"],
+    "node:path": ["default:path"],
+    "node:sqlite": ["DatabaseSync"],
+  },
   "apps/runtime/src/workspace/gitTree.ts": { "node:child_process": ["spawnSync"], "node:fs": ["statSync"], "node:path": ["default:path"] },
   // Exportação para diretório novo fora do repositório (criação com wx; remoção sem seguir links).
   "apps/runtime/src/workspace/workspaceManager.ts": {
@@ -109,6 +117,7 @@ const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   // Pontos de entrada de linha de comando: mensagens no terminal.
   "apps/runtime/src/main.ts": ["console"],
   "apps/runtime/src/models/smoke.ts": ["console"],
+  "apps/runtime/src/storage/cli.ts": ["console"],
   // Sandbox Runner (desligado por padrão, sem chamador de produção): limite rígido de tempo no host.
   "apps/runtime/src/sandbox/dockerRunner.ts": ["clearTimeout", "setTimeout"],
 });

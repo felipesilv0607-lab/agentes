@@ -8,7 +8,14 @@
  * todas as referências trocadas. Se a restauração falhar, o chat entra em
  * falha fechada (todas as rotas de chat → 503 `storage-inconsistent`) até a
  * reinicialização, e `stderr` recebe só o código do motivo.
+ *
+ * Bloco 7 (ADR 0007, proposta): com journal, a publicação roda DENTRO da
+ * transação SQLite que grava as operações da unidade; falha na gravação, na
+ * publicação ou no COMMIT → ROLLBACK e restauração da memória (503). Sem journal
+ * (padrão), o comportamento é o anterior.
  */
+
+import type { JournalCommitter, JournalOp } from "./journal.ts";
 
 /** Erro de domínio do chat: só um código estável e o status HTTP; nunca texto do usuário. */
 export class ChatError extends Error {
@@ -34,6 +41,8 @@ export interface StagedChange {
   publish(): void;
   /** Volta às referências guardadas no estágio. */
   restore(): void;
+  /** Operações gravadas no journal quando a unidade é publicada (Bloco 7). */
+  readonly journal?: readonly JournalOp[];
 }
 
 export const PUBLISH_ORDER: readonly StagedChange["store"][] = Object.freeze(["events", "plans", "conversations", "idempotency"]);
@@ -57,10 +66,13 @@ export interface UnitOfWork {
 export interface UnitOfWorkOptions {
   /** Saída de diagnóstico; recebe só o código do motivo. Padrão: `process.stderr`. */
   writeDiagnostic?: (line: string) => void;
+  /** Journal durável (Bloco 7); ausente = só memória. */
+  journal?: JournalCommitter;
 }
 
 export function createUnitOfWork(options: UnitOfWorkOptions = {}): UnitOfWork {
   const writeDiagnostic = options.writeDiagnostic ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const journal = options.journal ?? null;
   let reason: FailClosedReason | null = null;
 
   const failClosed = (next: FailClosedReason): void => {
@@ -89,11 +101,16 @@ export function createUnitOfWork(options: UnitOfWorkOptions = {}): UnitOfWork {
       // Só entra na lista o que publicou por completo: `publish` lança antes de alterar o estado,
       // e restaurar quem não publicou poderia apagar estado mais novo.
       const published: StagedChange[] = [];
-      try {
+      const publishAll = (): void => {
         for (const change of ordered) {
           change.publish();
           published.push(change);
         }
+      };
+      try {
+        // Bloco 7: gravação e publicação na mesma transação; COMMIT com falha desfaz as duas.
+        if (journal === null) publishAll();
+        else journal.commit(ordered.flatMap((change) => change.journal ?? []), publishAll);
       } catch {
         // Cada restauração é tentada mesmo se outra falhar; qualquer falha → falha fechada.
         let restoreFailed = false;

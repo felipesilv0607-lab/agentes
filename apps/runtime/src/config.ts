@@ -13,6 +13,9 @@
  * - AGENTES_RUNTIME_WRITE_TOKEN      obrigatório só com o chat ligado; mesma política de formato
  *                                    do token de leitura e obrigatoriamente diferente dele
  *                                    (ADR 0003, seção 5.5). Nunca registrado nem devolvido
+ * - AGENTES_RUNTIME_DATA_DIR         opcional (Bloco 7, ADR 0007): diretório ABSOLUTO do journal
+ *                                    SQLite (`runtime.sqlite`), fora do repositório. Ausente =
+ *                                    só memória (comportamento anterior). Ex.: %LOCALAPPDATA%\agentes\data
  */
 
 import path from "node:path";
@@ -53,6 +56,8 @@ export interface RuntimeConfig {
    * lido). Guardado em `Secret`: serialização e `console.log` mostram `[redacted]`.
    */
   writeToken: Secret | null;
+  /** Bloco 7: diretório absoluto do journal, fora de `repoRoot`; `null` = só memória. */
+  dataDir: string | null;
 }
 
 export class ConfigError extends Error {
@@ -75,6 +80,21 @@ function parseToken(raw: string | undefined, name = "AGENTES_RUNTIME_TOKEN"): st
   if (!/^[\x21-\x7e]+$/.test(raw)) throw new ConfigError(`${name} só pode conter caracteres ASCII visíveis, sem espaços`);
   if (new Set(raw).size < 8) throw new ConfigError(`${name} tem pouca variedade de caracteres`);
   return raw;
+}
+
+/**
+ * Bloco 7: diretório do journal. Absoluto, sem caractere de controle, e FORA da
+ * raiz do repositório (o banco guarda o texto das conversas; dentro do repositório
+ * ele seria legível por agentes e poderia ir para um commit).
+ */
+function parseDataDir(raw: string | undefined, repoRoot: string): string | null {
+  if (raw === undefined || raw === "") return null;
+  if (raw.length > 512 || /[\u0000-\u001f\u007f]/.test(raw) || !path.isAbsolute(raw)) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR precisa ser um caminho absoluto válido");
+  const resolved = path.resolve(raw);
+  const fold = (value: string): string => (process.platform === "win32" ? value.toLowerCase() : value);
+  const relative = path.relative(fold(path.resolve(repoRoot)), fold(resolved));
+  if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR não pode ficar dentro do repositório");
+  return resolved;
 }
 
 /** Só os literais `true` e `false` (falha fechada: `1`, `yes` ou `TRUE` impedem o início). */
@@ -155,8 +175,9 @@ export interface LoadConfigOptions {
 export function loadConfig(env: Readonly<Record<string, string | undefined>>, options: LoadConfigOptions = {}): RuntimeConfig {
   const token = parseToken(env.AGENTES_RUNTIME_TOKEN);
   const chatEnabled = parseChatEnabled(env.AGENTES_RUNTIME_CHAT_ENABLED);
+  const repoRoot = options.repoRoot ?? DEFAULT_REPO_ROOT;
   return Object.freeze({
-    repoRoot: options.repoRoot ?? DEFAULT_REPO_ROOT,
+    repoRoot,
     host: parseHost(env.AGENTES_RUNTIME_HOST),
     port: parsePort(env.AGENTES_RUNTIME_PORT, options.allowEphemeralPort === true),
     token: new Secret(token),
@@ -168,5 +189,6 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
     maxEvents: options.maxEvents ?? 10_000,
     chatEnabled,
     writeToken: parseWriteToken(env.AGENTES_RUNTIME_WRITE_TOKEN, token, chatEnabled),
+    dataDir: parseDataDir(env.AGENTES_RUNTIME_DATA_DIR, repoRoot),
   });
 }

@@ -83,6 +83,7 @@ const DATA = {
     "apps/runtime/test/helpers.ts",
     "apps/runtime/test/ioBoundary.test.ts",
     "apps/runtime/test/permissions.test.ts",
+    "apps/runtime/test/persistence.test.ts",
     "apps/runtime/test/governance*.test.ts",
     "apps/runtime/test/approval.test.ts",
     "apps/runtime/test/sandbox*.ts",

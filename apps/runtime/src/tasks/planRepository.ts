@@ -89,16 +89,35 @@ const deepFreeze = <T>(value: T): T => {
   return value;
 };
 
-export function createPlanRepository(): PlanRepository {
-  let state: State = Object.freeze({ tasks: new Map(), byConversation: new Map() });
+/**
+ * Estado reidratado do journal (Bloco 7): última versão de cada tarefa. Confere a
+ * invariante da projeção (seção 9.2) e a coerência da conversa; divergência → a
+ * inicialização falha.
+ */
+function seedState(records: readonly TaskRecord[]): State {
+  const tasks = new Map<string, TaskRecord>();
+  const byConversation = new Map<string, string[]>();
+  for (const record of records) {
+    if (typeof record.id !== "string" || typeof record.conversationId !== "string" || tasks.has(record.id) || !projectionIsConsistent(record)) {
+      throw new RangeError("journal: tarefas persistidas inconsistentes");
+    }
+    tasks.set(record.id, deepFreeze(structuredClone(record)));
+    byConversation.set(record.conversationId, [record.id, ...(byConversation.get(record.conversationId) ?? [])]);
+  }
+  return Object.freeze({ tasks, byConversation: new Map([...byConversation].map(([id, list]) => [id, Object.freeze(list)])) });
+}
+
+export function createPlanRepository(seed?: readonly TaskRecord[]): PlanRepository {
+  let state: State = seed ? seedState(seed) : Object.freeze({ tasks: new Map(), byConversation: new Map() });
   let rev = 0;
 
-  function stage(next: State): StagedPlans {
+  function stage(next: State, record: TaskRecord): StagedPlans {
     const previous = state;
     const stagedRev = rev;
     return Object.freeze({
       store: "plans" as const,
       rev: stagedRev,
+      journal: Object.freeze([{ op: "task" as const, record }]),
       currentRev: () => rev,
       publish(): void {
         if (rev !== stagedRev || state !== previous) throw new Error("PlanRepository mudou desde o estágio");
@@ -116,18 +135,20 @@ export function createPlanRepository(): PlanRepository {
     stagePut(record) {
       if (state.tasks.has(record.id)) throw new ChatError("storage-inconsistent", 503);
       const tasks = new Map(state.tasks);
-      tasks.set(record.id, deepFreeze(structuredClone(record)));
+      const frozen = deepFreeze(structuredClone(record));
+      tasks.set(record.id, frozen);
       const byConversation = new Map(state.byConversation);
       byConversation.set(record.conversationId, Object.freeze([record.id, ...(state.byConversation.get(record.conversationId) ?? [])]));
-      return stage(Object.freeze({ tasks, byConversation }));
+      return stage(Object.freeze({ tasks, byConversation }), frozen);
     },
 
     stageReplace(record) {
       const current = state.tasks.get(record.id);
       if (!current || current.conversationId !== record.conversationId) throw new ChatError("storage-inconsistent", 503);
       const tasks = new Map(state.tasks);
-      tasks.set(record.id, deepFreeze(structuredClone(record)));
-      return stage(Object.freeze({ tasks, byConversation: state.byConversation }));
+      const frozen = deepFreeze(structuredClone(record));
+      tasks.set(record.id, frozen);
+      return stage(Object.freeze({ tasks, byConversation: state.byConversation }), frozen);
     },
 
     get(conversationId, taskId) {

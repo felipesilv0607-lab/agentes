@@ -40,8 +40,29 @@ export function requestHash(parts: readonly unknown[]): string {
 
 const entryKey = (scope: string, key: string): string => `${scope}\u0000${key}`;
 
-export function createIdempotencyStore(): IdempotencyStore {
+/** Entrada reidratada do journal (Bloco 7). */
+export interface IdempotencySeedEntry {
+  readonly key: string;
+  readonly hash: string;
+  readonly response: unknown;
+  readonly expiresAt: number;
+}
+
+/**
+ * `seed`: entradas do journal (última por chave); as já expiradas em `nowMs` são
+ * descartadas, como no estágio. Acima do limite → a inicialização falha.
+ */
+export function createIdempotencyStore(seed?: { readonly entries: readonly IdempotencySeedEntry[]; readonly nowMs: number }): IdempotencyStore {
   let entries: ReadonlyMap<string, Entry> = new Map();
+  if (seed) {
+    const loaded = new Map<string, Entry>();
+    for (const entry of seed.entries) {
+      if (typeof entry.key !== "string" || typeof entry.hash !== "string" || !Number.isSafeInteger(entry.expiresAt)) throw new RangeError("journal: idempotência persistida malformada");
+      if (entry.expiresAt > seed.nowMs) loaded.set(entry.key, Object.freeze({ hash: entry.hash, response: Object.freeze(cloneJson(entry.response)), expiresAt: entry.expiresAt }));
+    }
+    if (loaded.size > MAX_IDEMPOTENCY_ENTRIES) throw new RangeError("journal: idempotência persistida acima do limite");
+    entries = loaded;
+  }
   let rev = 0;
 
   return Object.freeze<IdempotencyStore>({
@@ -55,13 +76,15 @@ export function createIdempotencyStore(): IdempotencyStore {
     stagePut(scope, key, hash, response, nowMs) {
       const next = new Map<string, Entry>();
       for (const [name, entry] of entries) if (entry.expiresAt > nowMs) next.set(name, entry);
-      next.set(entryKey(scope, key), Object.freeze({ hash, response: Object.freeze(cloneJson(response)), expiresAt: nowMs + IDEMPOTENCY_TTL_MS }));
+      const entry: Entry = Object.freeze({ hash, response: Object.freeze(cloneJson(response)), expiresAt: nowMs + IDEMPOTENCY_TTL_MS });
+      next.set(entryKey(scope, key), entry);
       if (next.size > MAX_IDEMPOTENCY_ENTRIES) throw new ChatError("idempotency-capacity-exceeded", 503);
       const previous = entries;
       const stagedRev = rev;
       return Object.freeze({
         store: "idempotency" as const,
         rev: stagedRev,
+        journal: Object.freeze([{ op: "idempotency" as const, key: entryKey(scope, key), hash, response: entry.response, expiresAt: entry.expiresAt }]),
         currentRev: () => rev,
         publish(): void {
           if (rev !== stagedRev || entries !== previous) throw new Error("IdempotencyStore mudou desde o estágio");

@@ -22,6 +22,8 @@ import { createIdempotencyStore } from "./chat/idempotency.ts";
 import { createRateLimiter } from "./chat/rateLimit.ts";
 import type { ChatHttpDependencies } from "./http/server.ts";
 import { createUnitOfWork } from "./storage/unitOfWork.ts";
+import { openJournal, reduceJournal } from "./storage/journal.ts";
+import type { Journal } from "./storage/journal.ts";
 import { createPlanRepository } from "./tasks/planRepository.ts";
 import type { RuntimeConfig } from "./config.ts";
 import { createInMemoryEventStore } from "./events/eventStore.ts";
@@ -65,6 +67,8 @@ export interface RunningRuntime {
   chat: Omit<ChatHttpDependencies, "writeToken"> | null;
   /** Streams SSE abertos (observabilidade e testes). */
   activeStreams(): number;
+  /** Bloco 7: journal durável, ou `null` sem `AGENTES_RUNTIME_DATA_DIR` (só memória). */
+  journal: Journal | null;
   /** Conexões TCP abertas no servidor (observabilidade e testes). */
   openConnections(): Promise<number>;
   close(): Promise<void>;
@@ -86,7 +90,18 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   if (config.chatEnabled && config.writeToken && planningReserve < MIN_PLANNING_RESERVE) {
     throw new RangeError(`maxEvents insuficiente para o chat (mínimo ${2 * MIN_PLANNING_RESERVE})`);
   }
-  const events = createInMemoryEventStore({ maxEvents: config.maxEvents, planningReserve });
+  // Bloco 7 (ADR 0007, proposta): journal aberto e conferido ANTES de qualquer rota; cadeia,
+  // esquema ou dados inconsistentes impedem a inicialização (falha fechada).
+  const journal = config.dataDir === null ? null : openJournal(config.dataDir, { now });
+  let restored;
+  let events: EventStore;
+  try {
+    restored = journal === null ? null : reduceJournal(journal.ops);
+    events = createInMemoryEventStore({ maxEvents: config.maxEvents, planningReserve, ...(journal ? { journal, initial: restored!.events } : {}) });
+  } catch (error) {
+    journal?.close();
+    throw error;
+  }
   const state = createAgentStateStore(catalog.ids);
   const models = createModelGateway(options.modelGateway ?? DISABLED_MODEL_GATEWAY_CONFIG, {
     ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
@@ -97,13 +112,22 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   // Regras do orquestrador inválidas contra o catálogo derrubam a inicialização.
   let chat: ChatHttpDependencies | null = null;
   if (config.chatEnabled && config.writeToken) {
-    const conversations = createConversationStore();
-    const idempotency = createIdempotencyStore();
-    const unitOfWork = createUnitOfWork();
+    let conversations;
+    let idempotency;
+    let plans;
+    try {
+      conversations = createConversationStore(restored ? { conversations: restored.conversations, messages: restored.messages } : undefined);
+      idempotency = createIdempotencyStore(restored ? { entries: restored.idempotency, nowMs: now().getTime() } : undefined);
+      plans = createPlanRepository(restored ? restored.tasks : undefined);
+    } catch (error) {
+      journal?.close();
+      throw error;
+    }
+    const unitOfWork = createUnitOfWork(journal ? { journal } : {});
     const service = createChatService({
       eventStore: events,
       conversations,
-      plans: createPlanRepository(),
+      plans,
       idempotency,
       unitOfWork,
       orchestrator: createOrchestrator(catalog.agents),
@@ -116,7 +140,12 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   const http = createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat });
 
   http.server.listen({ host: config.host, port: config.port, exclusive: true });
-  await once(http.server, "listening");
+  try {
+    await once(http.server, "listening");
+  } catch (error) {
+    journal?.close();
+    throw error;
+  }
   const { port } = http.server.address() as AddressInfo;
   const hostForUrl = config.host === "::1" ? "[::1]" : config.host;
 
@@ -130,6 +159,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     state,
     models,
     chat: chat === null ? null : (({ writeToken: _writeToken, ...rest }) => Object.freeze(rest))(chat),
+    journal,
     activeStreams: () => http.activeStreams(),
     openConnections: () =>
       new Promise<number>((resolve, reject) => http.server.getConnections((error, count) => (error ? reject(error) : resolve(count)))),
@@ -139,6 +169,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
       http.server.close();
       http.server.closeAllConnections();
       await closed;
+      journal?.close();
     },
   };
 }

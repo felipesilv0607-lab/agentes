@@ -24,7 +24,8 @@ async function main(): Promise<void> {
   const configured = gateway.providers.filter((provider) => provider.configured).map((provider) => provider.id);
   console.log(
     `Agente.s runtime em ${runtime.url} | agentes no catálogo: ${runtime.catalog.ids.length} | execução de agentes: desativada | isolamento: desativado` +
-      ` | Model Gateway: ${gateway.enabled ? "ativado" : "desativado"} (provedores configurados: ${configured.length > 0 ? configured.join(", ") : "nenhum"}; sem rota HTTP)`,
+      ` | Model Gateway: ${gateway.enabled ? "ativado" : "desativado"} (provedores configurados: ${configured.length > 0 ? configured.join(", ") : "nenhum"}; sem rota HTTP)` +
+      ` | persistência: ${runtime.journal ? `SQLite (journal na sequência ${runtime.journal.head().seq})` : "memória (perde tudo ao reiniciar)"}`,
   );
 
   let stopping = false;

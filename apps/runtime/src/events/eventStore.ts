@@ -19,6 +19,7 @@
 import { cloneJson, ContractError, createVersionTracker, jsonEqual, validateEventEnvelope } from "../../../../packages/contracts/src/index.ts";
 import type { EventEnvelope, ForkableVersionTracker, RegisterResult, VersionTracker } from "../../../../packages/contracts/src/index.ts";
 import type { StagedChange } from "../storage/unitOfWork.ts";
+import type { JournalCommitter } from "../storage/journal.ts";
 
 export interface StoredEvent {
   /** Sequência local (1, 2, 3…), na ordem de gravação. */
@@ -82,6 +83,14 @@ export interface EventStoreOptions {
   maxEvents: number;
   planningReserve?: number;
   now?: () => Date;
+  /**
+   * Bloco 7: journal durável. `append` grava antes de tornar o evento visível; falha
+   * de gravação → recusa e o store entra em falha fechada (o tracker já memorizou o
+   * evento) até reiniciar, quando a reprodução do journal volta a ser consistente.
+   */
+  journal?: JournalCommitter;
+  /** Bloco 7: eventos reidratados do journal, em ordem; cada um é revalidado e re-registrado. */
+  initial?: ReadonlyArray<{ readonly stored: StoredEvent; readonly origin: "append" | "planning" }>;
 }
 
 export function createInMemoryEventStore(options: EventStoreOptions): EventStore {
@@ -143,6 +152,22 @@ export function createEventStoreObservingRegister(options: EventStoreOptions, on
     }
   });
   const events: StoredEvent[] = [];
+  const journal = options.journal ?? null;
+  /** Bloco 7: gravação durável falhou depois do registro no tracker → recusa tudo até reiniciar. */
+  let broken = false;
+  // Reidratação (Bloco 7): mesma validação e mesmo tracker de uma gravação nova; qualquer
+  // divergência (sequência, contrato, status) impede a inicialização.
+  for (const [index, item] of (options.initial ?? []).entries()) {
+    const stored = item.stored;
+    if (stored.sequence !== index + 1 || (stored.status !== "accepted" && stored.status !== "pending") || typeof stored.recordedAt !== "string") {
+      throw new RangeError("journal: evento persistido fora de ordem ou malformado");
+    }
+    validateEventEnvelope(stored.event);
+    if (published.register(stored.event) !== stored.status) throw new RangeError("journal: evento persistido diverge do registro");
+    events.push(Object.freeze({ sequence: stored.sequence, recordedAt: stored.recordedAt, status: stored.status, event: cloneJson(stored.event) }));
+    if (item.origin === "planning") planningCount += 1;
+  }
+  if (events.length > maxEvents) throw new RangeError("journal: eventos persistidos excedem maxEvents");
   const listeners = new Set<(stored: StoredEvent) => void>();
   /** Lotes emitidos por este store e se estão publicados (lote alheio nunca notifica). */
   const publishedFlags = new WeakMap<StagedEventBatch, () => boolean>();
@@ -174,6 +199,7 @@ export function createEventStoreObservingRegister(options: EventStoreOptions, on
       // Reentrância pelo observador de testes: a capacidade e a sequência do append em
       // curso já foram calculadas; aceitar outro append agora as invalidaria.
       if (observing) return { ok: false, error: "append reentrante durante a observação do registro" };
+      if (broken) return { ok: false, error: "Event Store em falha fechada (persistência); reinicie o runtime" };
       // O objeto recebido é lido UMA vez (JSON.stringify); tudo o mais usa a cópia
       // reconstruída: o que é medido, validado, deduplicado e gravado é o mesmo dado.
       // Getters, toJSON, NaN/Infinity e objetos não JSON não conseguem divergir.
@@ -203,8 +229,25 @@ export function createEventStoreObservingRegister(options: EventStoreOptions, on
       }
       if (result === "duplicate") return { ok: true, result, stored: null };
       stored = Object.freeze({ ...stored, status: result });
-      events.push(stored);
-      rev += 1;
+      const visible = stored;
+      const makeVisible = (): void => {
+        events.push(visible);
+        rev += 1;
+      };
+      if (journal === null) makeVisible();
+      else {
+        try {
+          journal.commit([{ op: "events", origin: "append", entries: [visible] }], makeVisible);
+        } catch {
+          // COMMIT pode falhar depois de `makeVisible`: desfaz e entra em falha fechada.
+          if (events[events.length - 1] === visible) {
+            events.pop();
+            rev -= 1;
+          }
+          broken = true;
+          return { ok: false, error: "persistência indisponível; Event Store em falha fechada até reiniciar" };
+        }
+      }
       for (const listener of listeners) {
         try {
           listener(cloneJson(stored));
@@ -219,6 +262,7 @@ export function createEventStoreObservingRegister(options: EventStoreOptions, on
       const invalid = (error: string): StageBatchResult => ({ ok: false, code: "invalid-event", error });
       const conflict = (error: string): StageBatchResult => ({ ok: false, code: "conflict", error });
       if (observing) return conflict("lote reentrante durante a observação do registro");
+      if (broken) return conflict("Event Store em falha fechada (persistência)");
       if (!Array.isArray(candidates) || candidates.length === 0) return invalid("lote vazio");
       if (events.length + candidates.length > maxEvents || planningCount + candidates.length > planningReserve) {
         return { ok: false, code: "event-capacity-exceeded", error: "capacidade do Event Store atingida" };
@@ -276,6 +320,7 @@ export function createEventStoreObservingRegister(options: EventStoreOptions, on
         store: "events" as const,
         rev: stagedRev,
         entries: frozenEntries,
+        journal: Object.freeze([{ op: "events" as const, origin: "planning" as const, entries: frozenEntries }]),
         currentRev: () => rev,
         publish(): void {
           if (rev !== stagedRev || events.length !== previousLength) throw new Error("estado do Event Store mudou desde o estágio");

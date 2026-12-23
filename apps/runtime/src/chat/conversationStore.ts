@@ -13,6 +13,7 @@ import { CHAT_SCHEMA_VERSION } from "../../../../packages/contracts/src/chat.ts"
 import type { ConversationDto, MessageAuthor, MessageDto } from "../../../../packages/contracts/src/chat.ts";
 import { ChatError } from "../storage/unitOfWork.ts";
 import type { StagedChange } from "../storage/unitOfWork.ts";
+import type { JournalOp } from "../storage/journal.ts";
 
 export const MAX_CONVERSATIONS = 50;
 export const MAX_MESSAGES_PER_CONVERSATION = 500;
@@ -58,16 +59,56 @@ export interface ConversationStore {
 const utf8Bytes = (text: string | null): number => (text === null ? 0 : Buffer.byteLength(text, "utf8"));
 const freeze = <T>(value: T): T => Object.freeze(value);
 
-export function createConversationStore(): ConversationStore {
-  let state: State = freeze({ conversations: new Map(), messages: new Map(), textBytes: 0 });
+/** Estado reidratado do journal (Bloco 7). */
+export interface ConversationSeed {
+  readonly conversations: readonly ConversationDto[];
+  readonly messages: readonly MessageDto[];
+}
+
+/**
+ * Reconstrói o estado e confere as mesmas invariantes da escrita: conversa
+ * existente, `seq` contíguo a partir de 1, `messageCount` igual ao número de
+ * mensagens, limites de capacidade. Divergência → a inicialização falha.
+ */
+function seedState(seed: ConversationSeed): State {
+  const invalid = (): never => {
+    throw new RangeError("journal: conversas persistidas inconsistentes");
+  };
+  if (seed.conversations.length > MAX_CONVERSATIONS) invalid();
+  const conversations = new Map<string, ConversationRecord>();
+  const messages = new Map<string, MessageDto[]>();
+  let textBytes = 0;
+  for (const dto of seed.conversations) {
+    if (dto.schemaVersion !== CHAT_SCHEMA_VERSION || typeof dto.id !== "string" || conversations.has(dto.id)) invalid();
+    conversations.set(dto.id, freeze({ dto: freeze({ ...dto }) }));
+    messages.set(dto.id, []);
+    textBytes += utf8Bytes(dto.title);
+  }
+  for (const message of seed.messages) {
+    const list = messages.get(message.conversationId);
+    if (!list || message.schemaVersion !== CHAT_SCHEMA_VERSION || message.seq !== list.length + 1 || typeof message.text !== "string") invalid();
+    list!.push(freeze({ ...message }));
+    textBytes += utf8Bytes(message.text);
+  }
+  for (const [id, record] of conversations) {
+    const count = messages.get(id)!.length;
+    if (record.dto.messageCount !== count || count > MAX_MESSAGES_PER_CONVERSATION) invalid();
+  }
+  if (textBytes > MAX_TEXT_BYTES_TOTAL) invalid();
+  return freeze({ conversations, messages: new Map([...messages].map(([id, list]) => [id, freeze(list)])), textBytes });
+}
+
+export function createConversationStore(seed?: ConversationSeed): ConversationStore {
+  let state: State = seed ? seedState(seed) : freeze({ conversations: new Map(), messages: new Map(), textBytes: 0 });
   let rev = 0;
 
-  function stage(next: State): StagedConversations {
+  function stage(next: State, journal: readonly JournalOp[]): StagedConversations {
     const previous = state;
     const stagedRev = rev;
     return freeze({
       store: "conversations" as const,
       rev: stagedRev,
+      journal: freeze(journal),
       currentRev: () => rev,
       publish(): void {
         if (rev !== stagedRev || state !== previous) throw new Error("ConversationStore mudou desde o estágio");
@@ -92,7 +133,7 @@ export function createConversationStore(): ConversationStore {
       conversations.set(id, freeze({ dto }));
       const messages = new Map(state.messages);
       messages.set(id, freeze([]));
-      return { staged: stage(freeze({ conversations, messages, textBytes })), conversation: { ...dto } };
+      return { staged: stage(freeze({ conversations, messages, textBytes }), [{ op: "conversation", dto }]), conversation: { ...dto } };
     },
 
     stageAppend(conversationId, incoming, at) {
@@ -112,7 +153,9 @@ export function createConversationStore(): ConversationStore {
       conversations.set(conversationId, freeze({ dto }));
       const messages = new Map(state.messages);
       messages.set(conversationId, freeze([...current, ...created]));
-      return { staged: stage(freeze({ conversations, messages, textBytes })), messages: created.map((message) => ({ ...message })) };
+      const ops: JournalOp[] = [{ op: "conversation", dto }];
+      if (created.length > 0) ops.push({ op: "messages", messages: created });
+      return { staged: stage(freeze({ conversations, messages, textBytes }), ops), messages: created.map((message) => ({ ...message })) };
     },
 
     get: (conversationId) => {
