@@ -93,6 +93,15 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   // Bloco 7 (ADR 0007, proposta): journal aberto e conferido ANTES de qualquer rota; cadeia,
   // esquema ou dados inconsistentes impedem a inicialização (falha fechada).
   const journal = config.dataDir === null ? null : openJournal(config.dataDir, { now, forbiddenRoot: config.repoRoot });
+  // Revisão de persistência (B3): qualquer falha DEPOIS de abrir o journal o fecha (nada fica aberto).
+  const guarded = <T>(build: () => T): T => {
+    try {
+      return build();
+    } catch (error) {
+      journal?.close();
+      throw error;
+    }
+  };
   let restored;
   let events: EventStore;
   try {
@@ -103,11 +112,11 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     throw error;
   }
   const state = createAgentStateStore(catalog.ids);
-  const models = createModelGateway(options.modelGateway ?? DISABLED_MODEL_GATEWAY_CONFIG, {
+  const models = guarded(() => createModelGateway(options.modelGateway ?? DISABLED_MODEL_GATEWAY_CONFIG, {
     ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
     // Os tokens do runtime e a raiz do repositório nunca podem sair para um provedor.
     protectedValues: [config.token.reveal(), ...(config.writeToken ? [config.writeToken.reveal()] : []), config.repoRoot],
-  });
+  }));
   // Chat da 5A só com o flag (ADR 0003 rev. 6, seção 4.3: desligado, nenhuma rota nova existe).
   // Regras do orquestrador inválidas contra o catálogo derrubam a inicialização.
   let chat: ChatHttpDependencies | null = null;
@@ -123,8 +132,8 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
       journal?.close();
       throw error;
     }
-    const unitOfWork = createUnitOfWork(journal ? { journal } : {});
-    const service = createChatService({
+    const unitOfWork = guarded(() => createUnitOfWork(journal ? { journal } : {}));
+    const service = guarded(() => createChatService({
       eventStore: events,
       conversations,
       plans,
@@ -134,10 +143,10 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
       permissions,
       knownAgentIds: catalog.ids,
       now,
-    });
+    }));
     chat = { service, limiter: createRateLimiter(), cursors: createCursorCodec(), unitOfWork, conversations, idempotency, writeToken: config.writeToken.reveal() };
   }
-  const http = createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat });
+  const http = guarded(() => createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat }));
 
   http.server.listen({ host: config.host, port: config.port, exclusive: true });
   try {
