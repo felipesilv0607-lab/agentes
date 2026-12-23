@@ -38,12 +38,13 @@ Fonte das variáveis: os cabeçalhos de `apps/runtime/src/config.ts`, `apps/runt
 
 | Resposta | Significado | Ação |
 | --- | --- | --- |
-| 423 `execution-gate-closed` | Portão da S20 fechado. Recusa **antes** de conferir o código e o vínculo; nada é consumido. | Nenhuma: é o comportamento esperado desta versão. |
+| 423 `execution-gate-closed` | Portão da S20 fechado (`s20Stage: "closed"`) **ou** a etapa aberta não libera o modo de acesso deste agente (liberação por papel). Recusa **antes** de conferir o código e o vínculo; nada é consumido. | Nenhuma: é o comportamento esperado desta versão. |
 | 423 `isolation-unavailable` | O lançador não tem isolamento completo (rede, sinais etc.). No lançador em contêiner, o isolamento é MEDIDO por uma sondagem na inicialização (`probeLoopIsolation`). | Nenhuma: lançar fica bloqueado nesse ambiente. Confira se o Docker aplica `--network none`, `--read-only`, seccomp e namespace de PID próprio. |
 | 503 `recovery-pending` | A recuperação da inicialização falhou. O Coordinator recusa aprovações e nunca retoma nada. | Ver a mensagem no terminal. Reinicie o runtime depois de corrigir a causa. |
 | 503 `intervention-required` | Uma parada **não foi confirmada** (`stop-unconfirmed` ou `sandbox-stop-unconfirmed`). O processo do laço ou um contêiner podem estar vivos. | Seção 3. Depois, reinicie o runtime. |
 | 503 `runtime-closing` | O runtime está encerrando. | Aguarde e inicie de novo. |
 | 409 `binding-changed` / `task-not-planned` | O plano ou os parâmetros mudaram desde que foram exibidos. | Confira e prepare de novo. |
+| Terminal: "código de aprovação … OMITIDO" | A saída do runtime não é um terminal interativo (redirecionada para arquivo, serviço ou pipe). O código nunca vai para log (Z22). | Para aprovar, inicie o runtime num terminal interativo. |
 
 ## 3. Parada não confirmada: verificação manual
 
@@ -57,6 +58,7 @@ Fonte das variáveis: os cabeçalhos de `apps/runtime/src/config.ts`, `apps/runt
 
 ## 4. Persistência (journal SQLite, ADR 0007 proposta)
 
+- **Não defina `AGENTES_RUNTIME_DATA_DIR` antes da decisão D8** (ADR 0007, proposta): o journal grava o conteúdo das conversas em claro, sem exclusão nem retenção, e a exceção Q1 da ADR 0003 deixa de valer. Sem a variável, nada é gravado em disco.
 - Conferir: `npm run storage -- verify <dados>\runtime.sqlite`, em `apps/runtime`.
 - Backup: `npm run storage -- backup <dados> <destino>`, de preferência com o runtime parado (o journal usa bloqueio exclusivo).
 - Restauração: `npm run storage -- restore <backup> <dados> [--replace]`, com o runtime **parado**.

@@ -84,6 +84,8 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // Rotas de execução (5B.7): síncronas; só o tipo da requisição.
   "apps/runtime/src/execution/executionRoutes.ts": { "node:http": ["type IncomingMessage"] },
   "apps/runtime/src/execution/loopProcess.ts": { "node:child_process": ["spawn", "type ChildProcess"] },
+  // P7 (revisão da PR #4): o código de aprovação só é escrito num terminal interativo.
+  "apps/runtime/src/main.ts": { "node:tty": ["isatty"] },
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.

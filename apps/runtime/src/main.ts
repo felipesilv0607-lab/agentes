@@ -3,8 +3,11 @@
  * Nunca registra o token, as chaves dos provedores nem variáveis de ambiente.
  */
 
+import { isatty } from "node:tty";
+
 import { startRuntime } from "./app.ts";
 import { ConfigError, loadConfig } from "./config.ts";
+import { createCodeAnnouncer } from "./execution/announce.ts";
 import { loadModelGatewayConfig } from "./models/config.ts";
 
 async function main(): Promise<void> {
@@ -19,10 +22,11 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Z22: o código de aprovação aparece SÓ aqui, no terminal de quem iniciou o runtime.
+  // Z22: o código de aprovação aparece SÓ aqui, no terminal de quem iniciou o runtime, e só se
+  // a saída for um terminal interativo (P7: nunca num log redirecionado).
   const runtime = await startRuntime(config, {
     modelGateway,
-    announceExecutionCode: (executionId, code) => console.log(`código de aprovação da execução ${executionId}: ${code} (uso único; o portão da S20 está fechado)`),
+    announceExecutionCode: createCodeAnnouncer(isatty(1), (line) => console.log(line)),
   });
   const gateway = runtime.models.status();
   const configured = gateway.providers.filter((provider) => provider.configured).map((provider) => provider.id);
