@@ -232,7 +232,7 @@ export class RuntimeAgentProvider implements DashboardDataProvider {
         this.#armWatchdog(controller);
         if (message.event === SSE_EVENT_NAMES.agentsSnapshot) {
           this.#applySnapshot(controller, parseAgentsSnapshot(JSON.parse(message.data), CATALOG_IDS));
-        } else if (message.event === SSE_EVENT_NAMES.chatMessage || message.event === SSE_EVENT_NAMES.taskUpdated) {
+        } else if (message.event === SSE_EVENT_NAMES.chatMessage || message.event === SSE_EVENT_NAMES.taskUpdated || message.event === SSE_EVENT_NAMES.executionUpdated) {
           let data: unknown;
           try {
             data = JSON.parse(message.data);
