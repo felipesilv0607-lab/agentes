@@ -106,7 +106,7 @@ function checkedParent(parentDir: string, repoRoot: string): string {
 
 export type ExportWorkspaceOptions = Omit<CreateWorkspaceOptions, "parentDir">;
 
-interface SelectedFile {
+export interface SelectedFile {
   readonly path: string;
   readonly data: Buffer;
   readonly executable: boolean;
@@ -165,6 +165,16 @@ function selectWorkspaceFiles(options: ExportWorkspaceOptions): { files: Selecte
     excluded: Object.freeze(excluded.map((item) => Object.freeze(item))),
   });
   return { files, manifest };
+}
+
+/**
+ * 5B (Z19/Z24, RV-B-M1): os arquivos selecionados, só em memória, a partir dos objetos
+ * Git. É a fonte do workspace do Execution Coordinator: nada é gravado nem lido do
+ * disco do host além do repositório Git (leitura de objetos).
+ */
+export function exportWorkspaceFiles(options: ExportWorkspaceOptions): { readonly files: readonly SelectedFile[]; readonly manifest: WorkspaceManifest } {
+  const { files, manifest } = selectWorkspaceFiles(options);
+  return Object.freeze({ files: Object.freeze(files.map((file) => Object.freeze(file))), manifest });
 }
 
 /** Workspace em disco (uso no host: testes e inspeção). Para o contêiner, usar `exportWorkspaceArchive`. */

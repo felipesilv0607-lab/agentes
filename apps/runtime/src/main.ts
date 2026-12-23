@@ -19,11 +19,15 @@ async function main(): Promise<void> {
     return;
   }
 
-  const runtime = await startRuntime(config, { modelGateway });
+  // Z22: o código de aprovação aparece SÓ aqui, no terminal de quem iniciou o runtime.
+  const runtime = await startRuntime(config, {
+    modelGateway,
+    announceExecutionCode: (executionId, code) => console.log(`código de aprovação da execução ${executionId}: ${code} (uso único; o portão da S20 está fechado)`),
+  });
   const gateway = runtime.models.status();
   const configured = gateway.providers.filter((provider) => provider.configured).map((provider) => provider.id);
   console.log(
-    `Agente.s runtime em ${runtime.url} | agentes no catálogo: ${runtime.catalog.ids.length} | execução de agentes: desativada | isolamento: desativado` +
+    `Agente.s runtime em ${runtime.url} | agentes no catálogo: ${runtime.catalog.ids.length} | execução de agentes: desativada (portão da S20 fechado; rotas de preparação ${runtime.execution ? "ligadas" : "desligadas"}) | isolamento: desativado` +
       ` | Model Gateway: ${gateway.enabled ? "ativado" : "desativado"} (provedores configurados: ${configured.length > 0 ? configured.join(", ") : "nenhum"}; sem rota HTTP)` +
       ` | persistência: ${runtime.journal ? `SQLite (journal na sequência ${runtime.journal.head().seq})` : "memória (perde tudo ao reiniciar)"}`,
   );

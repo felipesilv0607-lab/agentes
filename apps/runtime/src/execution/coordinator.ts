@@ -1,0 +1,587 @@
+/**
+ * Execution Coordinator do Bloco 5B (ADR 0004 rev. 2, aceita em 2026-12-23; S14, S17,
+ * S18, A1, SR-2, SR-4, SR-5, SR-10, SR-13, Z15, Z18, Z19, Z21, Z22, Z23).
+ *
+ * É um COMPONENTE do runtime, não um agente: não aprova, não escolhe ferramentas e não
+ * concede permissões (S2). Coordena:
+ *   - ciclo de vida pela máquina de estados do contrato (toda transição conferida por
+ *     `canTransition`; transição fora da tabela é erro interno, nunca aplicada);
+ *   - aprovação vinculada à execução exata: o vínculo é calculado pelo runtime (nunca
+ *     vem do cliente), a pessoa confirma o hash que viu e um código de uso único exibido
+ *     só no terminal (Z22); o Approval Service emite e CONSOME a aprovação na mesma
+ *     operação (uso único, hash conferido de novo no consumo);
+ *   - fila de tamanho 1 (S14): no máximo uma execução ativa;
+ *   - laço no processo filho sem tokens (Z19), mensagens validadas pelo contrato;
+ *   - Permission Engine em toda ferramenta (SR-2), uma chamada por vez (SR-10);
+ *   - orçamentos Z23 cobrados ANTES de cada ação, no relógio monotônico, mais um
+ *     temporizador de tempo total (falha fechada, sem changeset);
+ *   - cancelamento em qualquer estado ativo (derruba o filho, revoga aprovações da
+ *     tarefa, descarta o workspace);
+ *   - recuperação: nada é persistido nem retomado (SR-5, S18); órfãos do sandbox são
+ *     removidos na inicialização (`recover`).
+ *
+ * PORTÃO DA S20: com `gate.realExecution === false` (o único valor usado pelo runtime,
+ * `S20_GATE`), nenhuma execução sai de `awaiting-approval`: a aprovação é recusada com
+ * `execution-gate-closed`. Abrir o portão exige autorização específica do responsável.
+ *
+ * Nada de conteúdo (arquivos, saídas, texto do laço) vai para o DTO, eventos ou logs:
+ * só estados, motivos, contagens e hashes (I28).
+ */
+
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+
+import {
+  canonicalExecutionBinding,
+  canTransition,
+  chargeBudget,
+  DEFAULT_EXECUTION_BUDGET,
+  NO_SANDBOX_IMAGE,
+  newBudgetUsage,
+  parseChildMessage,
+  TERMINAL_STATES,
+} from "../../../../packages/contracts/src/execution.ts";
+import type {
+  BudgetCharge,
+  BudgetUsage,
+  ExecutionBinding,
+  ExecutionBudget,
+  ExecutionDto,
+  ExecutionReason,
+  ExecutionState,
+  ExecutionTransitionDto,
+} from "../../../../packages/contracts/src/execution.ts";
+import { ApprovalError } from "../approval/approvalService.ts";
+import type { ApprovalService } from "../approval/approvalService.ts";
+import type { PermissionEngine } from "../permissions/engine.ts";
+// Nunca `sandbox/dockerRunner.ts` (nem só tipo): o cliente Docker continua inalcançável pela
+// produção enquanto Z15 vale (guarda F5). A rodada chega só pela porta injetada (`SandboxPort`).
+import type { ExecutionLimits as SandboxLimits } from "../sandbox/limits.ts";
+import { writeTar } from "../sandbox/tar.ts";
+import { validateChangeset } from "../workspace/changeset.ts";
+import { DEFAULT_WORKSPACE_LIMITS } from "../workspace/workspaceManager.ts";
+import type { SelectedFile, WorkspaceManifest } from "../workspace/workspaceManager.ts";
+import type { LoopHandle, LoopLauncher } from "./loopProcess.ts";
+import { commandFromArgs, createMemoryWorkspace, runFileTool, toolsForRole } from "./tools.ts";
+import type { MemoryWorkspace, ToolOutcome } from "./tools.ts";
+
+/** Mesmos valores de `DEFAULT_SANDBOX_LIMITS` (Z11; conferido em teste): CPU 1, 1 GiB, 256 processos, 600 s, 512 MiB. */
+export const DEFAULT_EXECUTION_LIMITS: SandboxLimits = Object.freeze({ cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 });
+
+/** Estados de uma rodada (mesmos de `SandboxStatus` do Sandbox Runner). */
+export type SandboxRoundStatus = "completed" | "agent-failed" | "timeout" | "memory-limit" | "output-too-large" | "invalid-output" | "engine-failed";
+
+/** Janela para aprovar uma execução preparada (mesma validade da aprovação, ADR 0006 D11). */
+export const APPROVE_WINDOW_MS = 15 * 60 * 1000;
+/** Tentativas de código de aprovação por execução (Z22); depois, `expired`. */
+export const MAX_CODE_ATTEMPTS = 5;
+/** Execuções aguardando aprovação ao mesmo tempo. */
+export const MAX_AWAITING_EXECUTIONS = 16;
+/** Execuções guardadas em memória (terminais mais antigas saem primeiro). */
+export const MAX_STORED_EXECUTIONS = 128;
+/** Identidade do aprovador: a SESSÃO local (dono do token de escrita + código do terminal), nunca o corpo. */
+export const LOCAL_APPROVER_ID = "local-user";
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** Portão da S20. O runtime usa sempre `S20_GATE` (fechado). */
+export interface ExecutionGate {
+  readonly realExecution: boolean;
+}
+
+export interface ExecutionTaskInfo {
+  readonly state: string;
+  /** Agentes do plano da tarefa (a execução é de UM deles por vez). */
+  readonly agentIds: readonly string[];
+  /** SHA-256 (hex) do plano aprovado da tarefa. */
+  readonly planHash: string;
+}
+
+/** Rodadas do sandbox (5B.6). `null` no runtime enquanto Z15 vale (sem imagem nem comandos). */
+export interface SandboxPort {
+  /** `sha256:<64 hex>` da imagem fixada. */
+  readonly imageDigest: string;
+  run(argv: readonly string[], input: Buffer, limits: SandboxLimits): Promise<{ readonly status: SandboxRoundStatus; readonly exitCode: number | null }>;
+  removeOrphans(): Promise<number>;
+}
+
+export interface CoordinatorOptions {
+  readonly approvals: ApprovalService;
+  readonly engine: PermissionEngine;
+  readonly accessModeOf: (agentId: string) => string | undefined;
+  readonly gate: ExecutionGate;
+  readonly taskInfo: (conversationId: string, taskId: string) => ExecutionTaskInfo | null;
+  readonly baseCommit: () => string;
+  readonly workspace: (agentId: string, baseCommit: string) => { readonly files: readonly SelectedFile[]; readonly manifest: WorkspaceManifest };
+  readonly launcher: LoopLauncher | null;
+  readonly sandbox: SandboxPort | null;
+  /** Comandos fixos oferecidos (Z15: vazio no runtime). */
+  readonly commands?: readonly (readonly string[])[];
+  /** Mostra o código de uso único SÓ no terminal do runtime (Z22). */
+  readonly announceCode: (executionId: string, code: string) => void;
+  readonly budget?: ExecutionBudget;
+  readonly limits?: SandboxLimits;
+  readonly approveWindowMs?: number;
+  readonly now?: () => Date;
+  readonly monotonic?: () => number;
+}
+
+export type ExecutionErrorCode =
+  | "invalid-request"
+  | "not-found"
+  | "task-not-planned"
+  | "capacity"
+  | "execution-gate-closed"
+  | "execution-not-awaiting"
+  | "execution-busy"
+  | "binding-changed"
+  | "invalid-approval-code"
+  | "approval-refused";
+
+const STATUS_OF: Readonly<Record<ExecutionErrorCode, number>> = {
+  "invalid-request": 400,
+  "not-found": 404,
+  "task-not-planned": 409,
+  capacity: 503,
+  "execution-gate-closed": 423,
+  "execution-not-awaiting": 409,
+  "execution-busy": 409,
+  "binding-changed": 409,
+  "invalid-approval-code": 403,
+  "approval-refused": 403,
+};
+
+export class ExecutionError extends Error {
+  readonly code: ExecutionErrorCode;
+  readonly status: number;
+  constructor(code: ExecutionErrorCode) {
+    super(code);
+    this.name = "ExecutionError";
+    this.code = code;
+    this.status = STATUS_OF[code];
+  }
+}
+
+interface ExecutionRecord {
+  readonly executionId: string;
+  readonly conversationId: string;
+  readonly taskId: string;
+  readonly binding: ExecutionBinding;
+  readonly bindingHash: string;
+  readonly codeDigest: Buffer;
+  readonly createdAt: Date;
+  readonly approveBeforeMono: number;
+  readonly approveBefore: Date;
+  state: ExecutionState;
+  reason: ExecutionReason | null;
+  updatedAt: Date;
+  codeAttempts: number;
+  usage: BudgetUsage | null;
+  result: ExecutionDto["result"];
+  history: ExecutionTransitionDto[];
+  handle: LoopHandle | null;
+  workspace: MemoryWorkspace | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  chain: Promise<void>;
+}
+
+/** SHA-256 (hex) do JSON canônico (chaves ordenadas) do plano da tarefa: entra no vínculo (`planHash`). */
+export function planHashOf(plan: unknown): string {
+  const canonical = (value: unknown): string => {
+    if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+    if (value !== null && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+    }
+    return JSON.stringify(value) ?? "null";
+  };
+  return createHash("sha256").update(canonical(plan), "utf8").digest("hex");
+}
+
+const isoSeconds = (date: Date): string => new Date(Math.floor(date.getTime() / 1000) * 1000).toISOString().replace(".000Z", "Z");
+const digest = (text: string): Buffer => createHash("sha256").update(text, "utf8").digest();
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export interface ExecutionCoordinator {
+  /** Prepara (ou devolve a já preparada, idempotente por tarefa e agente) a execução: `awaiting-approval`. */
+  prepare(conversationId: string, taskId: string, agentId: string): ExecutionDto;
+  /** Aprovação humana vinculada (hash visto + código do terminal). */
+  approve(executionId: string, input: unknown): ExecutionDto;
+  cancel(executionId: string): ExecutionDto;
+  get(executionId: string): ExecutionDto;
+  /** Execução mais recente da tarefa, ou `null`. */
+  latestForTask(conversationId: string, taskId: string): ExecutionDto | null;
+  subscribe(listener: (dto: ExecutionDto) => void): () => void;
+  /** Inicialização: remove órfãos do sandbox (SR-5/S18). Nada é retomado. */
+  recover(): Promise<number>;
+  /** Encerramento do runtime: execução ativa vira `cancelled`; temporizadores limpos. */
+  shutdown(): void;
+  activeCount(): number;
+}
+
+export function createExecutionCoordinator(options: CoordinatorOptions): ExecutionCoordinator {
+  const now = options.now ?? (() => new Date());
+  const monotonic = options.monotonic ?? ((): number => performance.now());
+  const budget = options.budget ?? DEFAULT_EXECUTION_BUDGET;
+  const limits = options.limits ?? DEFAULT_EXECUTION_LIMITS;
+  const approveWindow = options.approveWindowMs ?? APPROVE_WINDOW_MS;
+  const commands = options.commands ?? [];
+  const records = new Map<string, ExecutionRecord>();
+  const listeners = new Set<(dto: ExecutionDto) => void>();
+
+  const toDto = (record: ExecutionRecord): ExecutionDto =>
+    Object.freeze({
+      schemaVersion: "1.0",
+      executionId: record.executionId,
+      conversationId: record.conversationId,
+      taskId: record.taskId,
+      agentId: record.binding.agentId,
+      state: record.state,
+      reason: record.reason,
+      bindingHash: record.bindingHash,
+      binding: record.binding,
+      executionGate: options.gate.realExecution === true ? "open" : "closed",
+      createdAt: isoSeconds(record.createdAt),
+      updatedAt: isoSeconds(record.updatedAt),
+      approveBefore: isoSeconds(record.approveBefore),
+      usage: Object.freeze({ steps: record.usage?.steps ?? 0, toolCalls: record.usage?.toolCalls ?? 0, sandboxRounds: record.usage?.sandboxRounds ?? 0 }),
+      result: record.result,
+      history: Object.freeze([...record.history]),
+    });
+
+  const emit = (record: ExecutionRecord): void => {
+    const dto = toDto(record);
+    for (const listener of listeners) {
+      try {
+        listener(dto);
+      } catch {
+        // Assinante com falha não interrompe a execução.
+      }
+    }
+  };
+
+  /** Libera tudo que a execução segura (filho, temporizador, workspace). Idempotente. */
+  const release = (record: ExecutionRecord): void => {
+    if (record.timer !== null) clearTimeout(record.timer);
+    record.timer = null;
+    record.handle?.kill();
+    record.handle = null;
+    record.workspace = null;
+  };
+
+  /** Única forma de mudar o estado: conferida pela tabela do contrato. */
+  const move = (record: ExecutionRecord, to: ExecutionState, reason: ExecutionReason | null = null): boolean => {
+    if (!canTransition(record.state, to)) return false;
+    record.state = to;
+    record.reason = reason;
+    record.updatedAt = now();
+    record.history.push(Object.freeze({ at: isoSeconds(record.updatedAt), state: to, reason }));
+    if (TERMINAL_STATES.has(to)) {
+      release(record);
+      // Aprovações ainda pendentes da tarefa nunca sobrevivem a uma execução encerrada.
+      options.approvals.revokeTask(record.taskId);
+    }
+    emit(record);
+    return true;
+  };
+
+  const fail = (record: ExecutionRecord, reason: ExecutionReason): void => {
+    move(record, "failed", reason);
+  };
+
+  /** Prazo de aprovação vencido: `expired` (verificado em toda leitura e por temporizador). */
+  const expireIfDue = (record: ExecutionRecord): void => {
+    if (record.state === "awaiting-approval" && monotonic() >= record.approveBeforeMono) move(record, "expired", "approval-window-expired");
+  };
+
+  const find = (executionId: unknown): ExecutionRecord => {
+    const record = typeof executionId === "string" ? records.get(executionId) : undefined;
+    if (record === undefined) throw new ExecutionError("not-found");
+    expireIfDue(record);
+    return record;
+  };
+
+  const active = (): ExecutionRecord | undefined => [...records.values()].find((record) => !TERMINAL_STATES.has(record.state) && record.state !== "awaiting-approval");
+
+  const evict = (): void => {
+    if (records.size < MAX_STORED_EXECUTIONS) return;
+    for (const [id, record] of records) {
+      if (TERMINAL_STATES.has(record.state)) {
+        records.delete(id);
+        if (records.size < MAX_STORED_EXECUTIONS) return;
+      }
+    }
+    throw new ExecutionError("capacity");
+  };
+
+  /** Cobra o orçamento ANTES da ação; estouro encerra a execução (falha fechada). */
+  const charge = (record: ExecutionRecord, kind: BudgetCharge): boolean => {
+    if (record.usage === null) return false;
+    const result = chargeBudget(record.binding.budget, record.usage, kind, monotonic());
+    if (!result.ok) {
+      move(record, "budget-exceeded", `budget-${result.exceeded}`);
+      return false;
+    }
+    record.usage = result.usage;
+    return true;
+  };
+
+  const sendResult = (record: ExecutionRecord, callId: string, outcome: ToolOutcome): void => {
+    record.handle?.send({ type: "tool-result", callId, ok: outcome.ok, data: outcome.data });
+  };
+
+  async function runCommand(record: ExecutionRecord, args: Readonly<Record<string, string>>): Promise<ToolOutcome> {
+    const argv = commandFromArgs(args, record.binding.commands);
+    if (argv === null) return { ok: false, data: "command-not-approved" };
+    const sandbox = options.sandbox;
+    if (sandbox === null || record.binding.imageDigest === NO_SANDBOX_IMAGE || sandbox.imageDigest !== record.binding.imageDigest) return { ok: false, data: "sandbox-unavailable" };
+    if (!charge(record, { kind: "sandbox-round" })) return { ok: false, data: "budget" };
+    const workspace = record.workspace!;
+    const executable = new Map(workspace.manifest.entries.map((entry) => [entry.path, entry.executable]));
+    const input = writeTar(workspace.list().map((path) => ({ path, data: workspace.read(path)!, executable: executable.get(path) ?? false })));
+    try {
+      const outcome = await sandbox.run(argv, input, record.binding.limits);
+      // Z18: só o código de saída volta ao laço; a saída do comando é descartada e o tar
+      // de saída NUNCA é aplicado ao workspace na v1 (A1).
+      return { ok: outcome.status === "completed" && outcome.exitCode === 0, data: `status:${outcome.status};exit:${outcome.exitCode ?? "none"}` };
+    } catch {
+      return { ok: false, data: "sandbox-failed" };
+    }
+  }
+
+  function validate(record: ExecutionRecord): void {
+    if (!move(record, "validating")) return;
+    const workspace = record.workspace;
+    if (workspace === null) return fail(record, "internal-error");
+    const changes = workspace.changes();
+    const changeset = { baseCommit: record.binding.baseCommit, agentId: record.binding.agentId, changes, violations: [] };
+    const validation = validateChangeset(changeset, options.engine);
+    const changesetSha256 =
+      changes.length === 0 ? null : createHash("sha256").update(JSON.stringify(changes.map((change) => [change.path, change.op, change.afterSha256])), "utf8").digest("hex");
+    record.result = Object.freeze({ changedFiles: changes.length, violations: validation.violations.length, changesetSha256 });
+    // Só metadados ficam: o conteúdo do changeset é descartado (aplicação por patch, R7
+    // passo 8, não está autorizada; Z10).
+    if (!validation.ok) return fail(record, "validation-failed");
+    move(record, "completed");
+  }
+
+  async function handleLine(record: ExecutionRecord, line: string | null): Promise<void> {
+    if (record.state !== "running") return;
+    if (line === null) return fail(record, "loop-protocol");
+    let message;
+    try {
+      message = parseChildMessage(line);
+    } catch {
+      return fail(record, "loop-protocol");
+    }
+    switch (message.type) {
+      case "step":
+        if (charge(record, { kind: "step" })) emit(record);
+        return;
+      case "done":
+        if (message.reason === "gave-up") return fail(record, "loop-gave-up");
+        return validate(record);
+      case "tool-request": {
+        // A tarefa da 5A foi cancelada no meio: a execução não continua.
+        const info = options.taskInfo(record.conversationId, record.taskId);
+        if (info === null || info.state !== "planned") {
+          move(record, "cancelled", "task-not-planned");
+          return;
+        }
+        if (!charge(record, { kind: "tool-call" })) return;
+        let outcome: ToolOutcome;
+        if (message.tool === "run_command" && record.binding.tools.includes("run_command")) {
+          outcome = await runCommand(record, message.args);
+          if (record.state !== "running") return; // cancelado ou estourado durante a rodada
+        } else {
+          outcome = runFileTool({ agentId: record.binding.agentId, engine: options.engine, workspace: record.workspace!, tools: record.binding.tools }, message.tool, message.args);
+        }
+        sendResult(record, message.callId, outcome);
+        emit(record);
+        return;
+      }
+    }
+  }
+
+  function start(record: ExecutionRecord): void {
+    if (!move(record, "preparing")) return;
+    try {
+      const exported = options.workspace(record.binding.agentId, record.binding.baseCommit);
+      record.workspace = createMemoryWorkspace(exported.files, exported.manifest, DEFAULT_WORKSPACE_LIMITS);
+    } catch {
+      return fail(record, "workspace-failed");
+    }
+    // Defesa em profundidade: o portão é conferido de novo antes de qualquer processo.
+    if (options.gate.realExecution !== true || options.launcher === null) return fail(record, "internal-error");
+    let handle: LoopHandle;
+    try {
+      handle = options.launcher.launch();
+    } catch {
+      return fail(record, "loop-start-failed");
+    }
+    record.handle = handle;
+    record.usage = newBudgetUsage(monotonic());
+    if (!move(record, "running")) return;
+    record.timer = setTimeout(() => {
+      if (record.state === "running") move(record, "budget-exceeded", "budget-wallClockMs");
+    }, record.binding.budget.wallClockMs);
+    // Temporizadores não seguram o processo: quem mantém o runtime vivo é o servidor HTTP.
+    record.timer.unref();
+    handle.onExit(() => {
+      if (record.state === "running") fail(record, "loop-exited");
+    });
+    // SR-10: uma mensagem por vez, na ordem; a próxima espera a anterior (inclusive rodadas do sandbox).
+    handle.onLine((line) => {
+      record.chain = record.chain.then(
+        () => handleLine(record, line),
+        () => undefined,
+      ).catch(() => {
+        if (!TERMINAL_STATES.has(record.state)) fail(record, "internal-error");
+      });
+    });
+    handle.send({ type: "start", executionId: record.executionId, bindingHash: record.bindingHash });
+  }
+
+  return Object.freeze({
+    prepare(conversationId: string, taskId: string, agentId: string): ExecutionDto {
+      for (const value of [conversationId, taskId, agentId]) if (typeof value !== "string" || !SAFE_ID.test(value)) throw new ExecutionError("invalid-request");
+      const info = options.taskInfo(conversationId, taskId);
+      if (info === null || info.state !== "planned") throw new ExecutionError("task-not-planned");
+      // Só um agente do plano da tarefa (o orquestrador escolheu; o cliente não inventa).
+      if (!info.agentIds.includes(agentId)) throw new ExecutionError("invalid-request");
+      // Idempotente: a execução não terminal da mesma tarefa e do mesmo agente é devolvida (nunca duas).
+      for (const record of records.values()) {
+        if (record.taskId.toLowerCase() !== taskId.toLowerCase() || record.binding.agentId !== agentId) continue;
+        expireIfDue(record);
+        if (!TERMINAL_STATES.has(record.state)) return toDto(record);
+      }
+      const accessMode = options.accessModeOf(agentId);
+      if (accessMode === undefined) throw new ExecutionError("task-not-planned");
+      const awaiting = [...records.values()].filter((record) => record.state === "awaiting-approval").length;
+      if (awaiting >= MAX_AWAITING_EXECUTIONS) throw new ExecutionError("capacity");
+      evict();
+      const binding: ExecutionBinding = Object.freeze({
+        taskId,
+        planHash: info.planHash,
+        agentId,
+        baseCommit: options.baseCommit(),
+        tools: Object.freeze(toolsForRole(accessMode, commands.length > 0)),
+        network: "none",
+        limits: Object.freeze({ ...limits }),
+        restrictedGrants: Object.freeze([]),
+        imageDigest: options.sandbox?.imageDigest ?? NO_SANDBOX_IMAGE,
+        commands: Object.freeze(commands.map((argv) => Object.freeze([...argv]))),
+        budget: Object.freeze({ ...budget }),
+      });
+      const bindingHash = createHash("sha256").update(canonicalExecutionBinding(binding), "utf8").digest("hex");
+      const code = [...randomBytes(8)].map((byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join("");
+      const createdAt = now();
+      const record: ExecutionRecord = {
+        executionId: `exec_${randomUUID().replace(/-/g, "")}`,
+        conversationId,
+        taskId,
+        binding,
+        bindingHash,
+        codeDigest: digest(code),
+        createdAt,
+        approveBeforeMono: monotonic() + approveWindow,
+        approveBefore: new Date(createdAt.getTime() + approveWindow),
+        state: "awaiting-approval",
+        reason: null,
+        updatedAt: createdAt,
+        codeAttempts: 0,
+        usage: null,
+        result: null,
+        history: [Object.freeze({ at: isoSeconds(createdAt), state: "awaiting-approval", reason: null })],
+        handle: null,
+        workspace: null,
+        timer: null,
+        chain: new Promise<void>((resolve) => resolve()),
+      };
+      records.set(record.executionId, record);
+      record.timer = setTimeout(() => expireIfDue(record), approveWindow + 1);
+      record.timer.unref();
+      options.announceCode(record.executionId, code);
+      emit(record);
+      return toDto(record);
+    },
+
+    approve(executionId: string, input: unknown): ExecutionDto {
+      const record = find(executionId);
+      if (record.state !== "awaiting-approval") throw new ExecutionError("execution-not-awaiting");
+      if (input === null || typeof input !== "object" || Array.isArray(input) || Object.keys(input).sort().join(",") !== "bindingHash,code") throw new ExecutionError("invalid-request");
+      const { bindingHash, code } = input as Record<string, unknown>;
+      if (typeof bindingHash !== "string" || !/^[0-9a-f]{64}$/.test(bindingHash) || typeof code !== "string" || code.length > 64) throw new ExecutionError("invalid-request");
+      // S20: portão fechado = nenhuma execução real. Nada é consumido.
+      if (options.gate.realExecution !== true) throw new ExecutionError("execution-gate-closed");
+      // S14: fila de tamanho 1.
+      if (active() !== undefined) throw new ExecutionError("execution-busy");
+      // O hash que a pessoa viu precisa ser o da execução exata.
+      if (bindingHash !== record.bindingHash) throw new ExecutionError("binding-changed");
+      // O plano não pode ter mudado entre a preparação e a aprovação.
+      const info = options.taskInfo(record.conversationId, record.taskId);
+      if (info === null || info.state !== "planned" || info.planHash !== record.binding.planHash || !info.agentIds.includes(record.binding.agentId)) {
+        move(record, "cancelled", "task-not-planned");
+        throw new ExecutionError("binding-changed");
+      }
+      // Z22: código de uso único exibido só no terminal; tentativas limitadas.
+      record.codeAttempts += 1;
+      if (!timingSafeEqual(digest(code.toUpperCase()), record.codeDigest)) {
+        if (record.codeAttempts >= MAX_CODE_ATTEMPTS) move(record, "expired", "too-many-code-attempts");
+        throw new ExecutionError("invalid-approval-code");
+      }
+      // Approval Service: emite e consome na mesma operação, com o vínculo do runtime.
+      try {
+        const approval = options.approvals.approve(record.binding, { kind: "human", id: LOCAL_APPROVER_ID });
+        options.approvals.consume(approval.approvalId, record.binding);
+      } catch (error) {
+        if (error instanceof ApprovalError) throw new ExecutionError("approval-refused");
+        throw error;
+      }
+      if (record.timer !== null) clearTimeout(record.timer);
+      record.timer = null;
+      move(record, "queued");
+      // O laço começa fora da requisição HTTP (a resposta não espera o filho).
+      new Promise<void>((resolve) => resolve()).then(
+        () => start(record),
+        () => undefined,
+      ).catch(() => fail(record, "internal-error"));
+      return toDto(record);
+    },
+
+    cancel(executionId: string): ExecutionDto {
+      const record = find(executionId);
+      if (!TERMINAL_STATES.has(record.state)) move(record, "cancelled", "cancelled-by-user");
+      return toDto(record);
+    },
+
+    get: (executionId: string) => toDto(find(executionId)),
+
+    latestForTask(conversationId: string, taskId: string): ExecutionDto | null {
+      let latest: ExecutionRecord | null = null;
+      for (const record of records.values()) {
+        if (record.conversationId === conversationId && record.taskId === taskId) {
+          expireIfDue(record);
+          latest = record;
+        }
+      }
+      return latest === null ? null : toDto(latest);
+    },
+
+    subscribe(listener: (dto: ExecutionDto) => void): () => void {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
+    async recover(): Promise<number> {
+      return options.sandbox === null ? 0 : await options.sandbox.removeOrphans();
+    },
+
+    shutdown(): void {
+      for (const record of records.values()) {
+        if (!TERMINAL_STATES.has(record.state)) move(record, "cancelled", "runtime-restarted");
+        release(record);
+      }
+    },
+
+    activeCount: () => (active() === undefined ? 0 : 1),
+  });
+}

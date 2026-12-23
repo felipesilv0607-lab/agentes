@@ -31,6 +31,8 @@ export const SSE_EVENT_NAMES = {
   heartbeat: "heartbeat",
   chatMessage: "chat.message",
   taskUpdated: "task.updated",
+  /** 5B: estado de uma execução (só metadados; streams com token de escrita e rotas de execução ligadas). */
+  executionUpdated: "execution.updated",
 } as const;
 
 /** Limite do texto de tarefa exibido, para evitar respostas desproporcionais. */

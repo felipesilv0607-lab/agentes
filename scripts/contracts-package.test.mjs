@@ -239,7 +239,8 @@ test("estados da API coincidem com os estados do dashboard e nomes SSE são est�
   const body = types.match(/export type AgentStatus =([^;]+);/)?.[1] ?? "";
   assert.deepEqual([...body.matchAll(/"([^"]+)"/g)].map((match) => match[1]), [...AGENT_STATUSES]);
   // chat.message e task.updated: ADR 0003, seção 5.2 (passo 2b); só para streams com o token de escrita.
-  assert.deepEqual(SSE_EVENT_NAMES, { agentsSnapshot: "agents.snapshot", heartbeat: "heartbeat", chatMessage: "chat.message", taskUpdated: "task.updated" });
+  // execution.updated: 5B (ADR 0004 rev. 2, aceita em 2026-12-23); só metadados, token de escrita e rotas de execução ligadas.
+  assert.deepEqual(SSE_EVENT_NAMES, { agentsSnapshot: "agents.snapshot", heartbeat: "heartbeat", chatMessage: "chat.message", taskUpdated: "task.updated", executionUpdated: "execution.updated" });
   assert.equal(new Set(Object.values(SSE_EVENT_NAMES)).size, Object.keys(SSE_EVENT_NAMES).length);
 });
 

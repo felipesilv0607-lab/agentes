@@ -47,6 +47,10 @@ import type { AgentStatus, ModelGatewayStatusDto, RuntimeStatusDto, RuntimeStatu
 import type { RuntimeCatalog } from "../catalog.ts";
 import { allowedMethods, checkWriteHeaders, handleGet, handlePost, matchChatRoute, MAX_CHAT_BODY_BYTES, parseListQuery, writeKind } from "../chat/chatRoutes.ts";
 import type { ChatResponse, ChatRouteMatch } from "../chat/chatRoutes.ts";
+import { ExecutionError } from "../execution/coordinator.ts";
+import type { ExecutionCoordinator } from "../execution/coordinator.ts";
+import { checkExecutionWriteHeaders, executionMethods, handleExecutionGet, handleExecutionPost, matchExecutionRoute } from "../execution/executionRoutes.ts";
+import type { ExecutionRouteMatch } from "../execution/executionRoutes.ts";
 import type { ChatService } from "../chat/chatService.ts";
 import { MAX_CONVERSATIONS, MAX_TEXT_BYTES_TOTAL } from "../chat/conversationStore.ts";
 import type { ConversationStore } from "../chat/conversationStore.ts";
@@ -74,6 +78,8 @@ export interface HttpDependencies {
   now?: () => Date;
   /** Componentes do chat; presentes só com `AGENTES_RUNTIME_CHAT_ENABLED=true`. */
   chat?: ChatHttpDependencies | null;
+  /** Coordinator do 5B; presente só com o chat E `AGENTES_RUNTIME_EXECUTION_ENABLED=true`. */
+  execution?: ExecutionCoordinator | null;
 }
 
 export interface ChatHttpDependencies {
@@ -165,6 +171,7 @@ function parseEventQuery(search: URLSearchParams): { after: number; limit: numbe
 export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServer {
   const { config, catalog, events, state, startedAt, modelGateway } = deps;
   const chat = deps.chat ?? null;
+  const execution = chat === null ? null : (deps.execution ?? null);
   const now = deps.now ?? (() => new Date());
   /** Recusas desde o início (somente para /api/status local; nunca publicadas). */
   const rejected = { unauthorized: 0, hostNotAllowed: 0, originNotAllowed: 0, tooManyStreams: 0 };
@@ -225,9 +232,12 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     // Eventos de chat só para streams abertos com o token de escrita (seção 5.1);
     // o ChatService os emite só na fase 4, depois da publicação integral.
     const unsubscribeChat = chat !== null && kind === "write" ? chat.service.subscribe((event) => send(event.name, event.data)) : () => {};
+    // 5B: estado das execuções (metadados; nada de conteúdo) só para o token de escrita.
+    const unsubscribeExecution = execution !== null && kind === "write" ? execution.subscribe((dto) => send(SSE_EVENT_NAMES.executionUpdated, dto)) : () => {};
     const unsubscribe = (): void => {
       unsubscribeState();
       unsubscribeChat();
+      unsubscribeExecution();
     };
     const heartbeat = setInterval(() => send(SSE_EVENT_NAMES.heartbeat, { at: new Date().toISOString() }), config.heartbeatMs);
     heartbeat.unref();
@@ -315,6 +325,58 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
       req.on("end", () => (size === expected ? resolve(Buffer.concat(chunks)) : reject(new ChatError("invalid-json", 400))));
       req.on("error", reject);
     });
+  }
+
+  function sendExecutionError(res: ServerResponse, error: unknown): void {
+    if (res.headersSent) return void res.destroy();
+    if (error instanceof ExecutionError) return sendError(res, error.status, error.code);
+    sendChatError(res, error);
+  }
+
+  /** Rotas de execução do 5B: mesmo pipeline das rotas de chat (método, só token de escrita, falha fechada, limite de taxa, cabeçalhos, corpo). */
+  function routeExecution(req: IncomingMessage, res: ServerResponse, chatDeps: ChatHttpDependencies, coordinator: ExecutionCoordinator, match: ExecutionRouteMatch, hasQuery: boolean): void {
+    const methods = executionMethods(match);
+    if (!methods.includes(req.method ?? "")) return sendError(res, 405, "method-not-allowed", { Allow: methods.join(", ") });
+    const isPost = req.method === "POST";
+    if (!isPost) {
+      const contentLength = req.headers["content-length"];
+      if ((contentLength !== undefined && contentLength !== "0") || req.headers["transfer-encoding"] !== undefined) return sendError(res, 400, "body-not-allowed");
+    }
+    const kind = tokenKind(req.headers.authorization);
+    if (kind === null) {
+      rejected.unauthorized += 1;
+      return sendError(res, 401, "unauthorized", { "WWW-Authenticate": 'Bearer realm="agentes-runtime"' });
+    }
+    if (kind !== "write") {
+      chatRejected.writeForbidden += 1;
+      return sendError(res, 403, "write-forbidden");
+    }
+    if (chatDeps.unitOfWork.failClosedReason() !== null) return sendError(res, 503, "storage-inconsistent");
+    try {
+      if (!isPost) return respond(res, handleExecutionGet(coordinator, match, hasQuery));
+      // Mesmo balde do cancelamento do chat: escritas raras, de uma pessoa.
+      const decision = chatDeps.limiter.take("cancel", now().getTime());
+      if (!decision.ok) {
+        chatRejected.rateLimited += 1;
+        return sendError(res, 429, "rate-limited", { "Retry-After": String(decision.retryAfterSeconds) });
+      }
+      const contentLength = checkExecutionWriteHeaders(req, hasQuery);
+      readBody(req, contentLength).then(
+        (body) => {
+          if (res.writableEnded || res.destroyed) return;
+          try {
+            respond(res, handleExecutionPost(coordinator, match, body));
+          } catch (error) {
+            sendExecutionError(res, error);
+          }
+        },
+        (error: unknown) => {
+          if (!res.writableEnded && !res.destroyed) sendExecutionError(res, error);
+        },
+      );
+    } catch (error) {
+      sendExecutionError(res, error);
+    }
   }
 
   /** Rotas de chat: etapas 2 a 11 da seção 4.3 (a etapa 1 já foi aplicada). */
@@ -442,6 +504,9 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     }
     // Etapa 2 (só com o chat ligado): rota de chat da lista fechada. Qualquer outro
     // caminho, inclusive `/api/chat` e `.../approve`, segue o pipeline atual.
+    // 5B: rotas de execução, só com o chat e o flag de execução ligados.
+    const executionRoute = execution !== null ? matchExecutionRoute(path) : null;
+    if (chat !== null && execution !== null && executionRoute !== null) return routeExecution(req, res, chat, execution, executionRoute, hasQuery);
     const chatRoute = chat !== null ? matchChatRoute(path) : null;
     if (chat !== null && chatRoute !== null) return routeChat(req, res, chat, chatRoute, url, hasQuery);
     if (req.method !== "GET") return sendError(res, 405, "method-not-allowed", { Allow: "GET, OPTIONS" });
