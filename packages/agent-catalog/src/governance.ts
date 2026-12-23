@@ -47,6 +47,8 @@ const DATA = {
     "**/package.json",
     "**/package-lock.json",
     "**/tsconfig*.json",
+    "**/eslint.config.*",
+    "**/.eslintrc*",
     "**/.npmrc",
     "**/.env*",
     "**/node_modules/**",
@@ -95,6 +97,7 @@ const DATA = {
     "scripts/contract.test.mjs",
     "scripts/generate-agent-adapters.mjs",
     "scripts/governance.test.mjs",
+    "scripts/secret-scan*",
     "scripts/security-baseline.test.mjs"
   ],
   "restrictedWrite": [

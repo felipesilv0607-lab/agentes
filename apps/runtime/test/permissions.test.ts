@@ -107,6 +107,15 @@ test("escopos dos papéis restritos (com isolamento ativo)", () => {
     ["coordinator", "apps/runtime/src/state/agentState.ts", false],
     ["developer", "apps/runtime/src/novo/modulo.ts", false],
     ["developer", "apps/dashboard/src/components/Novo.tsx", true],
+    // Lint (2026-12-23): a configuração do ESLint executa código no CI → governança.
+    ["developer", "apps/dashboard/eslint.config.mjs", false],
+    ["coordinator", "eslint.config.js", false],
+    ["developer", "apps/runtime/.eslintrc.json", false],
+    // Varredura de segredos (2026-12-23): detector, teste e lista de valores fictícios.
+    ["qa-engineer", "scripts/secret-scan.test.mjs", false],
+    ["qa-engineer", "scripts/secret-scan.allow.json", false],
+    ["developer", "scripts/secret-scan.mjs", false],
+    ["qa-engineer", "scripts/novo.test.mjs", true],
     ["developer", "apps/runtime/test/novo.test.ts", true],
     ["developer", "apps/dashboard/src/App.tsx", true],
     ["developer", "packages/orchestrator/src/intent.ts", false],
