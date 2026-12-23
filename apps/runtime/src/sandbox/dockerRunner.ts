@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { validExecutionLimits } from "./limits.ts";
+import { EXECUTION_LIMIT_CEILINGS } from "./limits.ts";
 import type { ExecutionLimits } from "./limits.ts";
 import { readTar, TarError } from "./tar.ts";
 import type { TarReadLimits, TarReadResult } from "./tar.ts";
@@ -34,8 +35,9 @@ import type { TarReadLimits, TarReadResult } from "./tar.ts";
 export const SANDBOX_LABEL = "agentes.sandbox=1";
 /**
  * RV-B-I3: identificador aleatório DESTE processo do runtime e de cada execução, em
- * rótulos do contêiner. Permite rastrear qual instância criou cada recurso e impede
- * que a limpeza de órfãos de uma instância remova o contêiner em execução de outra.
+ * rótulos do contêiner. Permite rastrear qual instância criou cada recurso. A proteção
+ * de OUTRA instância viva na limpeza de órfãos vem da idade mínima (ver
+ * `ORPHAN_MIN_AGE_SECONDS`), não do rótulo (revisão M1, achado 3: comentário corrigido).
  */
 export const SANDBOX_INSTANCE = randomUUID();
 export const INSTANCE_LABEL_KEY = "agentes.instance";
@@ -384,8 +386,14 @@ export async function sandboxAvailable(image: string): Promise<boolean> {
   return inspected.status === 0 && inspected.stdout.trim() === "null";
 }
 
-/** Idade mínima de um contêiner parado para ser considerado órfão (revisão cruzada B1). */
-export const ORPHAN_MIN_AGE_SECONDS = 15 * 60;
+/**
+ * Idade mínima (desde a CRIAÇÃO, como o filtro `until` do motor conta) de um contêiner
+ * parado para ser considerado órfão. Precisa passar da vida máxima de uma rodada viva: teto
+ * de tempo aprovado (3600 s) + folga do host (30 s) + inspeção e remoção, com margem de
+ * 15 min. Com 15 min (revisão cruzada B1), um contêiner de OUTRA instância viva criado há
+ * mais tempo e recém-encerrado era removido antes da inspeção (revisão M1, achado 3, reproduzido).
+ */
+export const ORPHAN_MIN_AGE_SECONDS = EXECUTION_LIMIT_CEILINGS.timeoutSeconds + 30 + 15 * 60;
 
 /**
  * S18 + RV-B-I3: remove contêineres do sandbox que sobraram (reinício do runtime).
@@ -412,14 +420,16 @@ async function containerRunning(id: string): Promise<"running" | "stopped" | "un
 
 /** Remoção conferida: o motor precisa responder que o objeto não existe mais. */
 async function removeAndConfirm(id: string): Promise<SandboxRemoval> {
-  await docker(["rm", "--force", "--volumes", id]);
+  // Prazo curto: a parada inteira cabe na confirmação do Coordinator (revisão M1, achado 5).
+  await docker(["rm", "--force", "--volumes", id], CONFIRM_TIMEOUT_MS);
   const check = await docker(["inspect", "--format", "{{.Id}}", id], CONFIRM_TIMEOUT_MS);
   return check.status !== 0 && !check.timedOut && /no such (object|container)/i.test(check.stderr) ? "confirmed" : "unconfirmed";
 }
 
 export async function runInSandbox(request: SandboxRequest): Promise<SandboxResult> {
   if (request.enabled !== true) throw new SandboxError("execution-disabled");
-  const args = buildCreateArgs(request.image, request.command, request.limits);
+  // Valida imagem, comando e limites ANTES de qualquer chamada ao motor (lança SandboxError).
+  buildCreateArgs(request.image, request.command, request.limits);
   if (!Number.isSafeInteger(request.maxOutputBytes) || request.maxOutputBytes <= 0) throw new SandboxError("invalid-limits");
   const signal = request.signal;
   const isAborted = (): boolean => signal?.aborted === true;
@@ -429,9 +439,16 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
   if (isAborted()) return cancelledEarly();
   if (!(await sandboxAvailable(request.image))) throw new SandboxError("image-unavailable");
   if (isAborted()) return cancelledEarly();
-  const created = await docker(args);
+  const runId = randomUUID();
+  const created = await docker(buildCreateArgs(request.image, request.command, request.limits, runId));
   const id = created.stdout.trim();
-  if (created.status !== 0 || !/^[0-9a-f]{64}$/.test(id)) throw new SandboxError("engine-failed");
+  if (created.status !== 0 || !/^[0-9a-f]{64}$/.test(id)) {
+    // `create` expirou ou falhou, mas o motor pode tê-lo concluído: remove pelo rótulo
+    // EXCLUSIVO desta execução (nunca rótulo amplo) (revisão M1, achado 6).
+    const listed = await docker(["ps", "--all", "--quiet", "--no-trunc", "--filter", `label=${RUN_LABEL_KEY}=${runId}`], CONFIRM_TIMEOUT_MS);
+    for (const leftover of listed.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => /^[0-9a-f]{64}$/.test(line))) await docker(["rm", "--force", "--volumes", leftover], CONFIRM_TIMEOUT_MS);
+    throw new SandboxError("engine-failed");
+  }
 
   let outcome: Omit<SandboxResult, "removal">;
   try {
@@ -443,7 +460,10 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
   }
   // Remoção sempre tentada E conferida; se o motor não responder, o contêiner rotulado é removido depois por removeOrphanSandboxes (S18).
   const removal = await removeAndConfirm(id);
-  return Object.freeze({ ...outcome, removal });
+  // Contêiner REMOVIDO (confirmado pelo motor) não está em execução: a parada fica confirmada
+  // mesmo se o `kill` chegou antes de o motor iniciá-lo (revisão M1, achado 1).
+  const stop = outcome.status === "cancelled" && removal === "confirmed" ? "confirmed" : outcome.stop;
+  return Object.freeze({ ...outcome, stop, removal });
 }
 
 async function runCreated(request: SandboxRequest, id: string, started: number): Promise<Omit<SandboxResult, "removal">> {
@@ -484,8 +504,16 @@ async function runCreated(request: SandboxRequest, id: string, started: number):
       // `engine-failed`: a Promise sempre termina e o `finally` sempre remove.
       const stop = (): void => {
         if (guard !== undefined) return;
-        // `docker kill` também com tempo-limite (nunca fica órfão).
-        void docker(["kill", id], 15_000);
+        // `docker kill` com tempo-limite, REPETIDO enquanto falhar: se o abort chegou antes
+        // de o motor iniciar o contêiner, o primeiro kill falha ("not running") e o agente
+        // rodaria até a guarda (revisão M1, achado 1, reproduzido).
+        void (async () => {
+          while (!settled) {
+            const killed = await docker(["kill", id], 15_000);
+            if (killed.status === 0 || settled) return;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+        })();
         guard = setTimeout(() => {
           forced = true;
           child.kill("SIGKILL");
@@ -500,6 +528,8 @@ async function runCreated(request: SandboxRequest, id: string, started: number):
         stop();
       };
       signal?.addEventListener("abort", onAbort, { once: true });
+      // Abort que chegou entre a conferência anterior e o registro do listener (achado 2).
+      if (signal?.aborted === true) onAbort();
       // Limite rígido no host: tempo do agente + folga para extração e coleta.
       const timer = setTimeout(() => {
         timedOut = true;

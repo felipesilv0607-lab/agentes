@@ -694,3 +694,13 @@ test("revisão, achado 4: recover() roda UMA vez (memorizada); falha é definiti
   assert.equal(calls, 1, "removeOrphans nunca roda de novo (poderia remover contêiner vivo)");
   assert.equal(s.coordinator.recoveryState(), "failed");
 });
+
+test("M1 (revisão, achado 4): rodada cuja REMOÇÃO do contêiner não se confirma → failed não confirmado e fila travada", async () => {
+  const sandbox: SandboxPort = { imageDigest: `sha256:${"e".repeat(64)}`, run: async () => ({ status: "completed", exitCode: 0, stop: "not-requested", removal: "unconfirmed" }), removeOrphans: async () => 0 };
+  const { s, dto } = await inRound(sandbox);
+  await flush();
+  const final = s.coordinator.get(dto.executionId);
+  assert.deepEqual([final.state, final.reason], ["failed", "sandbox-stop-unconfirmed"]);
+  const next = s.coordinator.prepare("conv-1", "task-2", "code-reviewer");
+  assert.equal(errorCode(() => approve(s, next)), "intervention-required:503");
+});

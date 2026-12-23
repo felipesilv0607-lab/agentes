@@ -208,6 +208,10 @@ interface FakeOptions {
   readonly removed?: boolean;
   /** Resposta de `inspect {{.State.Running}}` (`true`/`false`/`erro`); ausente = trava. */
   readonly running?: string;
+  /** Código de saída de cada `docker kill` (sem `killCloses`); ausente = trava. */
+  readonly killReply?: () => number;
+  /** Chamado DENTRO do spawn de `docker start` (antes de o runner registrar o listener). */
+  readonly onStartSpawn?: () => void;
 }
 
 async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
@@ -247,8 +251,10 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
         fake.start?.emit("close", 137);
       });
     }
+    else if (cmd[0] === "kill" && options.killReply !== undefined) reply("", options.killReply(), "Error: container is not running");
     else if (cmd[0] === "start") {
       fake.start = child;
+      options.onStartSpawn?.();
       setImmediate(() => startBehavior(child));
     }
     // `kill` e `inspect`: travam (nunca respondem).
@@ -435,6 +441,8 @@ test("RV-B-I3 + B1: rótulos de instância e de execução; limpeza só de parad
   const prune = fake.calls.find((cmd) => cmd[0] === "container")!;
   assert.deepEqual(prune, ["container", "prune", "--force", "--filter", `label=${runner.SANDBOX_LABEL}`, "--filter", `until=${runner.ORPHAN_MIN_AGE_SECONDS}s`]);
   assert.ok(runner.ORPHAN_MIN_AGE_SECONDS >= 600, "idade mínima maior que o intervalo create→start/exit→inspect");
+  // Revisão M1, achado 3: `until` conta da CRIAÇÃO; precisa passar da vida máxima de uma rodada viva de OUTRA instância.
+  assert.ok(runner.ORPHAN_MIN_AGE_SECONDS > 3600 + 30, "idade mínima maior que o teto de tempo aprovado + folga do host");
   assert.ok(!fake.calls.some((cmd) => cmd[0] === "rm" || cmd[0] === "kill"), "nunca rm/kill direto na limpeza");
   await assert.rejects(runner.removeOrphanSandboxes(-1), runner.SandboxError);
 
@@ -485,7 +493,8 @@ test("M1: motor ainda mostra o contêiner em execução, ou não responde → `u
 
 test("M1: `docker kill` travado e cliente que ignora sinais → guarda de 15 s; parada só confirmada pelo motor", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { running: "true" });
+  // Motor diz "em execução" E a remoção não se confirma: nada prova a parada.
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { running: "true", removed: false });
   const controller = new AbortController();
   let settled = false;
   const pending = runner.runInSandbox(cancelRequest(controller.signal)).then((result) => ((settled = true), result));
@@ -498,9 +507,28 @@ test("M1: `docker kill` travado e cliente que ignora sinais → guarda de 15 s; 
   t.mock.timers.tick(1);
   await settle(60);
   const result = await pending;
-  assert.deepEqual([result.status, result.stop], ["cancelled", "unconfirmed"], "o motor ainda informa em execução");
+  assert.deepEqual([result.status, result.stop, result.removal], ["cancelled", "unconfirmed", "unconfirmed"], "o motor ainda informa em execução");
   assert.ok(fake.signals.includes("start:SIGKILL"));
 });
+
+test("M1 (revisão, achados 1 e 2): kill que falha é REPETIDO; abort já ocorrido é tratado; remoção confirmada prova a parada", async (t) => {
+  // O primeiro `docker kill` falha (contêiner ainda não iniciado pelo motor); o segundo funciona.
+  let kills = 0;
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { running: "erro", killReply: () => ((kills += 1), kills === 1 ? 1 : 0) });
+  const controller = new AbortController();
+  const pending = runner.runInSandbox(cancelRequest(controller.signal));
+  await untilStarted(fake);
+  controller.abort();
+  await settle(40);
+  await new Promise((resolve) => setTimeout(resolve, 300)); // passa a espera de 200 ms entre tentativas
+  fake.start!.emit("close", 137);
+  const result = await pending;
+  assert.ok(kills >= 2, `kill repetido (${kills})`);
+  assert.ok(fake.calls.filter((c) => c[0] === "kill").every((c) => c[1] === CONTAINER_ID), "sempre o id desta execução");
+  // Estado desconhecido no motor, mas o contêiner foi REMOVIDO (confirmado): parada confirmada.
+  assert.deepEqual([result.status, result.stop, result.removal], ["cancelled", "confirmed", "confirmed"]);
+});
+
 
 test("M1: cancelado antes de existir contêiner → nada é criado; resultado natural antes do cancelamento é preservado", async (t) => {
   const natural = await loadRunnerWithFakeDocker(t, (child) => {
@@ -521,4 +549,12 @@ test("M1: cancelado antes de existir contêiner → nada é criado; resultado na
   assert.equal(done.status, "invalid-output");
   assert.equal(done.stop, "not-requested");
   assert.ok(!natural.fake.calls.some((c) => c[0] === "kill"));
+});
+
+test("M1 (revisão, achado 2): abort que chega DURANTE o spawn do `docker start` (antes do listener) ainda para o contêiner", async (t) => {
+  const controller = new AbortController();
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { killCloses: true, running: "false", onStartSpawn: () => controller.abort() });
+  const result = await runner.runInSandbox(cancelRequest(controller.signal));
+  assert.deepEqual(fake.calls.filter((c) => c[0] === "kill"), [["kill", CONTAINER_ID]]);
+  assert.deepEqual([result.status, result.stop], ["cancelled", "confirmed"]);
 });

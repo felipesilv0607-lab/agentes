@@ -86,10 +86,11 @@ export const MAX_STORED_EXECUTIONS = 128;
 export const LOCAL_APPROVER_ID = "local-user";
 /**
  * Prazo para CONFIRMAR uma parada pedida (M1/M3): o processo do laço precisa sair e a
- * rodada do sandbox precisa responder (o runner confere o motor em até 15 s + kill 15 s).
- * Sem confirmação, `failed` com `stop-unconfirmed`/`sandbox-stop-unconfirmed`.
+ * rodada do sandbox precisa responder. Pior caso do runner depois do abort (revisão M1,
+ * achado 5): guarda 15 s + estado 15 s + rm 15 s + conferência 15 s = 60 s; com margem, 90 s.
+ * Sem confirmação, `failed` com `stop-unconfirmed`/`sandbox-stop-unconfirmed` (e a fila trava).
  */
-export const STOP_CONFIRM_MS = 45_000;
+export const STOP_CONFIRM_MS = 90_000;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /** Portão da S20. O runtime usa sempre `S20_GATE` (fechado). */
@@ -111,9 +112,10 @@ export interface SandboxPort {
   readonly imageDigest: string;
   /**
    * `signal`: abortado quando a execução precisa parar (M1). Com `status: "cancelled"`, a
-   * porta informa se o motor CONFIRMOU a parada (`stop`); nunca presumida.
+   * porta informa se o motor CONFIRMOU a parada (`stop`); nunca presumida. `removal`
+   * `unconfirmed` = o contêiner pode continuar existindo (a fila trava; revisão M1, achado 4).
    */
-  run(argv: readonly string[], input: Buffer, limits: SandboxLimits, signal: AbortSignal): Promise<{ readonly status: SandboxRoundStatus; readonly exitCode: number | null; readonly stop: "not-requested" | "confirmed" | "unconfirmed" }>;
+  run(argv: readonly string[], input: Buffer, limits: SandboxLimits, signal: AbortSignal): Promise<{ readonly status: SandboxRoundStatus; readonly exitCode: number | null; readonly stop: "not-requested" | "confirmed" | "unconfirmed"; readonly removal?: "confirmed" | "unconfirmed" | "not-created" }>;
   removeOrphans(): Promise<number>;
 }
 
@@ -442,6 +444,11 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       outcome = null;
     }
     if (record.round === round) record.round = null;
+    // Contêiner possivelmente ainda existente: nada mais roda até intervenção (achado 4).
+    if (outcome?.removal === "unconfirmed" && !TERMINAL_STATES.has(record.state)) {
+      failUnconfirmed(record, "sandbox-stop-unconfirmed");
+      return { ok: false, data: "stopped" };
+    }
     if (record.stopping !== null || TERMINAL_STATES.has(record.state)) {
       // Parada pedida durante a rodada: só fecha se o motor CONFIRMOU (ou a rodada já tinha
       // terminado sozinha). Falha da porta ou parada não confirmada nunca vira "cancelada".

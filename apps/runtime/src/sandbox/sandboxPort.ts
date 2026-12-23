@@ -25,7 +25,7 @@ export function createDockerSandboxPort(options: DockerSandboxPortOptions): Sand
     imageDigest,
     async run(argv, input, limits, signal) {
       const result = await runInSandbox({ enabled: true, image: options.image, input, command: argv, limits, maxOutputBytes: options.maxOutputBytes, readLimits: options.readLimits, signal });
-      return { status: result.status, exitCode: result.agentExitCode, stop: result.stop };
+      return { status: result.status, exitCode: result.agentExitCode, stop: result.stop, removal: result.removal };
     },
     removeOrphans: () => removeOrphanSandboxes(),
   };
