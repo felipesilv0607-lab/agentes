@@ -26,8 +26,9 @@ import { fullyIsolated } from "../src/execution/loopProcess.ts";
 import type { LoopHandle } from "../src/execution/loopProcess.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
 import { CONTAINER_LAUNCHER_ISOLATION, createContainerLauncher, LOOP_CONTAINER_HOSTNAME } from "../src/sandbox/loopContainer.ts";
+import { SANDBOX_TEST_IMAGE } from "./fixtures/sandboxImage.ts";
 
-const IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f";
+const IMAGE = SANDBOX_TEST_IMAGE;
 const RUNTIME_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WIRE = ["test/fixtures/loopWire.ts", "src/execution/loopClient.ts"];
 
@@ -100,11 +101,12 @@ test("isolamento (§5): sem rede (com controle positivo), sem sinais ao host, se
     // No namespace do contêiner só existe o próprio processo (pid 1) e suas threads (ids
     // pequenos, alocados em sequência e limitados por --pids-limit); nenhum pid do host.
     const visible = report.pidsSinalizaveis as number[];
-    assert.equal(report.proprioPid, 1, "o laço é o processo inicial do próprio namespace");
+    // PID 1 é o supervisor `sh` (teto de vida fora do Node); o laço é um pid pequeno do MESMO namespace.
+    assert.ok((report.proprioPid as number) > 1 && (report.proprioPid as number) < 1000, `pid do laço: ${String(report.proprioPid)}`);
     assert.ok(visible.includes(1) && visible.every((pid) => pid < 1000) && !visible.includes(process.pid), `pids sinalizáveis: ${visible.join(",")}`);
     assert.equal(report.sinalProcessoDoTeste, "ESRCH", "o pid do processo de teste não existe para o laço");
     // Disco e descendentes.
-    for (const key of ["lerEtc", "escreverTmp", "escreverLoop", "spawn", "worker"]) assert.equal(report[key], "ERR_ACCESS_DENIED", `${key}: ${String(report[key])}`);
+    for (const key of ["lerEtc", "lerMountinfo", "lerProc1", "escreverTmp", "escreverLoop", "spawn", "worker"]) assert.equal(report[key], "ERR_ACCESS_DENIED", `${key}: ${String(report[key])}`);
     // Identidade: nada do host.
     const host = [userInfo().username, path.basename(homedir()), hostname(), homedir()].map((value) => value.toLowerCase());
     const text = JSON.stringify({ argv: report.argv, cwd: report.cwd, env: report.env, hostname: report.hostname }).toLowerCase();
@@ -138,6 +140,47 @@ test("cancelamento (§3): kill durante a execução → contêiner parado e remo
   await exited;
   assert.ok(exitedAt > 0);
   assert.equal(loopContainers(), "", "nada sobra quando o fim é informado");
+});
+
+test("revisão de processos M1: kill IMEDIATO (durante a criação) → o fim só vem com o contêiner removido; nada sobra depois", async () => {
+  const launcher = await createContainerLauncher({ image: IMAGE, root: RUNTIME_ROOT, program: "test/fixtures/loopHang.ts", modules: WIRE });
+  for (let i = 0; i < 3; i += 1) {
+    const handle = launcher.launch();
+    const { exited } = collect(handle);
+    handle.send({ type: "start", executionId: `exec_${"c".repeat(32)}`, bindingHash: "c".repeat(64) });
+    handle.kill();
+    await exited;
+    assert.equal(loopContainers(), "", `tentativa ${i}: nenhum contêiner quando o fim é informado`);
+  }
+  // O motor poderia concluir uma criação atrasada: confere de novo depois de um intervalo.
+  await new Promise((resolve) => setTimeout(resolve, 5_000));
+  assert.equal(loopContainers(), "", "nenhum contêiner 'Created' sobrando");
+});
+
+test("revisão de processos M2: laço que nunca termina e ninguém para → o teto de vida (PID 1 supervisor, fora do Node) o derruba e o --rm remove", async () => {
+  const launcher = await createContainerLauncher({ image: IMAGE, root: RUNTIME_ROOT, program: "test/fixtures/loopHang.ts", modules: WIRE, lifetimeSeconds: 4 });
+  const handle = launcher.launch();
+  const { lines, exited } = collect(handle);
+  handle.send({ type: "start", executionId: `exec_${"d".repeat(32)}`, bindingHash: "d".repeat(64) });
+  assert.ok(await until(() => lines.length > 0, 60_000), "laço em execução");
+  const started = Date.now();
+  const code = await exited; // sem kill(): só o teto encerra
+  assert.ok(Date.now() - started < 30_000, "encerrado pelo teto");
+  assert.equal(code, 137, "SIGKILL do teto");
+  assert.equal(loopContainers(), "", "removido");
+});
+
+test("revisão de processos M2 (adversário): laço que tenta matar TODO pid visível (inclusive o supervisor) não escapa do teto", async () => {
+  const launcher = await createContainerLauncher({ image: IMAGE, root: RUNTIME_ROOT, program: "test/fixtures/loopKillAll.ts", modules: WIRE, lifetimeSeconds: 5 });
+  const handle = launcher.launch();
+  const { lines, exited } = collect(handle);
+  handle.send({ type: "start", executionId: `exec_${"e".repeat(32)}`, bindingHash: "e".repeat(64) });
+  assert.ok(await until(() => lines.length > 0, 60_000), "laço em execução");
+  const started = Date.now();
+  const code = await exited;
+  assert.ok(Date.now() - started < 30_000, "o supervisor sobreviveu e aplicou o teto");
+  assert.equal(code, 137);
+  assert.equal(loopContainers(), "", "removido");
 });
 
 test("ponta a ponta (portão aberto SÓ neste teste): Coordinator aceita o lançador isolado e completa com ferramenta pelo motor", async () => {

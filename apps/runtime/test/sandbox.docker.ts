@@ -29,7 +29,8 @@ import type { SandboxLimits, SandboxResult } from "../src/sandbox/dockerRunner.t
 import { writeTar } from "../src/sandbox/tar.ts";
 
 /** node:24-alpine (Node 24.24.0, BusyBox 1.38.0), digest do índice multiplataforma registrado em 2026-12-17. */
-export const SANDBOX_TEST_IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f";
+import { SANDBOX_TEST_IMAGE } from "./fixtures/sandboxImage.ts";
+export { SANDBOX_TEST_IMAGE };
 
 const READ_LIMITS = { maxEntries: 200, maxFileBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024 };
 const SMALL: SandboxLimits = { cpus: 1, memoryMiB: 256, pids: 64, timeoutSeconds: 20, workspaceMiB: 64 };

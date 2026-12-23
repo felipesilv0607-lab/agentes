@@ -21,6 +21,8 @@ handle.onLine((line) => process.stdout.write(`linha:${line}\n`));
 handle.send({ type: "start", executionId: `exec_${"9".repeat(32)}`, bindingHash: "9".repeat(64) });
 setTimeout(() => {
   process.stdout.write("runtime-vivo\n");
+  // Espera o fim CONFIRMADO (contêiner removido e preparo apagado); prazo de reserva.
+  handle.onExit(() => process.exit(0));
   handle.kill();
-  setTimeout(() => process.exit(0), 3000).unref();
+  setTimeout(() => process.exit(0), 20_000).unref();
 }, 3000);

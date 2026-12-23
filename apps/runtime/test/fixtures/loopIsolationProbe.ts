@@ -28,6 +28,9 @@ const connect = (host: string, port: number) =>
     socket.on("error", reject);
   });
 await attempt("lerEtc", () => fs.readFileSync("/etc/passwd"));
+// O mountinfo do contêiner mostra o caminho de ORIGEM no host (nome da conta): só o --permission impede.
+await attempt("lerMountinfo", () => fs.readFileSync("/proc/self/mountinfo"));
+await attempt("lerProc1", () => fs.readFileSync("/proc/1/cmdline"));
 await attempt("escreverTmp", () => fs.writeFileSync("/tmp/x", "x"));
 await attempt("escreverLoop", () => fs.writeFileSync("/loop/x", "x"));
 await attempt("spawn", () => cp.spawnSync("/bin/sh", ["-c", "true"]));
