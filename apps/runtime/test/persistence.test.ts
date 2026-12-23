@@ -6,7 +6,8 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -218,7 +219,7 @@ test("atomicidade: falha na gravação ou no COMMIT desfaz a memória e responde
     const conversations = createConversationStore();
     const events = createInMemoryEventStore({ maxEvents: 100, planningReserve: 50 });
     const unitOfWork = createUnitOfWork({ journal, writeDiagnostic: () => {} });
-    const { staged } = conversations.stageCreate({ id: "conv_00000000000000000000000001", title: "x", createdAt: "2026-12-23T12:00:00.000Z" });
+    const { staged } = conversations.stageCreate({ id: "conv_00000000000000000000000001", title: "x", createdAt: "2026-12-23T12:00:00Z" });
     const batch = events.stageBatch([validEvent({ source: "agentes://runtime/planning" })]);
     assert.ok(batch.ok);
     assert.throws(() => unitOfWork.commit([staged, batch.staged], () => {}, () => assert.fail("não notifica")), (error: unknown) => error instanceof ChatError && error.status === 503, name);
@@ -250,17 +251,30 @@ test("Event Store: falha de gravação em `append` recusa o evento, não o torna
 });
 
 test("reidratação recusa dados incoerentes: sequência, status divergente, capacidade e conversas", (t) => {
-  const stored = (sequence: number, status: "accepted" | "pending", overrides: Record<string, unknown> = {}): StoredEvent => ({ sequence, recordedAt: "2026-12-23T12:00:00.000Z", status, event: validEvent(overrides) as unknown as StoredEvent["event"] });
+  const stored = (sequence: number, status: "accepted" | "pending", overrides: Record<string, unknown> = {}): StoredEvent => ({ sequence, recordedAt: "2026-12-23T12:00:00Z", status, event: validEvent(overrides) as unknown as StoredEvent["event"] });
   assert.throws(() => createInMemoryEventStore({ maxEvents: 10, initial: [{ stored: stored(2, "accepted"), origin: "append" }] }), RangeError);
   assert.throws(() => createInMemoryEventStore({ maxEvents: 10, initial: [{ stored: stored(1, "pending"), origin: "append" }] }), RangeError);
   assert.throws(() => createInMemoryEventStore({ maxEvents: 0, initial: [{ stored: stored(1, "accepted"), origin: "append" }] }), RangeError);
   assert.throws(() => createInMemoryEventStore({ maxEvents: 10, initial: [{ stored: stored(1, "accepted", { event_type: 7 }), origin: "append" }] }));
-  const dto = { schemaVersion: "1.0" as const, id: "conv_00000000000000000000000001", title: null, createdAt: "2026-12-23T12:00:00.000Z", updatedAt: "2026-12-23T12:00:00.000Z", messageCount: 2, lastTaskId: null };
-  const message = (seq: number) => ({ schemaVersion: "1.0" as const, id: `msg_${seq}`, conversationId: dto.id, seq, author: "user" as const, text: "x", createdAt: dto.createdAt, taskId: null });
+  const dto = { schemaVersion: "1.0" as const, id: "conv_11111111-1111-4111-8111-111111111111", title: null, createdAt: "2026-12-23T12:00:00Z", updatedAt: "2026-12-23T12:00:00Z", messageCount: 2, lastTaskId: null };
+  const message = (seq: number) => ({ schemaVersion: "1.0" as const, id: `msg_22222222-2222-4222-8222-22222222222${seq}`, conversationId: dto.id, seq, author: "user" as const, text: "x", createdAt: dto.createdAt, taskId: null });
   assert.throws(() => createConversationStore({ conversations: [dto], messages: [message(1)] }), RangeError, "messageCount diverge");
   assert.throws(() => createConversationStore({ conversations: [dto], messages: [message(1), message(3)] }), RangeError, "seq com lacuna");
   assert.throws(() => createConversationStore({ conversations: [], messages: [message(1)] }), RangeError, "conversa inexistente");
   assert.equal(createConversationStore({ conversations: [dto], messages: [message(1), message(2)] }).messages(dto.id).length, 2);
+  // Achado 3 (revisão adversarial de 2026-12-23): o que a escrita recusaria também é recusado na leitura.
+  const one = { ...dto, messageCount: 1 };
+  for (const [label, conversation, messages] of [
+    ["id fora do padrão", { ...one, id: "../../conv;DROP" }, []],
+    ["data inválida", { ...one, createdAt: "ontem" }, [message(1)]],
+    ["chave extra (__proto__)", JSON.parse(`{"__proto__":{"isAdmin":true},${JSON.stringify(one).slice(1)}`), [message(1)]],
+    ["chave extra", { ...one, injetado: "<img src=x onerror=alert(1)>" }, [message(1)]],
+    ["autor inválido", one, [{ ...message(1), author: "system-root" }]],
+    ["taskId objeto", one, [{ ...message(1), taskId: {} }]],
+    ["id de mensagem repetido", dto, [message(1), { ...message(1), seq: 2 }]],
+  ] as const) {
+    assert.throws(() => createConversationStore({ conversations: [conversation as never], messages: messages as never }), RangeError, label);
+  }
   void t;
 });
 
@@ -331,4 +345,106 @@ test("restauração recusa backup corrompido, manifesto adulterado ou ausente, s
   writeFileSync(noManifest, readFileSync(backup));
   assert.throws(() => restoreDatabase(noManifest, target), (error: unknown) => error instanceof JournalError && error.code === "manifest-missing-or-invalid");
   assert.equal(existsSync(path.join(target, JOURNAL_FILE)), false, "nenhuma restauração parcial");
+});
+
+/** Grava operações forjadas com a cadeia RECALCULADA (atacante com acesso de escrita ao arquivo). */
+function forge(dir: string, ops: readonly unknown[]): void {
+  const journal = openJournal(dir);
+  try {
+    journal.commit(ops as never, () => {});
+  } finally {
+    journal.close();
+  }
+}
+
+test("achado 3: cadeia recalculada com dados que a escrita recusaria → inicialização recusada", async (t) => {
+  const validConv = { schemaVersion: "1.0", id: "conv_33333333-3333-4333-8333-333333333333", title: null, createdAt: "2026-12-23T12:00:00Z", updatedAt: "2026-12-23T12:00:00Z", messageCount: 0, lastTaskId: null };
+  const forged: Array<[string, unknown[]]> = [
+    ["conversa com id inválido", [{ op: "conversation", dto: { ...validConv, id: "../../conv;DROP" } }]],
+    ["conversa com chave extra", [{ op: "conversation", dto: { ...validConv, injetado: "<img>" } }]],
+    ["idempotência eterna", [{ op: "idempotency", key: "POST /api/conversations\u000044444444-4444-4444-8444-444444444444", hash: "a".repeat(64), response: {}, expiresAt: Number.MAX_SAFE_INTEGER }]],
+    ["idempotência gigante", [{ op: "idempotency", key: "POST /api/conversations\u000044444444-4444-4444-8444-444444444444", hash: "a".repeat(64), response: "x".repeat(200 * 1024), expiresAt: clock + 60_000 }]],
+    ["tarefa sem conversa", [{ op: "task", record: { id: "task_55555555-5555-4555-8555-555555555555", conversationId: validConv.id, state: "planned", version: -5, createdAt: "x", endedAt: null, titleRef: "x", children: [], assignments: [], plan: {} } }]],
+    ["operação desconhecida", [{ op: "exec", cmd: "x" }]],
+  ];
+  for (const [label, ops] of forged) {
+    const dir = tempDir(t);
+    if (label === "operação desconhecida") {
+      // `parseOp` recusa já na leitura da cadeia.
+      forge(dir, ops);
+      await assert.rejects(start(dir), (error: unknown) => error instanceof JournalError && error.code === "payload-invalid", label);
+      continue;
+    }
+    forge(dir, ops);
+    await assert.rejects(start(dir), RangeError, label);
+  }
+  // Controle positivo: a conversa válida forjada do mesmo jeito é aceita.
+  const ok = tempDir(t);
+  forge(ok, [{ op: "conversation", dto: validConv }]);
+  const runtime = await start(ok);
+  assert.equal(JSON.parse((await get(runtime.port, "/api/conversations")).body).items.length, 1);
+  await runtime.close();
+});
+
+test("achado 1 (Alta): WAL/SHM órfãos no destino recusam restauração e abertura", async (t) => {
+  const dir = tempDir(t);
+  const runtime = await start(dir);
+  await populate(runtime.port);
+  await runtime.close();
+  const backup = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  backupDatabase(dir, backup);
+  for (const suffix of ["-wal", "-shm"]) {
+    const target = tempDir(t);
+    writeFileSync(path.join(target, `${JOURNAL_FILE}${suffix}`), "atacante");
+    assert.throws(() => restoreDatabase(backup, target), (error: unknown) => error instanceof JournalError && error.code === "orphan-wal", suffix);
+    assert.throws(() => openJournal(target), (error: unknown) => error instanceof JournalError && error.code === "orphan-wal", suffix);
+    assert.equal(existsSync(path.join(target, JOURNAL_FILE)), false);
+  }
+});
+
+test("achado 2: diretório de dados por junção, \\\\?\\, UNC ou dentro da raiz proibida é recusado antes de criar algo", (t) => {
+  const fakeRepo = tempDir(t, "agentes-fake-repo-");
+  const outside = tempDir(t, "agentes-out-");
+  const junction = path.join(outside, "j");
+  symlinkSync(fakeRepo, junction, "junction");
+  const viaJunction = path.join(junction, "dados");
+  assert.throws(() => openJournal(viaJunction, { forbiddenRoot: fakeRepo }), (error: unknown) => error instanceof JournalError && error.code === "data-dir-inside-repository");
+  assert.equal(existsSync(path.join(fakeRepo, "dados")), false, "nada criado dentro da raiz proibida");
+  assert.throws(() => openJournal(path.join(fakeRepo, "x"), { forbiddenRoot: fakeRepo }), JournalError);
+  for (const raw of ["\\\\?\\C:\\dados", "\\\\localhost\\C$\\dados", "\\\\.\\C:\\dados", "//server/share"]) {
+    assert.throws(() => loadConfig({ AGENTES_RUNTIME_TOKEN: TEST_TOKEN, AGENTES_RUNTIME_DATA_DIR: raw }), ConfigError, raw);
+  }
+  // Destino de backup dentro da raiz proibida e backup de diretório sem banco.
+  const dir = tempDir(t);
+  openJournal(dir).close();
+  assert.throws(() => backupDatabase(dir, path.join(fakeRepo, "b.sqlite"), { forbiddenRoot: fakeRepo }), (error: unknown) => error instanceof JournalError && error.code === "backup-inside-repository");
+  assert.throws(() => backupDatabase(tempDir(t), path.join(outside, "b.sqlite")), (error: unknown) => error instanceof JournalError && error.code === "database-missing");
+});
+
+test("ROLLBACK real do SQLite: exceção dentro da transação não grava a linha", (t) => {
+  const dir = tempDir(t);
+  const journal = openJournal(dir);
+  journal.commit([{ op: "conversation", dto: { schemaVersion: "1.0", id: "conv_66666666-6666-4666-8666-666666666666", title: null, createdAt: "2026-12-23T12:00:00Z", updatedAt: "2026-12-23T12:00:00Z", messageCount: 0, lastTaskId: null } }], () => {});
+  const head = journal.head();
+  assert.throws(() => journal.commit([{ op: "conversation", dto: {} as never }], () => { throw new Error("falha na publicação"); }), /falha na publicação/);
+  assert.deepEqual(journal.head(), head);
+  journal.close();
+  const reopened = openJournal(dir);
+  t.after(() => reopened.close());
+  assert.deepEqual([reopened.head(), reopened.ops.length], [head, 1]);
+});
+
+test("bloqueio exclusivo entre PROCESSOS reais", async (t) => {
+  const dir = tempDir(t);
+  const url = new URL("../src/storage/journal.ts", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `const { openJournal } = await import(${JSON.stringify(url)}); openJournal(${JSON.stringify(dir)}); console.log("pronto"); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => child.kill());
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.on("data", (chunk: Buffer) => (chunk.toString().includes("pronto") ? resolve() : undefined));
+    child.on("exit", () => reject(new Error("filho saiu")));
+  });
+  assert.throws(() => openJournal(dir), (error: unknown) => error instanceof JournalError && error.code === "database-locked-or-unavailable");
+  child.kill();
+  await new Promise((resolve) => child.on("exit", resolve));
+  openJournal(dir).close();
 });

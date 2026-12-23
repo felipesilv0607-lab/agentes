@@ -8,11 +8,14 @@
 
 import { createHash } from "node:crypto";
 import { cloneJson } from "../../../../packages/contracts/src/index.ts";
+import { isIdempotencyKey } from "../../../../packages/contracts/src/chat.ts";
 import { ChatError } from "../storage/unitOfWork.ts";
 import type { StagedChange } from "../storage/unitOfWork.ts";
 
 export const IDEMPOTENCY_TTL_MS = 15 * 60 * 1000;
 export const MAX_IDEMPOTENCY_ENTRIES = 1000;
+/** Teto da resposta reidratada (a maior resposta 2xx do chat tem duas mensagens de até 16 KiB). */
+export const MAX_IDEMPOTENCY_RESPONSE_BYTES = 128 * 1024;
 
 interface Entry {
   readonly hash: string;
@@ -57,7 +60,20 @@ export function createIdempotencyStore(seed?: { readonly entries: readonly Idemp
   if (seed) {
     const loaded = new Map<string, Entry>();
     for (const entry of seed.entries) {
-      if (typeof entry.key !== "string" || typeof entry.hash !== "string" || !Number.isSafeInteger(entry.expiresAt)) throw new RangeError("journal: idempotência persistida malformada");
+      // Revisão adversarial de 2026-12-23 (achado 3): chave `rota\0UUID`, hash SHA-256, validade
+      // no máximo um TTL à frente (nunca "eterna") e resposta limitada em bytes.
+      const [scope, key, extra] = typeof entry.key === "string" ? entry.key.split("\u0000") : [];
+      const responseBytes = (() => {
+        try {
+          return Buffer.byteLength(JSON.stringify(entry.response) ?? "", "utf8");
+        } catch {
+          return MAX_IDEMPOTENCY_RESPONSE_BYTES + 1; // não serializável → recusa
+        }
+      })();
+      if (typeof scope !== "string" || scope.length === 0 || scope.length > 512 || !isIdempotencyKey(key) || extra !== undefined || typeof entry.hash !== "string" || !/^[0-9a-f]{64}$/.test(entry.hash)
+        || !Number.isSafeInteger(entry.expiresAt) || entry.expiresAt > seed.nowMs + IDEMPOTENCY_TTL_MS || responseBytes > MAX_IDEMPOTENCY_RESPONSE_BYTES) {
+        throw new RangeError("journal: idempotência persistida malformada");
+      }
       if (entry.expiresAt > seed.nowMs) loaded.set(entry.key, Object.freeze({ hash: entry.hash, response: Object.freeze(cloneJson(entry.response)), expiresAt: entry.expiresAt }));
     }
     if (loaded.size > MAX_IDEMPOTENCY_ENTRIES) throw new RangeError("journal: idempotência persistida acima do limite");

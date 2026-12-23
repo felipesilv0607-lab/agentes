@@ -6,7 +6,7 @@
  * Cópia na escrita.
  */
 
-import { CHAT_SCHEMA_VERSION } from "../../../../packages/contracts/src/chat.ts";
+import { CHAT_SCHEMA_VERSION, isChatId, isConversationId, isTaskId, parsePlanDto, parseTaskDto } from "../../../../packages/contracts/src/chat.ts";
 import type { PlanDto, TaskDto } from "../../../../packages/contracts/src/chat.ts";
 import { ChatError } from "../storage/unitOfWork.ts";
 import type { StagedChange } from "../storage/unitOfWork.ts";
@@ -89,16 +89,50 @@ const deepFreeze = <T>(value: T): T => {
   return value;
 };
 
+/** Estado reidratado do journal (Bloco 7). */
+export interface PlanSeed {
+  readonly records: readonly TaskRecord[];
+  /** Agentes do catálogo (validação do plano e das atribuições). */
+  readonly knownAgentIds: readonly string[];
+  /** Conversas reidratadas: tarefa de conversa inexistente é recusada. */
+  readonly conversationIds: ReadonlySet<string>;
+}
+
+const hasExactKeys = (value: unknown, keys: readonly string[]): boolean =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+const isTimestamp = (value: unknown): boolean => typeof value === "string" && value.length <= 40 && !Number.isNaN(Date.parse(value));
+const isVersion = (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= 1;
+
 /**
- * Estado reidratado do journal (Bloco 7): última versão de cada tarefa. Confere a
- * invariante da projeção (seção 9.2) e a coerência da conversa; divergência → a
- * inicialização falha.
+ * Mesmas regras da escrita (revisão adversarial de 2026-12-23, achado 3): chaves
+ * exatas, ids pelo contrato, `TaskDto` e `PlanDto` pelos validadores do contrato,
+ * filhas e atribuições com estados e versões válidos, agente do catálogo, conversa
+ * existente, `titleRef` da própria conversa e invariante da projeção.
  */
-function seedState(records: readonly TaskRecord[]): State {
+function validRecord(record: TaskRecord, seed: PlanSeed): boolean {
+  if (!hasExactKeys(record, ["id", "conversationId", "state", "version", "createdAt", "endedAt", "titleRef", "children", "assignments", "plan"])) return false;
+  if (!isTaskId(record.id) || !isConversationId(record.conversationId) || !seed.conversationIds.has(record.conversationId)) return false;
+  if (typeof record.titleRef !== "string" || !record.titleRef.startsWith(`agentes://conversations/${record.conversationId}/messages/`)) return false;
+  if (!Array.isArray(record.children) || !Array.isArray(record.assignments)) return false;
+  const childOk = (child: ChildRecord): boolean => hasExactKeys(child, ["taskId", "state", "version"]) && isTaskId(child.taskId) && (child.state === "planned" || child.state === "cancelled") && isVersion(child.version);
+  const assignmentOk = (a: AssignmentRecord): boolean =>
+    hasExactKeys(a, ["id", "taskId", "agentId", "role", "assignedAt", "state", "version"]) && isChatId("assignment", a.id) && isTaskId(a.taskId) && seed.knownAgentIds.includes(a.agentId)
+    && typeof a.role === "string" && a.role.length <= 64 && isTimestamp(a.assignedAt) && (a.state === "proposed" || a.state === "cancelled") && isVersion(a.version);
+  if (!record.children.every(childOk) || !record.assignments.every(assignmentOk)) return false;
+  try {
+    parsePlanDto(record.plan, seed.knownAgentIds);
+    parseTaskDto(taskDto(record), seed.knownAgentIds);
+  } catch {
+    return false;
+  }
+  return projectionIsConsistent(record);
+}
+
+function seedState(seed: PlanSeed): State {
   const tasks = new Map<string, TaskRecord>();
   const byConversation = new Map<string, string[]>();
-  for (const record of records) {
-    if (typeof record.id !== "string" || typeof record.conversationId !== "string" || tasks.has(record.id) || !projectionIsConsistent(record)) {
+  for (const record of seed.records) {
+    if (tasks.has(record.id) || !validRecord(record, seed)) {
       throw new RangeError("journal: tarefas persistidas inconsistentes");
     }
     tasks.set(record.id, deepFreeze(structuredClone(record)));
@@ -107,7 +141,7 @@ function seedState(records: readonly TaskRecord[]): State {
   return Object.freeze({ tasks, byConversation: new Map([...byConversation].map(([id, list]) => [id, Object.freeze(list)])) });
 }
 
-export function createPlanRepository(seed?: readonly TaskRecord[]): PlanRepository {
+export function createPlanRepository(seed?: PlanSeed): PlanRepository {
   let state: State = seed ? seedState(seed) : Object.freeze({ tasks: new Map(), byConversation: new Map() });
   let rev = 0;
 

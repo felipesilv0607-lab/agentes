@@ -159,7 +159,8 @@ export function createEventStoreObservingRegister(options: EventStoreOptions, on
   // divergência (sequência, contrato, status) impede a inicialização.
   for (const [index, item] of (options.initial ?? []).entries()) {
     const stored = item.stored;
-    if (stored.sequence !== index + 1 || (stored.status !== "accepted" && stored.status !== "pending") || typeof stored.recordedAt !== "string") {
+    const keys = stored && typeof stored === "object" ? Object.keys(stored) : [];
+    if (keys.length !== 4 || stored.sequence !== index + 1 || (stored.status !== "accepted" && stored.status !== "pending") || typeof stored.recordedAt !== "string" || !!Number.isNaN(Date.parse(stored.recordedAt))) {
       throw new RangeError("journal: evento persistido fora de ordem ou malformado");
     }
     validateEventEnvelope(stored.event);

@@ -23,7 +23,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -133,12 +133,49 @@ function assertPlainFileOrAbsent(file: string): boolean {
   return true;
 }
 
-/** Diretório de dados: criado (0700 no POSIX) se faltar; link ou não diretório → recusa. */
-export function prepareDataDir(dir: string): void {
-  if (!path.isAbsolute(dir)) throw new JournalError("data-dir-not-absolute");
+/** UNC, `\\?\`, `\\.\` e `//`: recusados (revisão adversarial de 2026-12-23, achado 2). */
+export const isDevicePathOrUnc = (value: string): boolean => /^[\\/]{2}/.test(value);
+
+/**
+ * `child` (já existente) fica dentro de `root`? Comparação pelo caminho REAL
+ * (`realpathSync.native`: resolve junções, links e nomes curtos 8.3), sem caixa no
+ * Windows. A comparação só textual aceitava junção num diretório pai, `\\?\`, UNC e 8.3.
+ */
+export function isInsideRoot(child: string, root: string): boolean {
+  const fold = (value: string): string => (process.platform === "win32" ? value.toLowerCase() : value);
+  // Caminho que ainda não existe: resolve o ancestral existente mais próximo e acrescenta o resto,
+  // para decidir ANTES de criar qualquer diretório (nada é criado dentro do repositório).
+  const real = (value: string): string => {
+    let existing = path.resolve(value);
+    const rest: string[] = [];
+    for (;;) {
+      try {
+        return fold(path.join(realpathSync.native(existing), ...rest));
+      } catch {
+        const parent = path.dirname(existing);
+        if (parent === existing) throw new JournalError("path-unresolvable");
+        rest.unshift(path.basename(existing));
+        existing = parent;
+      }
+    }
+  };
+  const relative = path.relative(real(root), real(child));
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/**
+ * Diretório de dados: criado (0700 no POSIX) se faltar; link ou não diretório → recusa;
+ * com `forbiddenRoot`, o caminho REAL não pode ficar dentro dele (o banco guarda o texto
+ * das conversas e não pode ser legível por agentes nem ir para um commit).
+ */
+export function prepareDataDir(dir: string, forbiddenRoot?: string): void {
+  if (!path.isAbsolute(dir) || isDevicePathOrUnc(dir)) throw new JournalError("data-dir-not-absolute");
+  if (forbiddenRoot !== undefined && isInsideRoot(dir, forbiddenRoot)) throw new JournalError("data-dir-inside-repository");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stats = lstatSync(dir);
   if (stats.isSymbolicLink() || !stats.isDirectory()) throw new JournalError("data-dir-not-a-directory");
+  // Conferência repetida depois de criar (troca de um ancestral por junção no intervalo).
+  if (forbiddenRoot !== undefined && isInsideRoot(dir, forbiddenRoot)) throw new JournalError("data-dir-inside-repository");
 }
 
 function openDatabase(file: string, readOnly: boolean): DatabaseSync {
@@ -249,14 +286,18 @@ function readChain(db: DatabaseSync): { ops: JournalOp[]; head: JournalHead } {
 
 export interface OpenJournalOptions {
   now?: () => Date;
+  /** Raiz do repositório: diretório de dados ou destino de backup dentro dela (caminho real) → recusa. */
+  forbiddenRoot?: string;
 }
 
 /** Abre (ou cria) o journal em `<dataDir>/runtime.sqlite`, conferindo esquema, integridade e cadeia. */
 export function openJournal(dataDir: string, options: OpenJournalOptions = {}): Journal {
   const now = options.now ?? (() => new Date());
-  prepareDataDir(dataDir);
+  prepareDataDir(dataDir, options.forbiddenRoot);
   const file = path.join(dataDir, JOURNAL_FILE);
-  assertPlainFileOrAbsent(file);
+  // Revisão adversarial de 2026-12-23 (achado 1): WAL/SHM sem banco seriam reproduzidos pelo
+  // SQLite num banco novo (o WAL não identifica o banco) → recusa.
+  if (!assertPlainFileOrAbsent(file) && (existsSync(`${file}-wal`) || existsSync(`${file}-shm`))) throw new JournalError("orphan-wal");
   const db = openDatabase(file, false);
   let head: JournalHead;
   let ops: JournalOp[];
@@ -390,9 +431,18 @@ export const manifestPathFor = (backupFile: string): string => `${backupFile}.ma
  */
 export function backupDatabase(dataDir: string, destFile: string, options: OpenJournalOptions = {}): BackupManifest {
   const now = options.now ?? (() => new Date());
-  if (!path.isAbsolute(destFile)) throw new JournalError("backup-path-not-absolute");
+  if (!path.isAbsolute(destFile) || isDevicePathOrUnc(destFile)) throw new JournalError("backup-path-not-absolute");
   if (existsSync(destFile) || existsSync(manifestPathFor(destFile))) throw new JournalError("backup-exists");
-  const journal = openJournal(dataDir, { now });
+  try {
+    lstatSync(destFile);
+    throw new JournalError("backup-exists"); // link pendente: existsSync não vê
+  } catch (error) {
+    if (error instanceof JournalError) throw error;
+  }
+  if (options.forbiddenRoot !== undefined && isInsideRoot(path.dirname(destFile), options.forbiddenRoot)) throw new JournalError("backup-inside-repository");
+  // Backup de diretório sem banco não cria um banco vazio.
+  if (!assertPlainFileOrAbsent(path.join(dataDir, JOURNAL_FILE))) throw new JournalError("database-missing");
+  const journal = openJournal(dataDir, { now, ...(options.forbiddenRoot === undefined ? {} : { forbiddenRoot: options.forbiddenRoot }) });
   const head = journal.head();
   journal.close();
   const source = openDatabase(path.join(dataDir, JOURNAL_FILE), false);
@@ -453,32 +503,46 @@ export interface RestoreResult {
  * `replace: true`, e o anterior é PRESERVADO com sufixo `.replaced-<data>` (nunca
  * apagado). Qualquer divergência → nada muda.
  */
-export function restoreDatabase(backupFile: string, dataDir: string, options: { replace?: boolean; now?: () => Date } = {}): RestoreResult {
+export function restoreDatabase(backupFile: string, dataDir: string, options: { replace?: boolean; now?: () => Date; forbiddenRoot?: string } = {}): RestoreResult {
   const now = options.now ?? (() => new Date());
   const manifest = readManifest(backupFile);
   if (!assertPlainFileOrAbsent(backupFile)) throw new JournalError("backup-missing");
-  const bytes = readFileSync(backupFile);
-  if (bytes.length !== manifest.bytes || sha256(bytes) !== manifest.sha256) throw new JournalError("backup-checksum-mismatch");
   if (manifest.schemaVersion > SCHEMA_VERSION) throw new JournalError("schema-newer-or-unknown");
-  const verified = verifyDatabase(backupFile);
-  if (verified.head.seq !== manifest.headSeq || verified.head.hash !== manifest.headHash) throw new JournalError("backup-head-mismatch");
 
-  prepareDataDir(dataDir);
+  prepareDataDir(dataDir, options.forbiddenRoot);
   const target = path.join(dataDir, JOURNAL_FILE);
   const exists = assertPlainFileOrAbsent(target);
   if (exists && options.replace !== true) throw new JournalError("target-exists");
+  // Achado 1 (Alta): WAL/SHM órfãos seriam reproduzidos sobre o banco restaurado.
+  if (!exists && (existsSync(`${target}-wal`) || existsSync(`${target}-shm`))) throw new JournalError("orphan-wal");
+  // Achado 4 (TOCTOU): toda a verificação é feita na CÓPIA que será usada, não no original.
   const temp = path.join(dataDir, `.restore-${randomBytes(8).toString("hex")}.sqlite`);
   copyFileSync(backupFile, temp, 1 /* COPYFILE_EXCL */);
-  const copied = readFileSync(temp);
-  if (sha256(copied) !== manifest.sha256) throw new JournalError("restore-copy-mismatch");
+  try {
+    const copied = readFileSync(temp);
+    if (copied.length !== manifest.bytes || sha256(copied) !== manifest.sha256) throw new JournalError("backup-checksum-mismatch");
+    const verified = verifyDatabase(temp);
+    if (verified.head.seq !== manifest.headSeq || verified.head.hash !== manifest.headHash) throw new JournalError("backup-head-mismatch");
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
   let preserved: string | null = null;
   if (exists) {
     // Conferir que o banco atual não está em uso (bloqueio exclusivo) antes de mexer nele.
-    openDatabase(target, false).close();
+    try {
+      openDatabase(target, false).close();
+    } catch (error) {
+      unlinkSync(temp);
+      throw error;
+    }
     preserved = `${target}.replaced-${now().toISOString().replace(/[:.]/g, "-")}`;
     renameSync(target, preserved);
     for (const suffix of ["-wal", "-shm"]) if (existsSync(`${target}${suffix}`)) renameSync(`${target}${suffix}`, `${preserved}${suffix}`);
   }
   renameSync(temp, target);
+  // Conferência final: o banco que o runtime vai abrir tem a cabeça do manifesto.
+  const reopened = verifyDatabase(target);
+  if (reopened.head.seq !== manifest.headSeq || reopened.head.hash !== manifest.headHash) throw new JournalError("restored-head-mismatch");
   return Object.freeze({ manifest, preserved });
 }

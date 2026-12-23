@@ -92,7 +92,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   }
   // Bloco 7 (ADR 0007, proposta): journal aberto e conferido ANTES de qualquer rota; cadeia,
   // esquema ou dados inconsistentes impedem a inicialização (falha fechada).
-  const journal = config.dataDir === null ? null : openJournal(config.dataDir, { now });
+  const journal = config.dataDir === null ? null : openJournal(config.dataDir, { now, forbiddenRoot: config.repoRoot });
   let restored;
   let events: EventStore;
   try {
@@ -118,7 +118,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     try {
       conversations = createConversationStore(restored ? { conversations: restored.conversations, messages: restored.messages } : undefined);
       idempotency = createIdempotencyStore(restored ? { entries: restored.idempotency, nowMs: now().getTime() } : undefined);
-      plans = createPlanRepository(restored ? restored.tasks : undefined);
+      plans = createPlanRepository(restored ? { records: restored.tasks, knownAgentIds: catalog.ids, conversationIds: new Set(conversations.list().map((conversation) => conversation.id)) } : undefined);
     } catch (error) {
       journal?.close();
       throw error;

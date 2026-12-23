@@ -86,7 +86,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // backup/restauração sem sobrescrever (wx, COPYFILE_EXCL, renomeação; nunca apaga).
   "apps/runtime/src/storage/journal.ts": {
     "node:crypto": ["createHash", "randomBytes"],
-    "node:fs": ["copyFileSync", "existsSync", "lstatSync", "mkdirSync", "readFileSync", "renameSync", "writeFileSync"],
+    "node:fs": ["copyFileSync", "existsSync", "lstatSync", "mkdirSync", "readFileSync", "realpathSync", "renameSync", "unlinkSync", "writeFileSync"],
     "node:path": ["default:path"],
     "node:sqlite": ["DatabaseSync"],
   },

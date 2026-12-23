@@ -89,7 +89,9 @@ function parseToken(raw: string | undefined, name = "AGENTES_RUNTIME_TOKEN"): st
  */
 function parseDataDir(raw: string | undefined, repoRoot: string): string | null {
   if (raw === undefined || raw === "") return null;
-  if (raw.length > 512 || /[\u0000-\u001f\u007f]/.test(raw) || !path.isAbsolute(raw)) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR precisa ser um caminho absoluto válido");
+  // UNC, `\\?\` e `\\.\` recusados; a comparação pelo caminho real (junções, 8.3) é feita na
+  // abertura do journal, depois de o diretório existir (revisão adversarial de 2026-12-23).
+  if (raw.length > 512 || /[\u0000-\u001f\u007f]/.test(raw) || !path.isAbsolute(raw) || /^[\\/]{2}/.test(raw)) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR precisa ser um caminho absoluto válido");
   const resolved = path.resolve(raw);
   const fold = (value: string): string => (process.platform === "win32" ? value.toLowerCase() : value);
   const relative = path.relative(fold(path.resolve(repoRoot)), fold(resolved));

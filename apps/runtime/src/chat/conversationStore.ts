@@ -9,7 +9,7 @@
  * status ou ao snapshot público.
  */
 
-import { CHAT_SCHEMA_VERSION } from "../../../../packages/contracts/src/chat.ts";
+import { CHAT_SCHEMA_VERSION, parseConversationDto, parseMessageDto } from "../../../../packages/contracts/src/chat.ts";
 import type { ConversationDto, MessageAuthor, MessageDto } from "../../../../packages/contracts/src/chat.ts";
 import { ChatError } from "../storage/unitOfWork.ts";
 import type { StagedChange } from "../storage/unitOfWork.ts";
@@ -66,28 +66,41 @@ export interface ConversationSeed {
 }
 
 /**
- * Reconstrói o estado e confere as mesmas invariantes da escrita: conversa
- * existente, `seq` contíguo a partir de 1, `messageCount` igual ao número de
- * mensagens, limites de capacidade. Divergência → a inicialização falha.
+ * Reconstrói o estado pelos validadores do CONTRATO (os mesmos das respostas HTTP:
+ * chaves exatas, padrões de id, autores, datas, limites de texto) e confere as
+ * invariantes da escrita: conversa existente, `seq` contíguo a partir de 1, ids de
+ * mensagem únicos, `messageCount` igual ao número de mensagens, capacidade.
+ * Divergência → a inicialização falha (revisão adversarial de 2026-12-23, achado 3).
  */
 function seedState(seed: ConversationSeed): State {
   const invalid = (): never => {
     throw new RangeError("journal: conversas persistidas inconsistentes");
   };
+  const strict = <T>(parse: () => T): T => {
+    try {
+      return parse();
+    } catch {
+      return invalid();
+    }
+  };
   if (seed.conversations.length > MAX_CONVERSATIONS) invalid();
   const conversations = new Map<string, ConversationRecord>();
   const messages = new Map<string, MessageDto[]>();
+  const messageIds = new Set<string>();
   let textBytes = 0;
-  for (const dto of seed.conversations) {
-    if (dto.schemaVersion !== CHAT_SCHEMA_VERSION || typeof dto.id !== "string" || conversations.has(dto.id)) invalid();
-    conversations.set(dto.id, freeze({ dto: freeze({ ...dto }) }));
+  for (const raw of seed.conversations) {
+    const dto = strict(() => parseConversationDto(raw));
+    if (conversations.has(dto.id)) invalid();
+    conversations.set(dto.id, freeze({ dto: freeze(dto) }));
     messages.set(dto.id, []);
     textBytes += utf8Bytes(dto.title);
   }
-  for (const message of seed.messages) {
+  for (const raw of seed.messages) {
+    const message = strict(() => parseMessageDto(raw));
     const list = messages.get(message.conversationId);
-    if (!list || message.schemaVersion !== CHAT_SCHEMA_VERSION || message.seq !== list.length + 1 || typeof message.text !== "string") invalid();
-    list!.push(freeze({ ...message }));
+    if (!list || message.seq !== list.length + 1 || messageIds.has(message.id)) invalid();
+    messageIds.add(message.id);
+    list!.push(freeze(message));
     textBytes += utf8Bytes(message.text);
   }
   for (const [id, record] of conversations) {

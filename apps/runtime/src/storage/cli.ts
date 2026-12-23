@@ -10,6 +10,7 @@
  * Caminhos precisam ser absolutos.
  */
 
+import { DEFAULT_REPO_ROOT } from "../config.ts";
 import { backupDatabase, JournalError, restoreDatabase, verifyDatabase } from "./journal.ts";
 
 function run(args: readonly string[]): string {
@@ -23,11 +24,11 @@ function run(args: readonly string[]): string {
     return `ok: esquema ${result.schemaVersion}, ${result.rows} linhas, ${result.ops} operações, cabeça ${result.head.hash}`;
   }
   if (command === "backup" && rest.length === 0) {
-    const manifest = backupDatabase(absolute(first), absolute(second));
+    const manifest = backupDatabase(absolute(first), absolute(second), { forbiddenRoot: DEFAULT_REPO_ROOT });
     return `ok: backup com ${manifest.headSeq} linhas, sha256 ${manifest.sha256}, cabeça ${manifest.headHash}`;
   }
   if (command === "restore" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--replace"))) {
-    const result = restoreDatabase(absolute(first), absolute(second), { replace: rest[0] === "--replace" });
+    const result = restoreDatabase(absolute(first), absolute(second), { replace: rest[0] === "--replace", forbiddenRoot: DEFAULT_REPO_ROOT });
     return `ok: restaurado (${result.manifest.headSeq} linhas)${result.preserved ? "; banco anterior preservado com sufixo .replaced-*" : ""}`;
   }
   throw new JournalError("usage: verify <arquivo> | backup <dados> <destino> | restore <backup> <dados> [--replace]");
