@@ -62,21 +62,36 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
   }
 
   const terminal = dto !== undefined && TERMINAL_STATES.has(dto.state);
-  const canPrepare = task.state === "planned" && (dto === undefined || terminal);
+  // Parada não confirmada: processo ou contêiner podem estar vivos; o runtime recusa novas aprovações (F7).
+  const unconfirmed = dto !== undefined && (dto.reason === "stop-unconfirmed" || dto.reason === "sandbox-stop-unconfirmed");
+  const canPrepare = task.state === "planned" && (dto === undefined || terminal) && !unconfirmed;
+  // F6: só afirma o estado do portão que o runtime informou.
+  const gateText = dto === undefined ? "Portão da S20: estado ainda não informado pelo runtime" : dto.executionGate === "open" ? "Portão da S20 aberto pelo runtime" : "Portão da S20 FECHADO: nenhuma execução real nesta versão";
   return (
     <section className="execution-panel" aria-label="Execução controlada do plano">
       <header>
         <span className="eyebrow">Execução controlada (Bloco 5B)</span>
-        <span className="execution-gate"><Icon name="alert" size={14} /> Portão da S20 {dto?.executionGate === "open" ? "aberto" : "FECHADO"}: nenhuma execução real nesta versão</span>
+        <span className="execution-gate"><Icon name="alert" size={14} /> {gateText}</span>
       </header>
 
-      {dto !== undefined && (
-        <>
-          <p className="execution-state" role="status" aria-live="polite">
+      {/* Região viva SEMPRE montada (F9): o primeiro anúncio de estado é confiável. */}
+      <p className="execution-state" role="status" aria-live="polite">
+        {dto !== undefined && (
+          <>
             <strong className={`execution-state-${dto.state}`}>{EXECUTION_STATE_LABELS[dto.state]}</strong>
             {dto.reason !== null && <> — {EXECUTION_REASON_LABELS[dto.reason]}</>}
             {dto.stopRequested && <> — parada solicitada, aguardando a confirmação do runtime</>}
-          </p>
+          </>
+        )}
+      </p>
+      {unconfirmed && (
+        <p className="execution-alert" role="alert">
+          Atenção: a parada NÃO foi confirmada. O processo do agente ou o contêiner podem continuar vivos. Verifique o computador e reinicie o runtime; até lá, novas aprovações são recusadas.
+        </p>
+      )}
+
+      {dto !== undefined && (
+        <>
           <Progress dto={dto} />
           {dto.state === "awaiting-approval" && (
             <p className="plan-muted">Aprovar até {new Date(dto.approveBefore).toLocaleString("pt-BR")}. O código de uso único aparece SOMENTE no terminal do runtime.</p>

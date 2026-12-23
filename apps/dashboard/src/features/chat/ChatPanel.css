@@ -449,3 +449,19 @@
     transition: none;
   }
 }
+
+/* Execução controlada (revisão de frontend 2026-12-23, F7 e F9). */
+.execution-alert {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--danger);
+  border-left-width: 4px;
+  border-radius: 6px;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.execution-panel code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}

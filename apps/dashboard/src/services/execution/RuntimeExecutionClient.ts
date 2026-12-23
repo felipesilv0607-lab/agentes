@@ -41,13 +41,18 @@ export class ExecutionHttpError extends Error {
 /** DTO válido pelo contrato, mas de outra tarefa/execução ou com hash que não confere. */
 export class ExecutionIntegrityError extends Error {}
 
+/** Falha ao cancelar: o texto diz que nada foi confirmado (revisão de frontend, F5). */
+export class CancelNotConfirmedError extends Error {}
+
 /** Textos fixos por código do runtime (nunca conteúdo). */
 export function executionErrorMessage(error: unknown): string {
+  if (error instanceof CancelNotConfirmedError) return `O cancelamento NÃO foi confirmado pelo runtime; o estado exibido é o último confirmado. ${error.message}`;
   if (error instanceof ExecutionIntegrityError) return "A resposta do runtime não confere com os parâmetros exibidos (hash ou identidade). Nada foi mostrado nem aprovado.";
   if (!(error instanceof ExecutionHttpError)) return "Falha ao falar com o runtime local. Verifique a conexão.";
   switch (error.code) {
     case "execution-gate-closed":
-      return "Portão da S20 FECHADO: a aprovação foi conferida, mas a execução real não está liberada nesta versão. Nada foi executado.";
+      // O runtime recusa ANTES de conferir código e vínculo (revisão de frontend, F1): não afirmar que conferiu.
+      return "Portão da S20 FECHADO: o pedido foi recusado antes de conferir o código e o vínculo. Nada foi executado nem consumido.";
     case "invalid-approval-code":
       return "Código de aprovação incorreto. Confira o código mostrado no terminal do runtime (após 5 erros a execução expira).";
     case "binding-changed":
@@ -83,13 +88,21 @@ export function executionErrorMessage(error: unknown): string {
   }
 }
 
-/** Atualização aceita só se não regride (terminal não volta; mais antiga não substitui). */
+/**
+ * Atualização aceita só se não regride (revisão de frontend, F2/F3):
+ * - mesma execução: só revisão MAIOR (monotônica no runtime); igual ou menor = já visto;
+ *   terminal nunca volta a ativo;
+ * - outra execução: só a criada DEPOIS; no empate de segundo, só uma ativa substitui uma
+ *   terminal (evento atrasado de execução antiga não esconde a nova).
+ */
 export function supersedes(current: ExecutionDto | undefined, incoming: ExecutionDto): boolean {
   if (current === undefined) return true;
-  if (current.executionId !== incoming.executionId) return incoming.createdAt >= current.createdAt;
+  if (current.executionId !== incoming.executionId) {
+    if (incoming.createdAt !== current.createdAt) return incoming.createdAt > current.createdAt;
+    return TERMINAL_STATES.has(current.state) && !TERMINAL_STATES.has(incoming.state);
+  }
   if (TERMINAL_STATES.has(current.state) && !TERMINAL_STATES.has(incoming.state)) return false;
-  if (incoming.updatedAt < current.updatedAt) return false;
-  return incoming.updatedAt > current.updatedAt || incoming.history.length >= current.history.length;
+  return incoming.revision > current.revision;
 }
 
 async function webDigest(text: string): Promise<string> {
@@ -184,8 +197,11 @@ export class RuntimeExecutionClient implements ExecutionClient {
   }
 
   #store(dto: ExecutionDto): void {
-    if (!supersedes(this.#state.byTask[dto.taskId], dto)) return;
+    const previous = this.#state.byTask[dto.taskId];
+    if (!supersedes(previous, dto)) return;
     this.#update({ byTask: { ...this.#state.byTask, [dto.taskId]: dto }, availability: "available" });
+    // Erro antigo não sobrevive à mudança de execução ou de estado (revisão de frontend, F8).
+    if (previous !== undefined && (previous.executionId !== dto.executionId || previous.state !== dto.state) && this.#state.errors[dto.taskId] !== undefined) this.#setError(dto.taskId, null);
   }
 
   async #onEvent(data: unknown): Promise<void> {
@@ -254,7 +270,13 @@ export class RuntimeExecutionClient implements ExecutionClient {
     const current = this.#state.byTask[taskId];
     if (current === undefined) return Promise.resolve();
     return this.#act(taskId, async () => {
-      this.#store(await this.#verified(await this.#request("POST", `/api/executions/${seg(current.executionId)}/cancel`, {}), { executionId: current.executionId, taskId }));
+      try {
+        this.#store(await this.#verified(await this.#request("POST", `/api/executions/${seg(current.executionId)}/cancel`, {}), { executionId: current.executionId, taskId }));
+      } catch (error) {
+        // F5: o estado real é relido; a mensagem deixa claro que o cancelamento NÃO foi confirmado.
+        await this.#refresh(current);
+        throw new CancelNotConfirmedError(executionErrorMessage(error));
+      }
     });
   }
 

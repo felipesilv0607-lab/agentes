@@ -720,3 +720,14 @@ test("revisão de backend, bug 1: tarefa cancelada → execução AGUARDANDO apr
   s.coordinator.taskChanged("conv-2", "task-2");
   assert.equal(s.coordinator.get(b.executionId).state, "awaiting-approval");
 });
+
+test("contrato `revision` (revisão de frontend F2): cresce a cada mudança emitida, inclusive pedido de parada sem mudar updatedAt", async () => {
+  const s = setup({ launcherOptions: { stubborn: true } });
+  const { dto } = await running(s);
+  const before = s.coordinator.get(dto.executionId);
+  const requested = s.coordinator.cancel(dto.executionId);
+  assert.equal(requested.updatedAt, before.updatedAt, "o pedido de parada não muda o horário");
+  assert.ok(requested.revision > before.revision, "mas a revisão cresce");
+  const revisions = s.events.filter((event) => event.executionId === dto.executionId).map((event) => event.revision);
+  assert.ok(revisions.every((value, index) => index === 0 || value > revisions[index - 1]!), `monotônica: ${revisions.join(",")}`);
+});

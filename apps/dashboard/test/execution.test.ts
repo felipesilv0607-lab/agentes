@@ -116,6 +116,7 @@ function dto(state: RunState = "awaiting-approval", change: Partial<ExecutionDto
     result: null,
     history: [{ at: "2026-12-23T10:00:00Z", state, reason: null }],
     stopRequested: false,
+    revision: 1,
     ...change,
   };
 }
@@ -192,18 +193,55 @@ test("cliente: aprovação envia o hash exibido + código; portão fechado → a
 test("cliente: SSE só aceita DTO válido e com hash conferido; terminal nunca volta a ativo; mais antigo não substitui", async () => {
   const t = client(() => json(201, dto()));
   await t.c.prepare(CID, TID, "security-reviewer");
-  t.emit({ name: "execution.updated", data: { ...dto("running"), bindingHash: "f".repeat(64), updatedAt: "2026-12-23T10:01:00Z" } });
+  t.emit({ name: "execution.updated", data: { ...dto("running"), bindingHash: "f".repeat(64), updatedAt: "2026-12-23T10:01:00Z", revision: 2 } });
   await tick();
   assert.equal(t.c.getState().byTask[TID]?.state, "awaiting-approval", "hash forjado ignorado");
-  const cancelled = dto("cancelled", { reason: "cancelled-by-user", updatedAt: "2026-12-23T10:02:00Z", history: [dto().history[0]!, { at: "2026-12-23T10:02:00Z", state: "cancelled", reason: "cancelled-by-user" }] });
+  const cancelled = dto("cancelled", { revision: 3, reason: "cancelled-by-user", updatedAt: "2026-12-23T10:02:00Z", history: [dto().history[0]!, { at: "2026-12-23T10:02:00Z", state: "cancelled", reason: "cancelled-by-user" }] });
   t.emit({ name: "execution.updated", data: cancelled });
   await tick();
   assert.equal(t.c.getState().byTask[TID]?.state, "cancelled");
-  t.emit({ name: "execution.updated", data: dto("running", { updatedAt: "2026-12-23T10:03:00Z", history: [{ at: "2026-12-23T10:03:00Z", state: "running", reason: null }] }) });
+  t.emit({ name: "execution.updated", data: dto("running", { revision: 4, updatedAt: "2026-12-23T10:03:00Z", history: [{ at: "2026-12-23T10:03:00Z", state: "running", reason: null }] }) });
   t.emit({ name: "chat.message", data: dto("running") });
   await tick();
   assert.equal(t.c.getState().byTask[TID]?.state, "cancelled", "terminal não regride");
-  assert.equal(supersedes(dto("running", { updatedAt: "2026-12-23T10:05:00Z" }), dto("running", { updatedAt: "2026-12-23T10:04:00Z" })), false);
+  assert.equal(supersedes(dto("running", { revision: 5 }), dto("running", { revision: 4 })), false);
+});
+
+test("revisão de frontend F2/F3: empate de horário nunca regride (revisão monotônica); evento atrasado de execução antiga não esconde a nova", () => {
+  // F2: mesmo updatedAt, parada pedida (rev 6) chega antes da leitura antiga (rev 5): a antiga é descartada.
+  const stopping = dto("running", { revision: 6, stopRequested: true, usage: { steps: 5, toolCalls: 1, sandboxRounds: 0 } });
+  const stale = dto("running", { revision: 5, usage: { steps: 4, toolCalls: 1, sandboxRounds: 0 } });
+  assert.equal(supersedes(stopping, stale), false, "leitura antiga com o mesmo updatedAt não desfaz o pedido de parada");
+  assert.equal(supersedes(stopping, { ...stopping }), false, "mesma revisão = já visto");
+  assert.equal(supersedes(stale, stopping), true);
+  // F3: no mesmo segundo, a execução antiga (terminal) não substitui a nova (ativa).
+  const fresh = dto("awaiting-approval", { executionId: `exec_${"b".repeat(32)}`, revision: 1 });
+  const oldLate = dto("cancelled", { reason: "cancelled-by-user", revision: 9 });
+  assert.equal(supersedes(fresh, oldLate), false);
+  assert.equal(supersedes(oldLate, fresh), true, "a nova ativa substitui a antiga terminal no empate");
+  assert.equal(supersedes(fresh, dto("awaiting-approval", { createdAt: "2026-12-23T09:59:59Z" })), false, "criada antes nunca substitui");
+});
+
+test("revisão de frontend F1/F5/F8: 423 não afirma conferência; cancelamento que falha relê e diz que NÃO foi confirmado; erro antigo some quando o estado muda", async () => {
+  assert.doesNotMatch(executionErrorMessage(new ExecutionHttpError(423, "execution-gate-closed")), /foi conferida/);
+  assert.match(executionErrorMessage(new ExecutionHttpError(423, "execution-gate-closed")), /antes de conferir o código e o vínculo/);
+  let gets = 0;
+  const t = client((url, init) => {
+    if (init?.method === "POST" && url.endsWith("/cancel")) return json(409, { error: "execution-not-awaiting" });
+    if (init?.method === "POST") return json(201, dto("running"));
+    gets += 1;
+    return json(200, dto("cancelled", { revision: 2, reason: "cancelled-by-user" }));
+  });
+  await t.c.prepare(CID, TID, "security-reviewer");
+  await t.c.cancel(TID);
+  assert.equal(gets, 1, "estado relido depois da falha");
+  assert.equal(t.c.getState().byTask[TID]?.state, "cancelled", "a tela mostra o estado confirmado relido");
+  assert.match(t.c.getState().errors[TID] ?? "", /NÃO foi confirmado/);
+  // F8: nova mudança de estado limpa o erro antigo.
+  t.emit({ name: "execution.updated", data: dto("awaiting-approval", { executionId: `exec_${"c".repeat(32)}`, createdAt: "2026-12-23T10:01:00Z", revision: 1 }) });
+  await tick();
+  await tick();
+  assert.equal(t.c.getState().errors[TID], undefined);
 });
 
 test("cliente: rotas desligadas (proxy/runtime sem código) → 'disabled'; erros viram textos fixos sem eco", async () => {
@@ -242,11 +280,14 @@ test("tela: estados só do runtime; aprovação pede o código do terminal; port
     assert.match(render(initialExecutionState("disabled")), /Execução desligada no runtime \(padrão\)/);
 
     const none = render({ ...initialExecutionState("available") });
-    assert.match(none, /Portão da S20 FECHADO/);
+    // F6: sem DTO, a tela não afirma um estado do portão que o runtime não informou.
+    assert.match(none, /estado ainda não informado pelo runtime/);
+    assert.match(none, /role="status"/, "região viva sempre montada (F9)");
     assert.match(none, /Preparar execução — /);
     assert.doesNotMatch(none, /Concluída/);
 
     const waiting = render({ ...initialExecutionState("available"), byTask: { [TID]: dto() } });
+    assert.match(waiting, /Portão da S20 FECHADO/);
     assert.match(waiting, /Aguardando aprovação/);
     assert.match(waiting, /Código do terminal/);
     assert.match(waiting, /SOMENTE no terminal do runtime/);
@@ -273,6 +314,12 @@ test("tela: estados só do runtime; aprovação pede o código do terminal; port
     assert.doesNotMatch(done, /Cancelar execução/);
 
     // Texto vindo do runtime é escapado (nomes de agente desconhecidos, por exemplo).
+    // F7: parada não confirmada → alerta e nada de "Preparar execução" (o runtime recusaria).
+    const unconfirmed = render({ ...initialExecutionState("available"), byTask: { [TID]: dto("failed", { reason: "sandbox-stop-unconfirmed" }) } });
+    assert.match(unconfirmed, /role="alert"/);
+    assert.match(unconfirmed, /a parada NÃO foi confirmada/);
+    assert.doesNotMatch(unconfirmed, /Preparar execução/);
+
     const odd = render({ ...initialExecutionState("available"), byTask: { [TID]: dto("failed", { reason: "loop-protocol" }) } });
     assert.match(odd, /mensagem inválida do processo do agente/);
   } finally {

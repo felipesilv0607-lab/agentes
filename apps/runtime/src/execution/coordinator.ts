@@ -185,6 +185,8 @@ export class ExecutionError extends Error {
 }
 
 interface ExecutionRecord {
+  /** Revisão monotônica (contrato `revision`): +1 a cada emissão. */
+  revision: number;
   readonly executionId: string;
   readonly conversationId: string;
   readonly taskId: string;
@@ -300,9 +302,11 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       result: record.result,
       history: Object.freeze([...record.history]),
       stopRequested: record.stopping !== null,
+      revision: record.revision,
     });
 
   const emit = (record: ExecutionRecord): void => {
+    record.revision += 1;
     const dto = toDto(record);
     for (const listener of listeners) {
       try {
@@ -664,6 +668,7 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
         chain: new Promise<void>((resolve) => resolve()),
         queued: 0,
         stopping: null,
+        revision: 0,
         childAlive: false,
         round: null,
         stopTimer: null,

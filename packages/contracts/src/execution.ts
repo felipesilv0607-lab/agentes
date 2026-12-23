@@ -355,6 +355,12 @@ export interface ExecutionDto {
    * processo do laço ou pelo sandbox. O estado continua o atual até a confirmação.
    */
   readonly stopRequested: boolean;
+  /**
+   * Revisão MONOTÔNICA da execução (cresce a cada mudança emitida, inclusive uso e pedido
+   * de parada, que não mudam `updatedAt`). O cliente compara por ela: empate de horário
+   * nunca faz o estado exibido regredir (revisão de frontend 2026-12-23, F2).
+   */
+  readonly revision: number;
 }
 
 const EXECUTION_ID = /^exec_[0-9a-f]{32}$/;
@@ -380,8 +386,9 @@ export function parseExecutionDto(value: unknown): ExecutionDto {
   const state = (input: unknown): ExecutionState => ((EXECUTION_STATES as readonly unknown[]).includes(input) ? (input as ExecutionState) : fail());
   const reason = (input: unknown): ExecutionReason | null => (input === null ? null : (EXECUTION_REASONS as readonly unknown[]).includes(input) ? (input as ExecutionReason) : fail());
   const time = (input: unknown): string => (typeof input === "string" && TIMESTAMP.test(input) ? input : fail());
-  const dto = record(value, "agentId,approveBefore,binding,bindingHash,conversationId,createdAt,executionGate,executionId,history,reason,result,schemaVersion,state,stopRequested,taskId,updatedAt,usage");
+  const dto = record(value, "agentId,approveBefore,binding,bindingHash,conversationId,createdAt,executionGate,executionId,history,reason,result,revision,schemaVersion,state,stopRequested,taskId,updatedAt,usage");
   if (typeof dto.stopRequested !== "boolean") fail();
+  if (!Number.isSafeInteger(dto.revision) || (dto.revision as number) < 0) fail();
   // Estado terminal com parada "pendente" é contraditório: recusado.
   if (dto.stopRequested === true && TERMINAL_STATES.has(dto.state as ExecutionState)) fail();
   if (dto.schemaVersion !== "1.0" || !isExecutionId(dto.executionId)) fail();
@@ -428,5 +435,6 @@ export function parseExecutionDto(value: unknown): ExecutionDto {
     result,
     history: Object.freeze(history),
     stopRequested: dto.stopRequested as boolean,
+    revision: dto.revision as number,
   });
 }
