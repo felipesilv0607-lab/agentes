@@ -87,6 +87,8 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
+  // Adendo 4: lançador do laço em contêiner (NÃO montado pela produção; F5). Preparo opaco com cópias dos módulos.
+  "apps/runtime/src/sandbox/loopContainer.ts": { "node:child_process": ["spawn"], "node:crypto": ["randomUUID"], "node:fs": ["copyFileSync", "lstatSync", "mkdirSync", "mkdtempSync", "rmSync"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:crypto": ["randomUUID"], "node:fs": ["statSync"], "node:fs/promises": ["mkdtemp"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
   // Bloco 7 (ADR 0007, proposta): journal SQLite no diretório de dados (fora do repositório),
@@ -131,6 +133,9 @@ const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   "apps/runtime/src/storage/cli.ts": ["console"],
   // Sandbox Runner (desligado por padrão, sem chamador de produção): limite rígido de tempo no host.
   "apps/runtime/src/sandbox/dockerRunner.ts": ["clearTimeout", "setTimeout"],
+  "apps/runtime/src/sandbox/loopContainer.ts": ["setTimeout"],
+  // Adendo 4 §4: prazo de esvaziamento depois do `exit` (corrida close/exit).
+  "apps/runtime/src/execution/loopProcess.ts": ["clearTimeout", "setTimeout"],
 });
 
 /** `Object` só por acesso a estas propriedades (sem getPrototypeOf, getOwnPropertyDescriptor(s), setPrototypeOf). */
