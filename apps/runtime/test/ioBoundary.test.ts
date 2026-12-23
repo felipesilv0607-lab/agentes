@@ -83,7 +83,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   // Processo filho do laço (Z19, 5B.4): binário do Node por argumentos fixos, sem shell, cwd temporário.
   // Rotas de execução (5B.7): síncronas; só o tipo da requisição.
   "apps/runtime/src/execution/executionRoutes.ts": { "node:http": ["type IncomingMessage"] },
-  "apps/runtime/src/execution/loopProcess.ts": { "node:child_process": ["spawn", "type ChildProcess"], "node:os": ["tmpdir"] },
+  "apps/runtime/src/execution/loopProcess.ts": { "node:child_process": ["spawn", "type ChildProcess"] },
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
@@ -120,7 +120,7 @@ const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   // Approval Service: validade medida no relógio monotônico (revisão cruzada B2, 2026-12-23).
   "apps/runtime/src/approval/approvalService.ts": ["performance"],
   // Execution Coordinator: orçamento no relógio monotônico, prazo de aprovação e tempo total (Z23).
-  "apps/runtime/src/execution/coordinator.ts": ["performance", "setTimeout", "clearTimeout"],
+  "apps/runtime/src/execution/coordinator.ts": ["performance", "setTimeout", "clearTimeout", "AbortController"],
   // Model Gateway: desativado por padrão e sem chamador; único uso do fetch global.
   "apps/runtime/src/models/gateway.ts": ["fetch"],
   // Contratos (governança): obtém o construtor URL sem depender de tipos do DOM; só `(globalThis as ...).URL` (conferido).
