@@ -307,6 +307,92 @@ O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
   - a revisão humana das PRs #3 e #4.
 - **Técnico, independente de decisão:** Bug 2 (com mudança de contrato a confirmar), F10 e B4.
 
+### 0.5 Comando complementar de 2026-12-23 (noite): pendências independentes do Adendo 4; S20 continua FECHADA
+
+O comando complementar do usuário pediu para avançar nas pendências independentes **sem interromper nem substituir** o comando mestre. Execução feita por IA (Claude), sem revisão humana.
+
+**Isolamento do trabalho:**
+- worktree separada, fora da pasta do repositório: branch **`feat/block-5b-pendencias`**, criada a partir de `f0c45b8`;
+- `feat/block-5b` **não foi tocada**;
+- nenhum outro processo estava ativo nela: o comando mestre tinha concluído a etapa do Adendo 4 e não havia worktree nem tarefa em segundo plano;
+- `node_modules` por junção, só leitura, com os mesmos pacotes do checkout principal;
+- **nada enviado ao remoto**: o comando não autorizou push.
+
+**Estado inicial conferido:**
+- `feat/block-5b` = `origin/feat/block-5b` = `f0c45b8`, árvore limpa;
+- PR #4 e PR #3 abertas como rascunho, sem merge;
+- últimos CI em `feat/block-5b`: 51422855764 sobre `a7a78f3` e 51422248828 sobre `91d877f`, ambos sucesso (o `f0c45b8` é só documentação e não teve CI próprio).
+
+**F10, dashboard. IMPLEMENTADO e TESTADO** (`d314343`):
+- linguagem mais simples no painel de execução:
+  - sem "Bloco 5B" nem "Z15" na tela;
+  - "Commit-base" passa a "Versão do código (commit)";
+  - "workspace" passa a "cópia isolada do código";
+  - "Concessões restritas" passa a "Permissões especiais";
+  - o termo técnico continua entre parênteses onde serve para conferir (commit, hash, sandbox);
+- preservados: "Portão da S20 FECHADO", alerta de parada NÃO confirmada, código "SOMENTE no terminal" e "Nada foi aplicado ao repositório";
+- datas do prazo de aprovação e do histórico com dia, mês, ano, hora e fuso (`executionDates.ts`; antes o histórico só tinha a hora e o prazo dependia do formato padrão do navegador);
+- data inválida não vira "Invalid Date".
+
+**Contrato HTTP, 404. PROPOSTA com patch testado, NÃO APLICADA** ([`propostas/contrato-404-tarefa.md`](propostas/contrato-404-tarefa.md) e `.patch`):
+- causa: o `taskInfo` de `app.ts` engole qualquer erro (inclusive o 404 do chat) e o Coordinator trata `null` como "não planejada", o que dá 409;
+- recomendação: código novo `task-not-found` (404), com falhas de armazenamento continuando fail-closed (409);
+- o patch foi validado num branch temporário, depois removido: runtime 339 (338 passaram, 1 pulado), dashboard 87/87, typecheck, lint, e 2/2 mutações mortas;
+- **depende da decisão de contrato.**
+
+**B4, journal. PROPOSTA, NÃO IMPLEMENTADA** ([`propostas/journal-ops-memoria.md`](propostas/journal-ops-memoria.md)):
+- `journal.ops` guarda o histórico inteiro, inclusive versões superadas, durante todo o processo. Ele é usado só uma vez, no `reduce` da inicialização;
+- risco de perda: baixo (`synchronous = FULL`, transação por unidade);
+- riscos de memória e de tempo de inicialização: médios no uso longo;
+- lacuna de auditoria: as execuções vivem só em memória;
+- recomendação, em ordem:
+  - A: liberar a cópia após a inicialização (pequena, sem mudar formato);
+  - C: compactação offline, que depende da decisão de retenção;
+  - D: execuções no journal, que depende da ADR 0007;
+- nada foi implementado: o Bloco 7 segue a ADR 0007, que é proposta.
+
+**Reavaliação dos riscos do Adendo 4** (ambiente local: Windows 11 com Docker Desktop/WSL2; a suíte de Docker real foi repetida nesta etapa):
+
+| Risco | Classificação | Evidência e observação |
+|---|---|---|
+| Processo do agente encerra o runtime (Alta) | **Corrigido no lançador em contêiner; não integrado à produção** | O `test:sandbox` passou 26/26 nesta etapa: a reprodução com processo local mata o runtime, e com contêiner o runtime sobrevive. Na produção, `launcher: null` com a S20 fechada, então nenhum laço roda. |
+| Isolamento de rede e de sinais | **Mitigado e testado só em Docker Desktop/WSL2** | Isolamento (§5): sem rede, com controle positivo; sem sinais ao host; sem descendentes. M2 (adversário que mata todo PID visível) foi contido pelo supervisor PID 1. Não demonstrado em Linux nativo. |
+| Docker Desktop e kernel compartilhado | **Mitigado; residual dependente de decisão humana** | Sondagem desta etapa: `seccomp=builtin`, `cgroupns`, cgroup v2, **sem userns-remap e sem AppArmor**. O contêiner do laço tem CapEff=0, NoNewPrivs=1 e Seccomp=2 (filtro). Uma fuga do kernel atingiria a VM do Docker Desktop, que é compartilhada com outros contêineres. Perfil seccomp próprio, userns-remap ou VM dedicada: decisão pendente. |
+| Compartilhamento de disco e acesso ao `C:\` | **Mitigado; residual dependente de decisão humana** | Um contêiner sem montagens não vê `/mnt` nem `/mnt/host` (sondado nesta etapa). O laço só monta o diretório de preparo, somente leitura. A VM do Docker Desktop tem acesso às unidades do host, então uma fuga do contêiner para a VM (risco anterior) alcançaria os arquivos do usuário. O `mountinfo` revela o caminho do preparo (registrado no §0.4). |
+| Ausência de testes em Linux nativo | **Não testado** | O job opcional de CI ([`propostas/ci-sandbox-docker.md`](propostas/ci-sandbox-docker.md)) continua **não aplicado** (G4, decisão humana). |
+| Isolamento declarado por constante (`CONTAINER_LAUNCHER_ISOLATION`) | **Pendente** (não explorável hoje: nenhum lançador na produção) | A constante declara tudo `true` sem conferir o ambiente. Antes da S20 é necessária uma sondagem real a cada inicialização (motor disponível, imagem pelo digest, `--network none` efetivo, seccomp ativo, sem socket), com fail-closed em `isolation-unavailable`. |
+| TOCTOU no diretório de preparo | **Mitigado; residual pendente** | `stage()` confere com `lstat` só o último componente e copia depois (janela entre conferir e copiar; componentes intermediários não conferidos). Explorar exige escrever nos fontes do runtime ou no diretório temporário do mesmo usuário, e esse atacante já controla o runtime. O laço não tem caminho de escrita no host (montagem somente leitura). Correção sugerida: abrir sem seguir links e copiar do descritor, com caminho real conferido. |
+| Identidade do aprovador `local-user` | **Dependente de decisão humana** (SR-1/SR-8) | A aprovação vale pela sessão local (token de escrita mais código de uso único no terminal), não por uma identidade pessoal. Nenhuma identidade foi inventada. Identidade forte é decisão pendente. |
+| Journal em memória e execuções não persistidas | **Pendente** (B4; ADR 0007) | Ver a proposta acima. |
+| Corrida close/exit | **Corrigido** (§0.4, `946986d`) | Coberto pelos testes deterministas de `loopChannel.test.ts`, que passaram na suíte do runtime desta etapa. |
+
+**Evidências locais desta etapa** (worktree em `d314343`):
+- dashboard:
+  - `npm test` 87/87;
+  - `typecheck`, `typecheck:test` e `lint` rc 0;
+  - `build` rc 0;
+  - build publicado, com a mesma variável do CI, rc 0;
+  - `check-bundle` demo e published ok (5 arquivos cada);
+- mutação do formatador de datas (sem fuso): 2 falhas, ou seja, morta;
+- runtime `npm test`: 339 (338 passaram, 1 pulado). Typecheck rc 0;
+- `test:sandbox` (Docker real) 26/26, sem contêineres sobrando;
+- scripts: 245 (243 passaram, 2 pulados);
+- secret-scan da árvore ok (288 arquivos);
+- **CI remoto não executado** para estes commits: nada foi enviado.
+
+**Governança preservada:**
+- a S20 continua fechada e o `app.ts` de produção não foi alterado nesta branch;
+- nenhuma ADR foi aceita;
+- emenda de isolamento, Z15 e o job de Docker no CI não foram aplicados;
+- `.github/**` não foi tocado;
+- sem merge, deploy ou push.
+
+**Decisões do usuário preparadas:**
+- aplicar ou não o patch do 404;
+- autorizar a alternativa A do B4;
+- enviar `feat/block-5b-pendencias` (ou incorporá-la por avanço rápido em `feat/block-5b`);
+- as já listadas no §0.4 (emenda de isolamento, Z15, CI Docker/G4, S20 + SR-8, ADRs 0005–0007, criptografia, retenção, G3, Z9, I29, SR-1, userns-remap/seccomp, revisão humana das PRs #3 e #4, liberação de produção).
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
