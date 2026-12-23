@@ -153,7 +153,7 @@ export function ChatPanel({ chat }: { chat: ChatState }) {
             <span>
               {chat.kind === "demo"
                 ? "Demonstração local: as regras do orquestrador rodam no seu navegador, sem runtime e sem gravação. Recarregar a página apaga tudo."
-                : "Histórico em memória: perdido ao reiniciar o runtime. Não cole segredos: o texto é guardado como você escreveu."}
+                : "Histórico guardado pelo runtime: em memória (perdido ao reiniciar) ou, se configurado, em disco local sem criptografia. Não cole segredos: o texto é guardado como você escreveu."}
             </span>
           </li>
         </ul>

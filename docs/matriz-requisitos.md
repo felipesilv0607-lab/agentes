@@ -22,7 +22,7 @@ Regressão local depois da correção do Publisher (2026-12-19, sobre `0b4a87a`)
 | RQ-08 | Model Gateway desligado por padrão, segredos em `Secret`, sem uso pelo chat | 0001 | `models/**` | TESTADO | `models.test.ts` | OK | Nenhuma chamada sem `AGENTES_MODEL_GATEWAY_ENABLED=true` | Z9 (provedores) | Sim |
 | RQ-09 | Publisher: lista de permissão, conteúdo venenoso, recusa token de escrita e eventos de planejamento | 0002, 0003 K10 §12.2 | `apps/publisher` | TESTADO | 30 testes até `231e100`; **50** desde `0b4a87a` (inclui `canonical.test.ts`, RV-B-L1) | OK (réplica 23/23 sobre `0b4a87a`) | Falha fechada; só o DTO validado e reserializado na forma canônica é gravado; JSON não canônico recusado | Recusa de eventos de execução (SR-6) | 5B |
 | RQ-10 | Dashboard DEMO/LOCAL/PUBLICADO com CSP e bundle sem token/loopback | 0002, H6 | `apps/dashboard` | TESTADO | 77 testes, `check-bundle`, CSP | OK (inclusive no build de `build-pages-artifact`) | CSP sem `unsafe-*`; chat nunca no Pages | — | — |
-| RQ-11 | Histórico de conversas | 0003 | `chat/conversationStore.ts` | IMPLEMENTADO (memória) + VERIFICADO (ensaio) | `chatCore.test.ts` | OK | Disponível após reinício | Persistência | Bloco 7 |
+| RQ-11 | Histórico de conversas | 0003, 0007 | `chat/conversationStore.ts` | IMPLEMENTADO + TESTADO; persistente com `AGENTES_RUNTIME_DATA_DIR` (2026-12-23), memória sem ele | `chatCore.test.ts`, `persistence.test.ts` | OK; disponível após reinício no ensaio real | Disponível após reinício | Aceite da ADR 0007 | Sim |
 
 ## Governança e permissões
 
@@ -70,8 +70,8 @@ Regressão local depois da correção do Publisher (2026-12-19, sobre `0b4a87a`)
 
 | ID | Requisito | ADR | Componente | Estado | Teste | Resultado | Critério de aceitação | Pendência | Humana |
 |---|---|---|---|---|---|---|---|---|---|
-| RQ-80 | Event Store persistente com integridade | (nova ADR do Bloco 7) | — | NÃO EXECUTADO | — | — | Recuperação após reinício sem perda | Motor | Sim |
-| RQ-81 | Migrações, backup e restauração testados | idem | — | NÃO EXECUTADO | — | — | Restauração verificada | — | Sim |
+| RQ-80 | Event Store persistente com integridade | 0007 (proposta) | `storage/journal.ts`, `events/eventStore.ts`, `storage/unitOfWork.ts` | IMPLEMENTADO + TESTADO (local, 2026-12-23) | `persistence.test.ts` (18) | OK; mutação 12/12 mortos; ensaio com encerramento forçado sem perda; kill -9 em laço (5 rodadas) íntegro na revisão adversarial | Recuperação após reinício sem perda | Aceite da ADR 0007; texto das conversas em claro no disco (decisão pendente); retenção (maxEvents permanente) | Sim |
+| RQ-81 | Migrações, backup e restauração testados | 0007 (proposta) | `storage/journal.ts`, `storage/cli.ts` | IMPLEMENTADO + TESTADO (local) | `persistence.test.ts` | OK; WAL órfão, TOCTOU, caminho real (junção/UNC/8.3) recusados | Restauração verificada | Backup exige runtime parado; sem migração de esquema antigo (só v1 existe) | Sim |
 | RQ-82 | Segredos fora do repositório, rotação | SECURITY-BASELINE | — | PARCIAL (sem segredos no repositório; varredura no diff) | varredura | OK | Cofre do SO | — | Sim |
 | RQ-83 | Configuração e exposição de produção (TLS, usuário real) | idem | — | NÃO EXECUTADO | — | — | Revisão de segurança humana | — | Sim |
 

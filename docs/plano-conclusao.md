@@ -6,6 +6,16 @@ Legenda: **IMPLEMENTADO** (código existe), **TESTADO** (teste automatizado com 
 
 Base: `feat/block-5a`. Redação original sobre `33168b0` (2026-12-18). **Atualizado em 2026-12-19:** último commit de código `0b4a87a` (correção do Publisher, RV-B-L1); documentação em `0e4f1bb`, `58b0804` e na correção documental F2/F3/F4/F8 da auditoria de 2026-12-19; nada enviado ao remoto. **Atualizado em 2026-12-21 (D-A):** a frase anterior deixou de valer no mesmo dia — `feat/block-5a` foi enviada (`ba1aa10`), a PR #3 (rascunho) foi aberta e a run `50422576393` teve sucesso no `pull_request`; commits posteriores a `ba1aa10` continuam só locais. ADR 0004 rev. 2 na branch `docs/adr-0004-rev2` (`0536cf0`, mais a atualização de R10 de 2026-12-19). Matriz de requisitos: [`matriz-requisitos.md`](matriz-requisitos.md).
 
+## 0. Registro central de continuidade — atualização de 2026-12-23
+
+Missão de conclusão integral (comando do usuário de 2026-12-23). Commits em `feat/block-5a`, enviados por avanço rápido (sem force) em 2026-12-23: `a8ed694` (RV-A-I3 token de leitura em `Secret`; RV-B-I2 git por caminho absoluto; SR-6 Publisher recusa todo o espaço `agentes:`), `97e4dc3` (RV-A-L1: `apps/runtime/src/**` e `state/**` fora da escrita do developer/coordinator; checker de escopo com as mesmas regras de caminho do motor, inclusive nomes curtos 8.3; readDeny ampliado), `dec4186` (RV-B-L2 indicador de tempo-limite do PID 1, RV-B-L3 `--config` isolado, recusa de imagem com `VOLUME`), `5857efd` + `c52e57c` (Bloco 7 e ADR 0007 **proposta**), `3427fc7` (readDeny de Terraform e do banco local), `2275728` (Yama conferido pelo PID 1 do wrapper, exit 74), `8fe4ff6` (revisão adversarial do Bloco 7: 1 Alta, 2 Médias e 2 Baixas corrigidas).
+
+Evidência local (Windows 11, Node 24.15, Docker 29.9.2) sobre `8fe4ff6`: runtime 251 + 1 pulado; scripts 229; scope 62; orquestrador 284; publisher 50; dashboard 77 + build + CSP + check-bundle; typechecks limpos; adaptadores idênticos; `npm audit` 0 (runtime e dashboard); `test:sandbox` **15/15** no Docker real; mutação manual: 5 mortos no Estágio 1, 7 (M1–M7) e 5 (M8–M12) no Bloco 7. **CI remoto** (run `51352657554`, `push` de `8fe4ff6`): `verify-and-build` e `build-pages-artifact` com sucesso, `deploy` ignorado (não é `main`); `scope-checker-tests` **falhou** na pré-condição do teste N2 (o Git no Linux compara o ctime em segundos; a pré-condição dependia de tempo). Corrigido no teste com `core.trustctime=false`, sem mudar a asserção do verificador; resultado da run seguinte registrado na PR #3.
+
+Revisões cruzadas por subagentes (não são revisão humana): sem achado Crítico ou Alto aberto. **Abertos:** orquestrador `matchPattern` quadrático (Baixa); mapas sem limite no Approval Service (Info); RV-B-I3 rótulo de instância (5B-8); `agents.json`, adaptadores, AI-AGENT-POLICY e ADR 0005 G3 ainda descrevem escrita do developer/coordinator em `apps/runtime/src` (o motor já recusa; alinhar o texto exige ciência humana sobre G3 ratificado); texto das conversas em claro no disco com o Bloco 7 ligado (decisão humana).
+
+**Bloqueios reais (não contornáveis pelo agente):** revisão humana das PRs #1 e #3 (proteção de branch); aceite das ADRs 0004, 0005, 0006 e 0007 (propostas); o Bloco 5B continua BLOQUEADO POR DECISÃO (Z20 e ADR 0004 não aceita): nenhuma rota de aprovação ou execução foi criada; execução real e provedores continuam desligados.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
@@ -16,7 +26,7 @@ Base: `feat/block-5a`. Redação original sobre `33168b0` (2026-12-18). **Atuali
 | CI com separação entre testes e artefato (P1 (CI), ADR 0005, seção 5B) e sem duplicata (M3) | IMPLEMENTADOS; **VERIFICADOS no CI remoto no evento `pull_request`** (run `50422576393`, 2026-12-19, PR #3 em rascunho); evento `push` na `main` (envio do artefato e deploy) pendente de merge. *(Registro anterior: "não verificados no CI remoto".)* |
 | Bloco 5B (execução controlada) | **BLOQUEADO**: ADR 0004 não aceita; Tool Registry e Execution Coordinator não existem |
 | Bloco 6 (sandbox) | **PARCIAL** (seção 5) |
-| Bloco 7 (persistência e produção) | **NÃO INICIADO**; só planejamento (seção 6) |
+| Bloco 7 (persistência e produção) | **Persistência local IMPLEMENTADA e TESTADA (2026-12-23)**, opcional (`AGENTES_RUNTIME_DATA_DIR`), ADR 0007 proposta; produção (TLS, exposição em rede, PostgreSQL) não iniciada (seção 0 e seção 6) |
 
 ### 1.1 Ensaio integrado local (2026-12-18)
 
@@ -142,7 +152,7 @@ Pré-condições: aceite das ADRs 0005 (G1), 0006 e 0004 (Z1); G5 decidida; Z8 c
 
 **O Bloco 6 não está concluído.** Nenhuma correção nova do sandbox está autorizada nesta etapa.
 
-## 6. Bloco 7 — persistência e produção (planejamento; nada implementado)
+## 6. Bloco 7 — persistência e produção (planejamento de 2026-12-18; persistência local implementada em 2026-12-23, ver seção 0 e ADR 0007)
 
 Princípio: manter as interfaces atuais (o Event Store já declara a interface que uma implementação persistente deve cumprir) e trocar só a implementação, atrás de configuração.
 
