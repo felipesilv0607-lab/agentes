@@ -156,3 +156,71 @@ test("CLI --history: o mesmo valor fictício em OUTRO commit continua reprovando
   assert.equal(run.status, 1);
   assert.match(run.stderr, /histórico [0-9a-f]{12} .*private-key/);
 });
+
+const historyRepo = (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "agentes-secret-scan-m-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+    return result.status;
+  };
+  git("init", "-q", "-b", "principal");
+  git("config", "user.email", "teste@example.invalid");
+  git("config", "user.name", "teste");
+  git("config", "commit.gpgsign", "false");
+  const script = fileURLToPath(new URL("./secret-scan.mjs", import.meta.url));
+  const history = () => spawnSync(process.execPath, [script, "--history"], { cwd: dir, encoding: "utf8" });
+  return { dir, git, history };
+};
+
+test("revisão da PR #3, B3: chave introduzida SÓ na resolução de um merge é detectada no --history", (t) => {
+  const { dir, git, history } = historyRepo(t);
+  const header = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  writeFileSync(path.join(dir, "x.txt"), "base\n");
+  git("add", "x.txt");
+  assert.equal(git("commit", "-q", "-m", "base"), 0);
+  git("switch", "-q", "-c", "lado");
+  writeFileSync(path.join(dir, "x.txt"), "lado\n");
+  assert.equal(git("commit", "-q", "-am", "lado"), 0);
+  git("switch", "-q", "principal");
+  writeFileSync(path.join(dir, "x.txt"), "principal\n");
+  assert.equal(git("commit", "-q", "-am", "principal"), 0);
+  assert.notEqual(git("merge", "-q", "lado"), 0, "conflito esperado");
+  writeFileSync(path.join(dir, "x.txt"), `${header}\n`);
+  git("add", "x.txt");
+  assert.equal(git("commit", "-q", "-m", "merge"), 0);
+  git("rm", "-q", "x.txt");
+  assert.equal(git("commit", "-q", "-m", "remove"), 0);
+  const run = history();
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /histórico [0-9a-f]{12} .*private-key/);
+});
+
+test("revisão da PR #3, B3: linha de conteúdo que começa com \"++\" não é confundida com o cabeçalho +++", (t) => {
+  const { dir, git, history } = historyRepo(t);
+  writeFileSync(path.join(dir, "y.txt"), `++ ${["-----BEGIN", "PRIVATE", "KEY-----"].join(" ")}\n`);
+  git("add", "y.txt");
+  assert.equal(git("commit", "-q", "-m", "y"), 0);
+  git("rm", "-q", "y.txt");
+  assert.equal(git("commit", "-q", "-m", "remove"), 0);
+  const run = history();
+  assert.equal(run.status, 1, run.stdout);
+});
+
+test("revisão da PR #3, B3: merge sem conteúdo novo não gera achado repetido nem falso", (t) => {
+  const { dir, git, history } = historyRepo(t);
+  writeFileSync(path.join(dir, "a.txt"), "a\n");
+  git("add", "a.txt");
+  assert.equal(git("commit", "-q", "-m", "a"), 0);
+  git("switch", "-q", "-c", "lado");
+  writeFileSync(path.join(dir, "b.txt"), "b\n");
+  git("add", "b.txt");
+  assert.equal(git("commit", "-q", "-m", "b"), 0);
+  git("switch", "-q", "principal");
+  writeFileSync(path.join(dir, "c.txt"), "c\n");
+  git("add", "c.txt");
+  assert.equal(git("commit", "-q", "-m", "c"), 0);
+  assert.equal(git("merge", "-q", "--no-edit", "lado"), 0);
+  const run = history();
+  assert.equal(run.status, 0, run.stderr);
+});

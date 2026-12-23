@@ -203,14 +203,35 @@ function main(argv) {
   if (argv.includes("--history")) {
     const historyAllowed = loadHistoryAllowed();
     const used = new Map();
-    const log = git(["log", "--all", "-p", "--no-color", "--no-ext-diff", "--text", "--format=commit %H"]).toString("utf8");
+    // Revisão da PR #3, B3: --cc mostra também o conteúdo que só a RESOLUÇÃO de um merge introduz
+    // (antes, merges não tinham diff). Num diff combinado o prefixo tem uma coluna por pai; linha
+    // nova em relação a TODOS os pais = todas as colunas "+" (o que veio de um dos lados já foi
+    // visto no commit de origem). O cabeçalho vai de "diff " até o primeiro "@@": fora dele,
+    // "+++..." é conteúdo, não o cabeçalho do arquivo.
+    const log = git(["log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff", "--text", "--format=commit %H %P"]).toString("utf8");
     let commit = "?";
+    let parents = 1;
+    let header = false;
     let line = 0;
     for (const raw of log.split("\n")) {
       line += 1;
-      if (raw.startsWith("commit ")) commit = raw.slice(7);
-      if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
-      for (const hit of scanText(raw.slice(1).replace(/\0/g, ""), allowed)) {
+      if (raw.startsWith("commit ")) {
+        const [hash = "?", ...rest] = raw.slice(7).trim().split(" ");
+        commit = hash;
+        parents = Math.max(1, rest.filter(Boolean).length);
+        header = false;
+        continue;
+      }
+      if (raw.startsWith("diff ")) {
+        header = true;
+        continue;
+      }
+      if (raw.startsWith("@@")) {
+        header = false;
+        continue;
+      }
+      if (header || raw.length < parents || raw.slice(0, parents) !== "+".repeat(parents)) continue;
+      for (const hit of scanText(raw.slice(parents).replace(/\0/g, ""), allowed)) {
         const key = `${commit}:${hit.fingerprint}:${hit.rule}`;
         const max = historyAllowed.get(key) ?? 0;
         const count = (used.get(key) ?? 0) + 1;
