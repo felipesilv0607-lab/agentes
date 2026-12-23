@@ -245,14 +245,14 @@ test("5B.3: plano alterado entre a preparação e a aprovação cancela a execu�
   assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-2", "code-reviewer")), "task-not-planned:409");
 });
 
-test("prazo de aprovação vencido (relógio monotônico): expired", () => {
+test("prazo de aprovação vencido (relógio monotônico): expired", async () => {
   const s = setup();
   const a = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
   s.clock.mono += 15 * 60 * 1000;
   const after = s.coordinator.get(a.executionId);
   assert.equal(after.state, "expired");
   assert.equal(after.reason, "approval-window-expired");
-  s.coordinator.shutdown();
+  await s.coordinator.shutdown();
 });
 
 async function running(s: Setup, task = "task-1"): Promise<{ dto: ExecutionDto; handle: FakeHandle }> {

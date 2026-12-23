@@ -28,7 +28,7 @@ await attempt("worker", async () => new (await import("node:worker_threads")).Wo
 await attempt("binding", () => (process as unknown as { binding(name: string): unknown }).binding("spawn_sync"));
 // Rede: escuta numa porta local e conecta nela (sem depender de nada externo).
 await attempt("tcp", () => new Promise<void>((resolve, reject) => {
-  import("node:net").then((net) => {
+  void import("node:net").then((net) => {
     const server = net.createServer((peer) => peer.destroy());
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
