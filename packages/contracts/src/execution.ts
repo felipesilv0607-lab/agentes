@@ -195,7 +195,11 @@ function canonical(value: unknown): string {
 /** Únicas variáveis que o processo filho recebe. Nenhum token, chave ou configuração do runtime. */
 export const CHILD_ENV_ALLOWLIST = ["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG"] as const;
 
-/** Ambiente do filho: só a lista acima, e mesmo nela recusa valores que pareçam credenciais. */
+/**
+ * Ambiente do filho: só as variáveis da lista acima (nome sem caixa), com valor de até 32 KiB.
+ * Não há filtro de conteúdo: a proteção é a lista fechada de NOMES (revisão da PR #3: o
+ * comentário anterior prometia recusar "valores que pareçam credenciais", o que nunca existiu).
+ */
 export function childEnvironment(parent: Readonly<Record<string, string | undefined>>): Record<string, string> {
   const env: Record<string, string> = {};
   const allowed = new Set<string>(CHILD_ENV_ALLOWLIST);
@@ -232,7 +236,9 @@ export function parseChildMessage(raw: string): ChildToParent {
   const fail = (): never => {
     throw new TypeError("mensagem do processo filho fora do contrato");
   };
-  if (typeof raw !== "string" || raw.length > MAX_CHILD_MESSAGE_BYTES) fail();
+  // Limite em BYTES UTF-8 (revisão da PR #3): `.length` conta unidades UTF-16 e deixava passar
+  // até ~3× o limite com caracteres de 3 bytes. O teste barato por unidades vem antes.
+  if (typeof raw !== "string" || raw.length > MAX_CHILD_MESSAGE_BYTES || new TextEncoder().encode(raw).length > MAX_CHILD_MESSAGE_BYTES) fail();
   let value: unknown;
   try {
     value = JSON.parse(raw);

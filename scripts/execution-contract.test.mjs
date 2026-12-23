@@ -141,3 +141,14 @@ test("mensagens do filho: esquema estrito (dado não confiável)", () => {
     "x".repeat(64 * 1024 + 1),
   ]) assert.throws(() => parseChildMessage(raw), TypeError, raw.slice(0, 60));
 });
+
+test("revisão da PR #3, B4: limite da mensagem do filho é em BYTES UTF-8, não em unidades UTF-16", async () => {
+  const { parseChildMessage, MAX_CHILD_MESSAGE_BYTES } = await import("../packages/contracts/src/execution.ts");
+  // "€" ocupa 1 unidade UTF-16 e 3 bytes: cabe pelo .length e pelos limites de campo, passa do limite em bytes.
+  const big = "€".repeat(10_000);
+  const euros = JSON.stringify({ type: "tool-request", callId: "call_0123456789abcdef", tool: "read_file", args: { a: big, b: big, c: big, d: big } });
+  assert.ok(euros.length <= MAX_CHILD_MESSAGE_BYTES && new TextEncoder().encode(euros).length > MAX_CHILD_MESSAGE_BYTES);
+  const ascii = JSON.stringify({ type: "tool-request", callId: "call_0123456789abcdef", tool: "read_file", args: { a: "x".repeat(10_000) } });
+  assert.equal(parseChildMessage(ascii).type, "tool-request", "controle: mesma forma, dentro do limite");
+  assert.throws(() => parseChildMessage(euros), TypeError);
+});
