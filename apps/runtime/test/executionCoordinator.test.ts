@@ -775,3 +775,17 @@ test("C8: launch() reentrante que cancela a execução → o filho recém-lança
   assert.equal(inner.handles[0]!.killed, true, "filho morto");
   assert.equal(s.coordinator.get(dto.executionId).state, "cancelled");
 });
+
+test("Z22: código de aprovação com 8 símbolos do alfabeto sem ambíguos, todos os símbolos alcançáveis (gerador uniforme)", () => {
+  const s = setup();
+  const seen = new Set<string>();
+  for (let round = 0; round < 200; round += 1) {
+    const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+    const code = s.codes.get(dto.executionId)!;
+    assert.match(code, /^[A-HJ-NP-Z2-9]{8}$/, "sem I, O, 0 e 1");
+    for (const symbol of code) seen.add(symbol);
+    s.coordinator.cancel(dto.executionId);
+  }
+  // 1600 símbolos: com gerador uniforme a chance de faltar algum dos 32 é desprezível (< 1e-20).
+  assert.equal(seen.size, 32);
+});

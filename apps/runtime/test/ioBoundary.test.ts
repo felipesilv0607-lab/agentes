@@ -79,7 +79,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   },
   // Execution Coordinator (ADR 0004 rev. 2 aceita, 5B.2/5B.3): hash do vínculo, código de uso
   // único do terminal (Z22) por bytes aleatórios e comparação em tempo constante; id da execução.
-  "apps/runtime/src/execution/coordinator.ts": { "node:crypto": ["createHash", "randomBytes", "randomUUID", "timingSafeEqual"] },
+  "apps/runtime/src/execution/coordinator.ts": { "node:crypto": ["createHash", "randomInt", "randomUUID", "timingSafeEqual"] },
   // Processo filho do laço (Z19, 5B.4): binário do Node por argumentos fixos, sem shell, cwd temporário.
   // Rotas de execução (5B.7): síncronas; só o tipo da requisição.
   "apps/runtime/src/execution/executionRoutes.ts": { "node:http": ["type IncomingMessage"] },

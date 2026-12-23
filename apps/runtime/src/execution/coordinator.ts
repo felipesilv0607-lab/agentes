@@ -28,7 +28,7 @@
  * só estados, motivos, contagens e hashes (I28).
  */
 
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 
 import {
   canonicalExecutionBinding,
@@ -643,7 +643,10 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
         throw new ExecutionError("approval-refused");
       }
       const bindingHash = createHash("sha256").update(canonicalExecutionBinding(binding), "utf8").digest("hex");
-      const code = [...randomBytes(8)].map((byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join("");
+      // randomInt é uniforme para qualquer tamanho de alfabeto (alerta CodeQL de viés por módulo:
+      // com 32 símbolos não havia viés, mas a garantia não pode depender do tamanho da lista).
+      let code = "";
+      for (let index = 0; index < 8; index += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
       const createdAt = now();
       const record: ExecutionRecord = {
         executionId: `exec_${randomUUID().replace(/-/g, "")}`,
