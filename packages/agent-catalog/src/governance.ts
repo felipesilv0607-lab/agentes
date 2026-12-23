@@ -66,6 +66,8 @@ const DATA = {
     "apps/dashboard/src/services/chat/DemoChatProvider.ts",
     "apps/dashboard/src/services/chat/RuntimeChatProvider.ts",
     "apps/dashboard/src/services/chat/selectChatProvider.ts",
+    "apps/dashboard/src/services/execution/RuntimeExecutionClient.ts",
+    "apps/dashboard/src/services/execution/selectExecutionClient.ts",
     "apps/dashboard/src/services/observability/providerFactory.ts",
     "apps/dashboard/src/services/observability/selectProvider.ts",
     "apps/publisher/**",
