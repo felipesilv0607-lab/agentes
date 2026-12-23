@@ -18,6 +18,16 @@ export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 /** Origem dos eventos de planejamento do chat (5A; runtime: `tasks/taskManager.ts`). */
 export const PLANNING_EVENT_SOURCE = "agentes://runtime/planning";
+/**
+ * Esquema reservado às origens internas do runtime (planejamento, execução,
+ * conversas). SR-6 / 5B-1 (2026-12-23): a recusa deixou de ser só da origem
+ * `planning` e passou a cobrir TODO o espaço `agentes:` (sem caixa). Uma origem
+ * nova do runtime (ex.: `agentes://runtime/execution`) nasce recusada; liberar
+ * alguma exige mudar esta função e o teste de regressão.
+ */
+export function isInternalRuntimeSource(source: string): boolean {
+  return source.slice(0, 8).toLowerCase() === "agentes:";
+}
 /** Mensagem da falha fechada (ADR 0003 rev. 6, seção 12.2). */
 export const PLANNING_UNAVAILABLE =
   "publicação indisponível com o chat ativo ou com eventos de planejamento; reinicie o runtime sem `AGENTES_RUNTIME_CHAT_ENABLED`";
@@ -100,8 +110,8 @@ export async function collect(config: PublisherConfig, fetchImpl: FetchLike = (i
     const route = `/api/events?after=${after}&limit=${MAX_EVENTS_PAGE}`;
     const pageRaw = await getJson(config, fetchImpl, route);
     const page = validated("/api/events", () => parseEventsPage(pageRaw));
-    // Seção 12.2: nenhum dado de planejamento é publicado; um único evento interrompe a coleta.
-    if (page.events.some((stored) => stored.event.source === PLANNING_EVENT_SOURCE)) throw new PublisherError(PLANNING_UNAVAILABLE);
+    // Seção 12.2 e SR-6: nenhum dado de planejamento, execução ou conversa é publicado; um único evento interrompe a coleta.
+    if (page.events.some((stored) => isInternalRuntimeSource(stored.event.source))) throw new PublisherError(PLANNING_UNAVAILABLE);
     events.push(...page.events);
     if (events.length > MAX_COLLECTED_EVENTS) throw new PublisherError("eventos demais para um snapshot");
     if (page.events.length < MAX_EVENTS_PAGE || events.length >= page.total) break;

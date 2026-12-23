@@ -114,13 +114,19 @@ test("12.2: evento de planejamento em /api/events → falha fechada com a mensag
     return new Response(JSON.stringify({ ...body, events: [planning], total: 1 }), { status: 200, headers: { "content-type": "application/json" } });
   };
   await assert.rejects(collect(config, withPlanning), (error: unknown) => error instanceof PublisherError && error.message === PLANNING_UNAVAILABLE);
-  // Mesma página com outra origem é coletada normalmente.
-  const other = { ...planning, event: { ...planning.event, source: "agentes://runtime/other" } };
-  const withOther = async (input: string, init: RequestInit): Promise<Response> => {
+  const withSource = (source: string) => async (input: string, init: RequestInit): Promise<Response> => {
     const response = await fetch(input, init);
     if (!input.includes("/api/events?")) return response;
     const body = (await response.json()) as Record<string, unknown>;
-    return new Response(JSON.stringify({ ...body, events: [other], total: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+    const event = { ...planning, event: { ...planning.event, source } };
+    return new Response(JSON.stringify({ ...body, events: [event], total: 1 }), { status: 200, headers: { "content-type": "application/json" } });
   };
-  assert.equal((await collect(config, withOther)).events.length, 1);
+  // SR-6 / 5B-1 (2026-12-23): todo o espaço interno `agentes:` é recusado, inclusive a futura origem de execução e variações de caixa.
+  for (const source of ["agentes://runtime/execution", "agentes://runtime/other", "AGENTES://runtime/planning", "Agentes://conversations/c1/messages/m1", "agentes:x"]) {
+    await assert.rejects(collect(config, withSource(source)), (error: unknown) => error instanceof PublisherError && error.message === PLANNING_UNAVAILABLE, source);
+  }
+  // Origem externa ao espaço interno é coletada normalmente (controle positivo).
+  for (const source of ["urn:agentes:runtime", "runtime", "https://example.test/agentes:"]) {
+    assert.equal((await collect(config, withSource(source))).events.length, 1, source);
+  }
 });

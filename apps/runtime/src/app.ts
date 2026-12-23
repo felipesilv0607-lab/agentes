@@ -91,7 +91,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
   const models = createModelGateway(options.modelGateway ?? DISABLED_MODEL_GATEWAY_CONFIG, {
     ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
     // Os tokens do runtime e a raiz do repositório nunca podem sair para um provedor.
-    protectedValues: [config.token, ...(config.writeToken ? [config.writeToken.reveal()] : []), config.repoRoot],
+    protectedValues: [config.token.reveal(), ...(config.writeToken ? [config.writeToken.reveal()] : []), config.repoRoot],
   });
   // Chat da 5A só com o flag (ADR 0003 rev. 6, seção 4.3: desligado, nenhuma rota nova existe).
   // Regras do orquestrador inválidas contra o catálogo derrubam a inicialização.

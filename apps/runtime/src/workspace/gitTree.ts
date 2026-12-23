@@ -13,6 +13,8 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
+import path from "node:path";
 
 export interface TreeEntry {
   /** Modo Git (`100644`, `100755`, `120000` link, `160000` submódulo, ...). */
@@ -52,8 +54,35 @@ function neutralEnv(): Record<string, string> {
   return env;
 }
 
+/**
+ * Caminho ABSOLUTO do `git`, procurado só em diretórios absolutos do PATH (nunca
+ * no diretório atual nem em entrada relativa; no Windows, só `git.exe`). RV-B-I2
+ * (2026-12-18): o nome solto dependia da busca do sistema; mesmo critério do
+ * cliente Docker (`resolveDockerBinary`). Ausente → falha fechada.
+ */
+let gitBinary: string | undefined;
+export function resolveGitBinary(searchPath: string | undefined = process.env.PATH ?? process.env.Path): string | null {
+  if (gitBinary !== undefined && searchPath === (process.env.PATH ?? process.env.Path)) return gitBinary;
+  const name = process.platform === "win32" ? "git.exe" : "git";
+  for (const dir of (searchPath ?? "").split(process.platform === "win32" ? ";" : ":")) {
+    if (dir === "" || !path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, name);
+    try {
+      if (statSync(candidate).isFile()) {
+        if (searchPath === (process.env.PATH ?? process.env.Path)) gitBinary = candidate;
+        return candidate;
+      }
+    } catch {
+      // não existe neste diretório
+    }
+  }
+  return null;
+}
+
 function git(repoRoot: string, args: readonly string[], input?: string): Buffer {
-  const result = spawnSync("git", [...NEUTRAL_CONFIG, ...args], {
+  const binary = resolveGitBinary();
+  if (binary === null) throw new GitTreeError("git não encontrado em diretório absoluto do PATH");
+  const result = spawnSync(binary, [...NEUTRAL_CONFIG, ...args], {
     cwd: repoRoot,
     env: neutralEnv(),
     input,

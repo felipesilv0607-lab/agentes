@@ -66,9 +66,12 @@ test("nenhuma mensagem de erro nem serialização da configuração contém algu
     assert.ok(!(error as Error).message.includes(TEST_TOKEN));
   }
   const config = loadConfig(env({ AGENTES_RUNTIME_CHAT_ENABLED: "true", AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN }));
-  for (const rendered of [JSON.stringify(config), inspect(config, { depth: 5 }), String(config.writeToken), `${config.writeToken}`]) {
+  for (const rendered of [JSON.stringify(config), inspect(config, { depth: 5 }), String(config.writeToken), `${config.writeToken}`, String(config.token), `${config.token}`]) {
     assert.equal(rendered.includes(WRITE_TOKEN), false);
+    // RV-A-I3: o token de leitura também fica em `Secret`.
+    assert.equal(rendered.includes(TEST_TOKEN), false);
   }
+  assert.equal(config.token.reveal(), TEST_TOKEN);
 });
 
 /**

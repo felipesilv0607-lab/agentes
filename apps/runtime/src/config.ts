@@ -33,8 +33,11 @@ export interface RuntimeConfig {
   repoRoot: string;
   host: LoopbackHost;
   port: number;
-  /** Nunca registrar nem devolver em respostas. */
-  token: string;
+  /**
+   * Token de leitura. Nunca registrar nem devolver em respostas. Guardado em `Secret`
+   * (RV-A-I3): serialização e `console.log` mostram `[redacted]`; o valor só sai por `reveal()`.
+   */
+  token: Secret;
   allowedOrigins: readonly string[];
   /** Isolamento (Arquitetura B). Sempre desativado nesta etapa: não é configurável por ambiente. */
   isolationEnabled: false;
@@ -156,7 +159,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
     repoRoot: options.repoRoot ?? DEFAULT_REPO_ROOT,
     host: parseHost(env.AGENTES_RUNTIME_HOST),
     port: parsePort(env.AGENTES_RUNTIME_PORT, options.allowEphemeralPort === true),
-    token,
+    token: new Secret(token),
     allowedOrigins: Object.freeze(parseOrigins(env.AGENTES_RUNTIME_ALLOWED_ORIGINS)),
     isolationEnabled: false as const,
     heartbeatMs: options.heartbeatMs ?? 15_000,

@@ -170,7 +170,7 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
   const rejected = { unauthorized: 0, hostNotAllowed: 0, originNotAllowed: 0, tooManyStreams: 0 };
   /** Recusas exclusivas do chat; só aparecem no status 2.0. */
   const chatRejected = { writeForbidden: 0, rateLimited: 0 };
-  const tokenDigest = createHash("sha256").update(config.token, "utf8").digest();
+  const tokenDigest = createHash("sha256").update(config.token.reveal(), "utf8").digest();
   const writeDigest = chat ? createHash("sha256").update(chat.writeToken, "utf8").digest() : null;
   const streams = new Set<() => void>();
   // R-05: `connectionsCheckingInterval` padrão do Node é 30 s; com 2 s, `headersTimeout` e
