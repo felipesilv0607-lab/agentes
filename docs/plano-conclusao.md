@@ -488,6 +488,7 @@ O usuário pediu para retomar o comando mestre, incorporar o Adendo 5 (§0.5) e 
   - nada em `.github/**`; patches de proposta conferidos;
 - `git push origin feat/block-5b`: avanço rápido `f0c45b8..1d66138`, sem force; a PR #4 (rascunho) passou a apontar para `1d66138`;
 - **CI 51452126310** (`workflow_dispatch` sobre `1d66138`): **sucesso** — `verify-and-build`, `scope-checker-tests`, `codeql`, `secret-scan-history` e `build-pages-artifact` com sucesso; `deploy` pulado (só na `main`);
+- registro documental `8b67528`, enviado em seguida por avanço rápido: **CI 51453995349** sobre `8b67528` com **sucesso** — `verify-and-build`, `scope-checker-tests`, `codeql`, `secret-scan-history` e `build-pages-artifact` com sucesso; `deploy` pulado. Separação: a validação do **código** é a do CI 51452126310 (`1d66138`); o CI 51453995349 valida o commit **documental** `8b67528`, que não muda código;
 - CI verde **não** é aprovação de segurança nem revisão humana. A PR #3 não foi alterada. Sem merge e sem deploy. S20 fechada.
 
 **Decisões do usuário (sem mudança de escopo):**
@@ -503,6 +504,148 @@ O usuário pediu para retomar o comando mestre, incorporar o Adendo 5 (§0.5) e 
 - userns-remap/seccomp;
 - revisão humana das PRs #3 e #4;
 - produção.
+
+### 0.7 Decisões pendentes do usuário — consolidação de 2026-12-23 (substitui a lista do §7 onde houver divergência; o §7 fica como histórico)
+
+Consolidado por IA a partir dos §0.4–§0.6, das ADRs, da matriz e do runbook. **Nada aqui foi decidido nem aplicado.** Ordem: segurança, isolamento, governança e integração das PRs.
+
+**Auditoria de continuidade:**
+- os §0.4–§0.6 representam o estado atual;
+- os §0.4 e §0.5 contêm classificações depois atualizadas pelo §0.6: isolamento declarado por constante (corrigido no lançador) e TOCTOU (corrigido, com residual). Prevalece o §0.6;
+- ADR 0004 aceita (rev. 2, S20 atrás de portão); ADRs 0005, 0006 e 0007 propostas;
+- runbook coerente com o código: 423 da S20, 503 de parada não confirmada e `isolation-unavailable` com sondagem.
+
+#### D1. Revisão humana das PRs #3 e #4 e ordem de integração
+
+| | |
+|---|---|
+| **Pendente** | A PR #3 (`feat/block-5a` → `main`, rascunho) e a PR #4 (`feat/block-5b` → `feat/block-5a`, empilhada) não têm revisor humano. A `main` exige 1 aprovação, com `enforce_admins` (G6). |
+| **Por quê** | Nenhuma revisão de IA substitui a humana (Z13/AGENTS.md). Sem merge, nada chega à `main` nem à produção. |
+| **Alternativas** | (a) revisar e integrar a #3, depois rebasear a #4 sobre a `main`; (b) revisar as duas juntas e integrar em sequência; (c) manter como rascunho até as decisões D2–D4. |
+| **Riscos** | A #4 é grande e depende da #3. Integrar a #3 sozinha leva a governança, o sandbox desativado e as correções. Com a S20 fechada, nenhuma das duas habilita execução real. |
+| **Recomendação** | (a): revisar a #3 primeiro, por ser a base e de menor risco funcional. A #4 vem em seguida, com foco no Coordinator, na aprovação vinculada e na governança por AST. |
+| **Dependências** | Exige convidar um revisor humano (autorização do dono). D2–D4 não bloqueiam a revisão. |
+| **Consequência** | É o caminho crítico de toda integração. |
+
+#### D2. Emenda de isolamento: laço em contêiner (ADR 0004 R9 / ADR 0006)
+
+| | |
+|---|---|
+| **Pendente** | Aceitar ou não que o laço do agente rode num contêiner sem rede (`loopContainer.ts`) em vez de num processo local. |
+| **Por quê** | Única correção demonstrada da vulnerabilidade Alta (o laço local consegue encerrar o runtime). O processo local continua bloqueado. |
+| **Alternativas** | (a) aceitar o contêiner híbrido; (b) VM dedicada (mais isolamento, mais custo operacional); (c) não liberar execução real. |
+| **Riscos** | Docker Desktop com kernel compartilhado, sem userns-remap e sem AppArmor; a VM enxerga as unidades do host; nada testado em Linux nativo. |
+| **Recomendação** | (a), condicionada a D4 (CI Docker em Linux) e a D5 (endurecimento do host) antes da S20. A sondagem real já recusa o lançador onde o endurecimento falhar. |
+| **Dependências** | D3 (imagem), D4, D5. Pré-requisito de D6. |
+| **Consequência** | Sem D2, o 5B termina com a S20 fechada para sempre. |
+
+#### D3. Imagem do laço e comandos permitidos (Z15)
+
+| | |
+|---|---|
+| **Pendente** | Construir ou escolher uma imagem própria mínima, fixada por digest, e definir a lista de comandos (hoje vazia; `run_command` não executa nada). |
+| **Por quê** | O vínculo usa um marcador de imagem nula, e o runtime recusa rodadas sem digest real. |
+| **Alternativas** | (a) imagem mínima própria (Node e ferramentas estritas), com build reprodutível; (b) imagem oficial fixada por digest (a dos testes); (c) manter sem comandos (o agente só lê e escreve na cópia isolada). |
+| **Riscos** | Imagem grande amplia a superfície de ataque; build sem reprodutibilidade quebra o vínculo; comandos abrem execução arbitrária se a lista não for exata. |
+| **Recomendação** | (c) na primeira liberação; (a) depois, com argv exatos por papel. |
+| **Dependências** | D2. |
+| **Consequência** | Define o que um agente consegue validar (testes e lint) dentro da execução. |
+
+#### D4. Job opcional de Docker real no CI (G4, `.github/**`)
+
+| | |
+|---|---|
+| **Pendente** | Aplicar `docs/propostas/ci-sandbox-docker.patch`: job fora do `needs` do deploy, imagem por digest, `contents: read`. |
+| **Por quê** | O isolamento só foi demonstrado no Docker Desktop/WSL2. Uma regressão nos argumentos do contêiner passa no CI atual. |
+| **Alternativas** | (a) job opcional (recomendado); (b) passo dentro do `verify-and-build` (rejeitado: enfraquece o check obrigatório); (c) não aplicar. |
+| **Riscos** | Depende de pull anônimo do Docker Hub; acrescenta de 3 a 6 minutos. |
+| **Recomendação** | (a). |
+| **Dependências** | Nenhuma técnica. Precede a S20. |
+| **Consequência** | Primeira evidência em Linux nativo (cgroup v2 e kernel do host). |
+
+#### D5. Endurecimento do motor (userns-remap ou ECI, perfil seccomp próprio)
+
+| | |
+|---|---|
+| **Pendente** | Configuração global do Docker no computador: uid remapeado, seccomp mais restrito que o padrão, ou ECI. |
+| **Por quê** | Hoje o uid 10001 do contêiner é o mesmo na VM, e o seccomp é o padrão do motor. |
+| **Alternativas** | (a) userns-remap ou ECI; (b) perfil seccomp próprio; (c) aceitar o residual com a S20 limitada a tarefas de leitura. |
+| **Riscos** | Configuração global afeta outros projetos; um perfil seccomp errado quebra o Node. |
+| **Recomendação** | (b) primeiro, versionado e testado no `test:sandbox`; (a) quando houver máquina dedicada. |
+| **Dependências** | D2. |
+| **Consequência** | Reduz o impacto de uma fuga do contêiner. |
+
+#### D6. Abertura da S20 (execução real) e SR-8
+
+| | |
+|---|---|
+| **Pendente** | Abrir o portão `S20_GATE`, ligar lançador e sandbox na produção e passar pela revisão de segurança humana (SR-8). |
+| **Por quê** | É o objetivo funcional do 5B. |
+| **Alternativas** | (a) etapa 1 restrita (agentes só de leitura, sem comandos, um por vez, orçamento curto); (b) não abrir. |
+| **Riscos** | Execução de código gerado por modelo; dependência de D2–D5 e D7. |
+| **Recomendação** | (a), só depois de D1, D2, D4, D7 e da revisão humana SR-8. |
+| **Dependências** | D1, D2, D3, D4, D7 (D5 recomendada). |
+| **Consequência** | Habilita o produto de ponta a ponta. Sem isso, o painel só prepara e recusa (423). |
+
+#### D7. Identidade do aprovador (SR-1, Z22)
+
+| | |
+|---|---|
+| **Pendente** | Hoje o aprovador é a sessão local `local-user`: token de escrita mais código de uso único exibido no terminal. |
+| **Por quê** | Auditoria e responsabilidade: quem aprovou. |
+| **Alternativas** | (a) manter a sessão local para uso individual e registrar isso na ADR; (b) autenticação de sessão com usuário nomeado; (c) assinatura por chave do aprovador. |
+| **Riscos** | (b) e (c) mudam a arquitetura e a superfície de autenticação. |
+| **Recomendação** | (a) para uso pessoal local, documentada como limite; (b) antes de qualquer uso multiusuário. |
+| **Dependências** | Precede D6 para uso além do individual. |
+| **Consequência** | Define a validade da trilha de aprovação. |
+
+#### D8. Persistência: ADR 0007, retenção, criptografia e execuções no journal
+
+| | |
+|---|---|
+| **Pendente** | Aceitar a ADR 0007 (proposta); retenção (alternativas A–C); criptografia em repouso (A–D); gravar execuções no journal (B4-D). |
+| **Por quê** | Com persistência, a capacidade não volta (503 permanente) e o texto fica em claro no disco. Execuções não são auditáveis depois de um reinício. |
+| **Alternativas** | Retenção: compactação offline (recomendada), DELETE pela interface ou expiração automática (rejeitada). Criptografia: volume do SO (B), por campo (C) ou SQLCipher (D). |
+| **Riscos** | C ou D apressadas causam perda irrecuperável do histórico; expiração automática apaga sem confirmação. |
+| **Recomendação** | Aceitar a ADR 0007; retenção A; criptografia B agora e C depois; B4-D antes da S20. |
+| **Dependências** | B4-D precede D6. |
+| **Consequência** | A persistência continua opcional e desligada por padrão. |
+
+#### D9. Contrato HTTP 404 (`task-not-found`)
+
+| | |
+|---|---|
+| **Pendente** | Aplicar `docs/propostas/contrato-404-tarefa.patch`. |
+| **Por quê** | Tarefa inexistente hoje responde 409 `task-not-planned`, de forma incoerente com o chat. |
+| **Alternativas** | Código novo `task-not-found` (recomendado), reusar `not-found`, ou manter. |
+| **Riscos** | Baixos; falta teste para o ramo `"unavailable"`. |
+| **Recomendação** | Aplicar, acrescentando esse teste. |
+| **Dependências** | Nenhuma. |
+| **Consequência** | Pequena melhoria de contrato; não bloqueia nada. |
+
+#### D10. Governança: ADR 0005, G3, G5, Z5, L6, Z9, I29
+
+| Item | Pendente e por quê | Recomendação | Dependências |
+|---|---|---|---|
+| ADR 0005 | Governança unificada. Está proposta e já é aplicada em código (motor, AST e checker). | Aceitar depois da revisão humana da PR #3 | D1 |
+| G3 | O texto (agents.json, adaptadores, política) ainda descreve escrita do developer/coordinator em `apps/runtime/src`, que o motor já recusa | Alternativa A (alinhar o texto ao motor), com ciência humana | ADR 0005 |
+| G5 | Leitura dos nove agentes | (b) como política agora; (c) como alvo | ADR 0005 |
+| Z5 | Escrita do qa em `apps/*/test/**` | Manter negada até haver CI remoto, 2º revisor e sandbox para testes | D4, D6 |
+| L6 | Testes graváveis executam código no CI | Não aceitar antes do P1 remoto | — |
+| Z9 | Provedores de modelo e teto de tokens | Nenhum provedor até o aceite; primeiro modelo local, provedor externo só com redação | D6 |
+| I29 | Aplicação do patch produzido pelo agente ao repositório (hoje manual e inexistente) | Revisão e aplicação manuais, sem escrita do runtime no repositório | D6 |
+| ADR 0006 | Sandbox Docker (proposta) | Aceitar junto com D2 | D2 |
+
+#### D11. Produção
+
+| | |
+|---|---|
+| **Pendente** | Liberação de produção (deploy fora do Pages de demonstração). |
+| **Recomendação** | Só depois de D1, D6 e D8 e da revisão humana de segurança. Requisitos RQ-80 a RQ-83 abertos (TLS, segredos e rotação). |
+
+**Grafo de dependências (resumo):** D1 → integração. D4 + D5 → D2 → D3 → D6. D7 + D8 (B4-D) → D6 → D10 (Z5, Z9, I29) → D11. D9 é independente.
+
+**Próximo passo técnico sem decisão:** nenhum relevante. As frentes independentes estão esgotadas, e o que resta depende de D1–D11.
 
 ## 1. Onde o produto está
 
