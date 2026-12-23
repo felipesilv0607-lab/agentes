@@ -119,6 +119,37 @@ export function parseAllowList(text) {
   return allowed;
 }
 
+/**
+ * Exceções do HISTÓRICO (imutável): "<commit 40 hex> <sha256> <regra> <máximo> <motivo>".
+ * Valem só no modo --history, só para aquele commit, aquela impressão digital e aquela
+ * regra, e no máximo <máximo> ocorrências. Servem a um valor fictício que entrou num
+ * commit já enviado (sem force push) e saiu da árvore depois; a árvore nunca as usa.
+ * Chave: "<commit>:<sha256>:<regra>" → máximo. null = fora do formato.
+ */
+export function parseHistoryAllowList(text) {
+  const allowed = new Map();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const match = /^([0-9a-f]{40}) ([0-9a-f]{64}) ([a-z0-9-]+) ([1-9]) (.{10,})$/.exec(line);
+    if (match === null || !RULE_NAMES.has(match[3])) return null;
+    const key = `${match[1]}:${match[2]}:${match[3]}`;
+    if (allowed.has(key)) return null;
+    allowed.set(key, Number(match[4]));
+  }
+  return allowed;
+}
+
+function loadHistoryAllowed() {
+  let text;
+  try {
+    text = readFileSync(new URL("./secret-scan-history-allow.txt", import.meta.url), "utf8");
+  } catch {
+    return fail("secret-scan-history-allow.txt ausente");
+  }
+  return parseHistoryAllowList(text) ?? fail("secret-scan-history-allow.txt fora do formato");
+}
+
 function loadAllowed() {
   let text;
   try {
@@ -166,14 +197,23 @@ function main(argv) {
     for (const hit of scanText(text, allowed)) findings.push(`${blob.path}:${hit.line}: ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
   }
   if (argv.includes("--history")) {
+    const historyAllowed = loadHistoryAllowed();
+    const used = new Map();
     const log = git(["log", "--all", "-p", "--no-color", "--no-ext-diff", "--text", "--format=commit %H"]).toString("utf8");
     let commit = "?";
     let line = 0;
     for (const raw of log.split("\n")) {
       line += 1;
-      if (raw.startsWith("commit ")) commit = raw.slice(7, 19);
+      if (raw.startsWith("commit ")) commit = raw.slice(7);
       if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
-      for (const hit of scanText(raw.slice(1).replace(/\0/g, ""), allowed)) findings.push(`histórico ${commit} (linha ${line} do log): ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
+      for (const hit of scanText(raw.slice(1).replace(/\0/g, ""), allowed)) {
+        const key = `${commit}:${hit.fingerprint}:${hit.rule}`;
+        const max = historyAllowed.get(key) ?? 0;
+        const count = (used.get(key) ?? 0) + 1;
+        used.set(key, count);
+        if (count <= max) continue;
+        findings.push(`histórico ${commit.slice(0, 12)} (linha ${line} do log): ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
+      }
     }
   }
   if (findings.length > 0) {
