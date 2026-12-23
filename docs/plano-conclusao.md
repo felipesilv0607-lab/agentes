@@ -68,6 +68,98 @@ Revisões cruzadas por subagentes (NÃO são revisão humana): sem achado Críti
 
 Continuam **pendentes de decisão humana** (não tratadas como aprovadas): ADRs 0005, 0006 e 0007; criptografia em repouso; retenção e compactação; mudança da G3; Z9 (provedores e teto de tokens); Z15 (comandos); I29 (aplicação do patch); revisão humana das PRs; liberação de produção.
 
+### 0.3 Adendo 3 (2026-12-23, madrugada) — remediação de M1 e M3; S20 continua FECHADA
+
+**Estado inicial** (inspeção): `feat/block-5b` em `648ba03`, igual ao remoto, árvore limpa, um worktree; sem PR do 5B (existem #1 e #3, draft, do 5A); Node v24.15.0; Docker 29.9.2; nenhum contêiner do sandbox nem processo remanescente. **Evidência REMOTA** anterior: CI `51386985627` sobre `648ba03`, todos os jobs com sucesso e deploy pulado (disparado por `workflow_dispatch`). Ela vale só para `648ba03`, NÃO para os commits abaixo. A evidência local deste adendo está separada.
+
+**S20:** continua fechada. Nada neste adendo abre o portão, e não há flag de teste que o contorne. O portão só abre em testes que constroem o Coordinator com `{ realExecution: true }` explícito. A produção monta `S20_GATE`, `launcher: null`, `sandbox: null` e nenhum comando. A rota de aprovação responde 423 `execution-gate-closed`, coberta por `executionGate.test.ts` e `executionHttp.test.ts` no runtime real. Os bundles demo e published passaram pelo `check-bundle`, que proíbe rotas e flag de execução.
+
+**Commits** (`648ba03..54bd40e`):
+- `40517e9` M1 no runner;
+- `ea825ec` M3 e parada confirmada no Coordinator;
+- `7c42da7` fronteira de E/S (governança);
+- `a3a5b1c` dashboard;
+- `a3ed4d9` lint;
+- `7050a7a` M3, achados da revisão;
+- `38de475` Coordinator, achados da revisão;
+- `54bd40e` M1, achados da revisão.
+
+| Item | Antes | Depois | Evidência local |
+| --- | --- | --- | --- |
+| M1: cancelamento da rodada | Sem `AbortSignal`; o contêiner seguia até o tempo-limite | `docker kill` SÓ do id da execução, repetido enquanto falhar. Parada e remoção são CONFERIDAS no motor. A execução fica `running` com `stopRequested: true` até ambos confirmarem; sem confirmação em 90 s, `failed` com `sandbox-stop-unconfirmed` ou `stop-unconfirmed` (nunca "cancelada"), e a fila trava (503 `intervention-required`) até reinício. Nunca usa prune nem rótulo amplo no cancelamento | `sandboxRunner.test.ts` 20/20; `sandbox.docker.ts` 18/18 (Docker real: cancelamento com contêiner de outra instância intacto; ponta a ponta Coordinator → porta → contêiner, `cancelled` só após a confirmação) |
+| Casos 1–10 do §3 | — | 1 durante a rodada; 2 concorrente com a conclusão (primeira causa vence); 3 repetido (idempotente); 4 Docker indisponível (porta lança: não confirmado); 5 Docker lento (guarda de 15 s; 90 s no Coordinator); 6 kill falha (repetido; remoção confirmada prova a parada); 7 processo vivo após o primeiro sinal (`stop-unconfirmed`); 8 reinício (`shutdown` interrompe como `failed/runtime-restarted`; `recover()` sem retomada); 9 outra instância (Docker real); 10 fim natural durante o cancelamento (resultado descartado) | coordinator 33, runner 20, Docker 18 |
+| M3: filho do laço | Sem `--permission` | `--permission` com leitura SÓ dos módulos. Disco, subprocessos (também via binding), workers, addons e WASI ficam NEGADOS, o que se confirmou numa sonda com processo real. Sem subprocessos não há descendentes. Ambiente opaco, sem a conta; PATH do sistema; caminhos de leitura estritos | `executionLoop.test.ts` 8/8 |
+| M3: lacunas medidas | — | O Node 24.15 **não restringe a rede** (TCP, escuta, DNS) **nem sinais e prioridade** de outros processos da conta: `process.kill` do runtime foi reproduzido pela revisão (Alta). `isolation.network` e `isolation.signals` = false, e o Coordinator recusa aprovar (423 `isolation-unavailable`, nada consumido) e recusa lançar. **O lançamento fica BLOQUEADO neste ambiente, independentemente da S20** | sonda + mutação |
+| §5 validação do vínculo | Só na aprovação | `prepare` valida pelo Approval Service (orçamento, comandos, imagem). Idempotência por conversa, tarefa e agente. O hash aprovado precisa ser o visto. Réplica, troca de tarefa, expiração, 5 tentativas, consumo único e concorrência continuam cobertos | coordinator, `approval.test.ts` |
+| §6 `recover()` | Não ligado | Chamado na inicialização, uma vez (memorizado). Falha é definitiva: 503 `recovery-pending`, com aviso no terminal. Nunca retoma nada. Execuções em memória: depois de reiniciar não há o que reconciliar. Com persistência (ADR 0007), o estado persistido ativo vira `failed/runtime-restarted` ("interrompida": resultado desconhecido) e pede intervenção; nunca vira concluída | coordinator |
+| §7 ordem exit/close | `exit` | `close`: a última linha sempre chega antes do fim | 15 repetições com processo real |
+
+**Revisões cruzadas** por três subagentes (NÃO são revisão humana nem aprovação): sandbox, processo e governança/recuperação. Nenhuma achou falha Crítica. Todos os achados abaixo foram reproduzidos antes da correção, quando possível, e têm teste de regressão.
+
+- **Alta (M3), CORRIGIDA por bloqueio:** o filho pode sinalizar ou matar o runtime e processos da conta. A correção declara a lacuna e recusa lançar; o mecanismo definitivo depende da proposta abaixo.
+- **Média, CORRIGIDAS:**
+  - fila de tamanho 1 liberada com o filho possivelmente vivo;
+  - `kill` antes de o motor iniciar o contêiner;
+  - identidade da conta no PATH: o PATH foi reduzido. O resíduo de `os.userInfo`, hostname e argv está documentado.
+- **Baixas, CORRIGIDAS:**
+  - filho órfão por assinante reentrante;
+  - `prepare` e `approve` aceitos durante o encerramento;
+  - `recover()` repetível;
+  - abort perdido numa janela curta;
+  - idade de órfão curta: um contêiner recém-encerrado de outra instância viva era removido (reproduzido);
+  - remoção não repassada ao Coordinator;
+  - prazos somados acima do prazo do Coordinator;
+  - `create` expirado sem remoção;
+  - caminhos de leitura permissivos.
+- **Baixa, DOCUMENTADA (limitação do Node):** `fs.realpathSync` na versão JS revela se um caminho negado existe.
+
+**Mutação:** 33 mutantes nas proteções novas (M1, M3, recuperação, fila, vínculo e achados das revisões), todos mortos. O mutante que troca `close` por `exit` sobreviveu na primeira rodada, porque a corrida não se reproduz localmente em 15 repetições. A troca para `close` foi mantida pela semântica documentada do Node.
+
+**Evidência local** (Windows 11, Node 24.15, sobre `54bd40e`), separada da remota:
+- runtime: 311 testes passando e 1 pulado; typecheck limpo;
+- `test:sandbox` (Docker real): 18/18;
+- scripts: 243 passando e 2 pulados;
+- dashboard: 83 testes; typecheck e typecheck:test limpos; build;
+- `check-bundle`: demo e published ok;
+- lint: 0;
+- contrato: tsc ok;
+- adaptadores: idênticos;
+- `npm audit`: 0 no runtime e 0 no dashboard;
+- secret-scan: árvore e histórico ok, com 275 arquivos.
+
+A evidência remota deste estado vem do CI disparado depois do push.
+
+**Limitações e riscos pendentes**, nenhum tratado como aprovado:
+1. **Rede e sinais do filho:** bloqueiam o lançamento. É preciso decidir a proposta abaixo.
+2. **Docker no CI:** o `test:sandbox` roda só localmente. O workflow não foi enfraquecido nem ganhou etapa sem imagem fixada. Avaliação: um job opcional exigiria construir a imagem de teste por digest no runner, e a mudança do workflow fica para decisão.
+3. **Aprovador:** é a sessão local constante `local-user`, autenticada pelo código de uso único que aparece só no terminal (Z22). Nenhuma identidade pessoal foi inventada. Identificar a pessoa depende de SR-1 (autenticação de sessão, ainda pendente).
+4. **Execuções em memória:** a integração com o Event Store depende da ADR 0007, que não está aceita. Até lá, reiniciar perde o histórico das execuções, o que é seguro: nada é retomado.
+5. **Resíduos:** `os.userInfo`, hostname e argv/execPath revelam a conta; `realpathSync` revela se um caminho existe.
+6. **Guardas estáticas do portão:** contornáveis por reescrita (Baixa), compensadas pelo teste comportamental 423.
+
+**Proposta: isolamento do laço** (mudança de arquitetura; NÃO implementada, depende de decisão humana)
+- **Problema:** o Node 24.15 não oferece restrição de rede (não há `--allow-net`) nem de sinais e prioridade sobre processos da mesma conta. Um laço comprometido por injeção de prompt poderia exfiltrar o conteúdo lido ou derrubar o runtime.
+- **Alternativas:**
+  - (A) Laço num contêiner `--network none`, com os mesmos controles do sandbox (sem host, sem socket, `--cap-drop ALL`, usuário não root) e o canal pelos pipes do `docker start --attach`.
+  - (B) Laço sob outra conta local ou token restrito (AppContainer, integridade baixa), mais Job Object e firewall por programa.
+  - (C) Esperar uma versão do Node com permissão de rede e manter o bloqueio.
+- **Consequências:**
+  - (A) reaproveita a infraestrutura auditada (ADR 0006), exige uma imagem do laço por digest (Z15 e download pendentes) e Docker presente, e aumenta a latência.
+  - (B) é específica do Windows, exige configuração administrativa e é difícil de testar no CI.
+  - (C) não libera nada por tempo indeterminado.
+- **Riscos:**
+  - (A) superfície do motor Docker, um canal a mais.
+  - (B) erros de ACL, privilégio para criar a conta.
+- **Mitigações:** em (A), os mesmos testes negativos do sandbox, aplicados ao laço: rede, sinais (PID namespace) e disco.
+- **Testes de aceitação:** a sonda `loopProbe.ts` adaptada precisa falhar em TCP, DNS e sinal ao pai, e o `fullyIsolated` só pode passar a `true` com essa evidência.
+- **Recomendação:** (A), registrada como emenda da ADR 0004 ou da ADR 0006. **Pendente de decisão humana**, e não aceita aqui.
+
+**Próximo passo:**
+1. Push de `feat/block-5b`.
+2. CI por `workflow_dispatch`.
+3. PR em rascunho do 5B para main (sem merge).
+4. Decisões humanas: proposta de isolamento, revisão humana da PR, ADRs 0005/0006/0007, criptografia, retenção, G3, Z9, Z15, I29 e SR-1.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
