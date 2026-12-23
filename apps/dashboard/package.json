@@ -8,7 +8,7 @@
     "dev:local": "vite --mode runtime",
     "typecheck": "tsc --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json",
-    "lint": "cd ../.. && node apps/dashboard/node_modules/eslint/bin/eslint.js --max-warnings 0 -c apps/dashboard/eslint.config.mjs apps/dashboard/src apps/dashboard/test apps/runtime/src apps/runtime/test apps/publisher/src apps/publisher/test packages/orchestrator/src packages/contracts/src packages/agent-catalog/src",
+    "lint": "cd ../.. && node apps/dashboard/node_modules/eslint/bin/eslint.js --max-warnings 0 --no-inline-config -c apps/dashboard/eslint.config.mjs apps/dashboard/src apps/dashboard/test apps/dashboard/proxyGuard.ts apps/dashboard/vite.config.ts apps/runtime/src apps/runtime/test apps/publisher/src apps/publisher/test packages/orchestrator/src packages/orchestrator/test packages/contracts/src packages/agent-catalog/src",
     "test": "node --test \"test/**/*.test.ts\"",
     "build": "tsc -b && vite build",
     "build:published": "tsc -b && vite build --mode published",

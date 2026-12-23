@@ -73,6 +73,7 @@ jobs:
           scripts/chat-contract.test.mjs
           scripts/governance.test.mjs
           scripts/secret-scan.test.mjs
+          scripts/execution-contract.test.mjs
 
       - name: Secret scan (tracked files)
         # Formatos de credenciais conhecidos em todos os arquivos rastreados; valores nunca são

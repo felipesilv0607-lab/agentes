@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { fingerprint, RULES, scanText } from "./secret-scan.mjs";
+import { decodeForScan, fingerprint, parseAllowList, RULES, scanText } from "./secret-scan.mjs";
 
 const j = (...parts) => parts.join("");
 const SAMPLES = {
@@ -25,6 +25,10 @@ const SAMPLES = {
   "azure-storage-key": j("AccountKey=", "Q".repeat(86), "=="),
   "jwt": j("eyJ", "hbGciOiJIUzI1NiJ9", ".", "eyJ", "zdWIiOiIxMjM0NTY3ODkwIn0", ".", "SflKxwRJSMeKKF2QT4fwpM"),
   "url-with-password": j("postgres", "://admin:", "s3nh4Forte", "@db.interno:5432/app"),
+  "gitlab-token": j("glpat", "-", "Q7rZ3mXk2WpLn5VdR8kq"),
+  "huggingface-token": j("hf", "_", "Q7rZ3mXk2WpLn5VdR8kq2ZxV7mN4pL9s"),
+  "slack-webhook": j("https://hooks.slack", ".com/services/", "T0000/B0000/Q7rZ3mXk2WpLn5VdR8kq"),
+  "sendgrid-api-key": j("SG", ".", "Q7rZ3mXk2WpLn5Vd", ".", "R8kq2ZxV7mN4pL9sT3wY"),
 };
 
 test("cada regra detecta o seu formato, e só nomes de regra (nunca o valor) saem do resultado", () => {
@@ -49,14 +53,36 @@ test("texto comum, tokens de teste do projeto e URLs sem senha não disparam", (
 test("permissão por impressão digital EXATA: outro valor na mesma linha continua sendo achado", () => {
   const fixture = SAMPLES["github-token"];
   const real = j("ghp", "_", "Z9yX8wV7uT6sR5qP4oN3mL2kJ1iH0gF9eD8c");
-  const allowed = new Set([fingerprint(fixture)]);
+  const allowed = new Map([[fingerprint(fixture), new Set(["github-token"])]]);
   assert.deepEqual(scanText(fixture, allowed), []);
   const hits = scanText(`${fixture} ${real}`, allowed);
   assert.equal(hits.length, 1);
   assert.equal(hits[0].fingerprint, fingerprint(real));
+  // A permissão vale só para a regra registrada.
+  assert.equal(scanText(fixture, new Map([[fingerprint(fixture), new Set(["jwt"])]])).length, 1);
 });
 
-test("CLI num repositório temporário: achado → código 1, sem o valor no log; limpo → 0", (t) => {
+test("revisão cruzada (M1): linha longa, UTF-16, NUL isolado; binário de fato é pulado", () => {
+  const key = SAMPLES["aws-access-key-id"];
+  const has = (buffer) => { const text = decodeForScan(buffer); return text !== null && scanText(text).some((hit) => hit.rule === "aws-access-key-id"); };
+  assert.ok(has(Buffer.from(`${"x".repeat(30000)} ${key}`)), "linha com mais de 20000 caracteres");
+  assert.ok(has(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`K=${key}`, "utf16le")])), "UTF-16LE com BOM");
+  const be = Buffer.from(`K=${key}`, "utf16le"); be.swap16();
+  assert.ok(has(Buffer.concat([Buffer.from([0xfe, 0xff]), be])), "UTF-16BE com BOM");
+  assert.ok(has(Buffer.from(`K=${key}`, "utf16le")), "UTF-16LE sem BOM");
+  assert.ok(has(Buffer.concat([Buffer.from("a\0b "), Buffer.from(key)])), "NUL antes da chave");
+  assert.equal(decodeForScan(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0x0d, 0, 0, 0, 0, 0x49, 0x48, 0, 0])), null, "binário");
+});
+
+test("lista de permissões: formato estrito, regra conhecida, sem duplicatas", () => {
+  const sha = "a".repeat(64);
+  assert.equal(parseAllowList(`# comentário\n${sha} jwt valor fictício do teste X\n`).get(sha)?.has("jwt"), true);
+  for (const bad of [`${sha} regra-inexistente motivo longo aqui`, `${sha} jwt curto`, `${sha.slice(1)} jwt motivo longo aqui`, `${sha} jwt motivo longo aqui\n${sha} jwt motivo longo aqui`]) {
+    assert.equal(parseAllowList(bad), null, bad);
+  }
+});
+
+test("CLI num repositório temporário: achado → código 1, sem o valor no log; nomes como 1:x são lidos pelo blob", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "agentes-secret-scan-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = fileURLToPath(new URL("./secret-scan.mjs", import.meta.url));
@@ -73,4 +99,11 @@ test("CLI num repositório temporário: achado → código 1, sem o valor no log
   assert.equal(found.status, 1);
   assert.match(found.stderr, /config\.env:1: aws-access-key-id \[[0-9a-f]{12}\]/);
   assert.ok(!`${found.stdout}${found.stderr}`.includes(secret), "o valor nunca é impresso");
+  // Revisão cruzada (M1): `git show :1:x` leria o estágio 1; a leitura pelo id do objeto não.
+  if (process.platform !== "win32") {
+    git("rm", "-q", "--cached", "config.env");
+    writeFileSync(path.join(dir, "1:x.env"), `CHAVE=${secret}\n`);
+    git("add", "1:x.env");
+    assert.match(run().stderr, /1:x\.env:1: aws-access-key-id/);
+  }
 });

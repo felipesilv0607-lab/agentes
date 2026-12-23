@@ -33,8 +33,13 @@ export default tseslint.config(
   },
   {
     // Testes do dashboard compilam com o tsconfig de testes (tipos do Node).
-    files: ["**/dashboard/test/**/*.ts"],
+    files: ["**/dashboard/test/**/*.ts", "**/dashboard/proxyGuard.ts", "**/dashboard/vite.config.ts"],
     languageOptions: { parserOptions: { projectService: false, project: "./tsconfig.test.json", tsconfigRootDir: import.meta.dirname } },
+  },
+  {
+    // Testes do orquestrador compilam com o tsconfig do runtime (que os inclui).
+    files: ["**/orchestrator/test/**/*.ts"],
+    languageOptions: { parserOptions: { projectService: false, project: "../runtime/tsconfig.json", tsconfigRootDir: import.meta.dirname } },
   },
   {
     files: ["**/dashboard/src/**/*.tsx", "**/dashboard/src/**/*.ts"],
