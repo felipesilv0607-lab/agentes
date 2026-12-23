@@ -21,7 +21,10 @@ const ALLOWED_CONSUMERS = [
   "apps/runtime/src/approval/approvalService.ts",
   "apps/runtime/src/execution/",
   "apps/runtime/test/",
-  "apps/dashboard/src/runtime/",
+  // 5B.7: cliente LOCAL e tela de execução do dashboard.
+  "apps/dashboard/src/services/execution/",
+  "apps/dashboard/src/features/chat/ExecutionPanel.tsx",
+  "apps/dashboard/src/features/chat/executionLabels.ts",
   "apps/dashboard/test/",
 ];
 
