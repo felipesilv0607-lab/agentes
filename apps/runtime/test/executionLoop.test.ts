@@ -119,6 +119,8 @@ test("5B.4: runtime morto sem limpar → o filho percebe o stdin fechado e encer
 
 test("M3: com o lançador REAL (rede não isolada no Node 24) o Coordinator recusa aprovar e nada é lançado (fail-closed)", async () => {
   assert.equal(PROCESS_LAUNCHER_ISOLATION.network, false);
+  assert.equal(PROCESS_LAUNCHER_ISOLATION.signals, false);
+  assert.equal(fullyIsolated({ ...PROCESS_LAUNCHER_ISOLATION, network: true }), false, "rede sozinha não basta: sinais também");
   assert.equal(fullyIsolated(PROCESS_LAUNCHER_ISOLATION), false);
   const catalog = loadRuntimeCatalog(DEFAULT_REPO_ROOT);
   const codes = new Map<string, string>();
@@ -153,6 +155,10 @@ test("M3 (sonda adversarial, processo real): sem ler segredos nem o repositório
   const report = JSON.parse(JSON.parse(lines[0]!).summary) as Record<string, string>;
   for (const key of ["lerSegredo", "listarRepo", "escrever", "spawn", "exec", "fork", "worker", "binding"]) assert.equal(report[key], "ERR_ACCESS_DENIED", `${key}: ${report[key]}`);
   assert.equal(report.tcp, "permitido", "Node 24 não restringe rede: por isso isolation.network = false e o Coordinator recusa lançar");
+  // Lacuna medida (revisão M3, Alta): sinais e prioridade de outros processos da conta.
+  assert.equal(report.prioridade, "permitido");
+  assert.equal(report.sinalZero, "permitido");
+  assert.equal(PROCESS_LAUNCHER_ISOLATION.signals, false, "por isso o lançador declara sinais NÃO isolados");
   handle.kill();
   await exited;
 });
@@ -179,4 +185,12 @@ test("cancelamento com o lançador real derruba o processo filho", async () => {
   handle.kill();
   await exited;
   assert.ok(await waitFor(() => !alive(pid), 5_000));
+});
+
+test("M3 (revisão, Baixa): caminhos de leitura do filho são MÓDULOS absolutos — nunca raiz, diretório, `..`, curinga ou controle", () => {
+  const program = path.join(FIXTURES, "loopReport.ts");
+  for (const bad of ["C:\\", "/", DEFAULT_REPO_ROOT, `${FIXTURES}${path.sep}..${path.sep}..${path.sep}x.ts`, "relativo.ts", `${program}?`, `${program};C:\\`, `${program}\u0000`, "C:\\a\\*.ts", "C:\\a,b.ts"]) {
+    assert.throws(() => createProcessLauncher(program, PARENT_ENV, process.execPath, [bad]), /inválido/, JSON.stringify(bad));
+  }
+  assert.ok(createProcessLauncher(program, PARENT_ENV, process.execPath, READS));
 });

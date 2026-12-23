@@ -328,7 +328,7 @@ test("M1 ponta a ponta (Docker real): Coordinator cancela durante a rodada → '
   const exitListeners: ((code: number | null) => void)[] = [];
   // Laço falso (o processo real não é lançável no Node 24: rede não isolada, M3).
   const launcher = {
-    isolation: { filesystem: true, childProcesses: true, workers: true, network: true },
+    isolation: { filesystem: true, childProcesses: true, workers: true, network: true, signals: true },
     launch: () => ({
       pid: undefined,
       send: (message: unknown) => void sent.push(JSON.stringify(message)),

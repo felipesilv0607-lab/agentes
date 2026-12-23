@@ -38,6 +38,10 @@ await attempt("tcp", () => new Promise<void>((resolve, reject) => {
     });
   });
 }));
+// Sinais/prioridade sobre OUTRO processo (o pai): chamada inócua (mesma prioridade), só para medir.
+const os = await import("node:os");
+await attempt("prioridade", () => os.setPriority(process.ppid, os.getPriority(process.ppid)));
+await attempt("sinalZero", () => process.kill(process.ppid, 0));
 const loop = wire();
 await loop.started;
 loop.step(JSON.stringify(report));

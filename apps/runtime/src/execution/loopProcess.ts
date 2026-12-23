@@ -23,7 +23,16 @@
  * - REDE NÃO É RESTRINGIDA pelo Node 24 (não existe `--allow-net`; TCP, escuta e DNS
  *   funcionam com `--permission`). Por isso `isolation.network` é `false` e o
  *   Coordinator RECUSA lançar (fail-closed) — independentemente da S20.
- * - Ambiente e diretório de trabalho sem o nome da conta (valores opacos e fixos).
+ * - SINAIS E PRIORIDADE NÃO SÃO RESTRINGIDOS (revisão adversarial M3, Alta, reproduzida):
+ *   o filho consegue `process.kill` do runtime e de qualquer processo da MESMA conta, e
+ *   `os.setPriority` deles. Impedir isso exige outra conta ou token restrito
+ *   (AppContainer, integridade baixa) — um Job Object, sozinho, não impede abrir processos
+ *   da mesma conta — ou o laço em contêiner. Por isso `isolation.signals` é `false` e o Coordinator também recusa.
+ * - Variáveis de ambiente e diretório de trabalho sem o nome da conta (valores opacos),
+ *   PATH reduzido a `SYSTEMROOT\System32`. RESÍDUO (não removível sem outra conta ou
+ *   contêiner): `os.userInfo()` e `os.hostname()` vêm da API do sistema; argv/execPath
+ *   podem conter a pasta da conta; `fs.realpathSync` (versão JS) revela a EXISTÊNCIA de
+ *   caminhos negados (só a versão nativa é bloqueada; limitação do Node 24).
  */
 
 import { spawn } from "node:child_process";
@@ -58,6 +67,8 @@ export function neutralWindowsIdentity(env: Readonly<Record<string, string>>): R
     SYSTEMDRIVE: drive,
     TEMP: opaque,
     TMP: opaque,
+    // O filho não cria processos: PATH só com o diretório do sistema (sem pastas da conta).
+    PATH: `${env.SYSTEMROOT}\\System32`,
   };
 }
 
@@ -72,10 +83,12 @@ export interface LoopIsolation {
   readonly childProcesses: boolean;
   readonly workers: boolean;
   readonly network: boolean;
+  /** Sinais/prioridade sobre OUTROS processos da conta (`process.kill`, `os.setPriority`). */
+  readonly signals: boolean;
 }
 
 export const fullyIsolated = (isolation: LoopIsolation): boolean =>
-  isolation.filesystem === true && isolation.childProcesses === true && isolation.workers === true && isolation.network === true;
+  isolation.filesystem === true && isolation.childProcesses === true && isolation.workers === true && isolation.network === true && isolation.signals === true;
 
 /**
  * Medido no Node 24.15 (teste `executionLoop.test.ts`): com `--permission`, disco,
@@ -83,7 +96,7 @@ export const fullyIsolated = (isolation: LoopIsolation): boolean =>
  * comprovado por teste negativo de rede (ex.: Node com `--allow-net` ou o laço em contêiner
  * sem rede — proposta na ADR 0004/plano §0.2), nunca só a versão do Node.
  */
-export const PROCESS_LAUNCHER_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: false });
+export const PROCESS_LAUNCHER_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: false, signals: false });
 
 export class LoopLaunchError extends Error {}
 
@@ -113,7 +126,14 @@ export interface LoopLauncher {
 export function createProcessLauncher(programPath: string, parentEnv: Readonly<Record<string, string | undefined>>, nodeBinary: string, readPaths: readonly string[]): LoopLauncher {
   // Leitura só do programa e dos módulos que ele importa (caminhos absolutos, sem curingas).
   const reads = [programPath, ...readPaths];
-  for (const file of reads) if (!/^([A-Za-z]:[\\/]|\/)/.test(file) || file.includes("*") || /[\r\n,]/.test(file)) throw new LoopLaunchError("caminho de leitura do laço inválido");
+  // Cada caminho é um MÓDULO (extensão de código), absoluto, sem `..`, curingas, separadores
+  // de lista nem caracteres de controle: nunca a raiz da unidade nem um diretório inteiro.
+  for (const file of reads) {
+    const absolute = /^([A-Za-z]:[\\/]|\/)/.test(file);
+    const isModule = /\.(ts|mts|js|mjs)$/i.test(file);
+    const traversal = file.split(/[\\/]/).some((segment) => segment === ".." || segment === ".");
+    if (!absolute || !isModule || traversal || /[*?;,\u0000-\u001f]/.test(file)) throw new LoopLaunchError("caminho de leitura do laço inválido");
+  }
   const env = childEnvironment(parentEnv);
   const childEnv = { ...env, ...neutralWindowsIdentity(env) };
   return Object.freeze({
