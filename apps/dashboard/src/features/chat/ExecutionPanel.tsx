@@ -20,7 +20,7 @@ function BindingDetails({ dto }: { dto: ExecutionDto }) {
       <dt>Impressão digital do plano (hash)</dt><dd><code>{b.planHash}</code></dd>
       <dt>Ferramentas</dt><dd>{b.tools.map((tool) => TOOL_LABELS[tool] ?? tool).join(", ")}</dd>
       <dt>Rede</dt><dd>{b.network === "none" ? "nenhuma" : b.network}</dd>
-      <dt>Comandos fixos</dt><dd>{b.commands.length === 0 ? "nenhum (a lista de comandos ainda não foi liberada)" : b.commands.map((argv) => argv.join(" ")).join(" · ")}</dd>
+      <dt>Comandos fixos</dt><dd>{b.commands.length === 0 ? "nenhum" : b.commands.map((argv) => argv.join(" ")).join(" · ")}</dd>
       <dt>Permissões especiais</dt><dd>{b.restrictedGrants.length === 0 ? "nenhuma" : b.restrictedGrants.join(", ")}</dd>
       <dt>Imagem do ambiente isolado (sandbox)</dt><dd><code>{b.imageDigest}</code></dd>
       <dt>Limites do contêiner</dt><dd>{b.limits.cpus} CPU · {b.limits.memoryMiB} MiB · {b.limits.pids} processos · {b.limits.timeoutSeconds} s · cópia do código {b.limits.workspaceMiB} MiB</dd>
