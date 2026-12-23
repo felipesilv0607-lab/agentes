@@ -12,18 +12,18 @@ index d637038..64f99ce 100644
        return "Capacidade de execuções pendentes atingida. Cancele uma pendente ou aguarde expirar.";
      case "approval-refused":
 diff --git a/apps/dashboard/test/execution.test.ts b/apps/dashboard/test/execution.test.ts
-index 69bd42a..816bda7 100644
+index 456c808..c474d49 100644
 --- a/apps/dashboard/test/execution.test.ts
 +++ b/apps/dashboard/test/execution.test.ts
-@@ -253,7 +253,7 @@ test("cliente: rotas desligadas (proxy/runtime sem código) → 'disabled'; erro
-   await none.c.load(CID, TID);
-   assert.equal(none.c.getState().availability, "available");
-   assert.equal(none.c.getState().byTask[TID], undefined);
--  for (const code of ["execution-gate-closed", "invalid-approval-code", "binding-changed", "execution-busy", "task-not-planned", "capacity"]) {
-+  for (const code of ["execution-gate-closed", "invalid-approval-code", "binding-changed", "execution-busy", "task-not-planned", "task-not-found", "capacity"]) {
+@@ -257,6 +257,8 @@ test("cliente: rotas desligadas (proxy/runtime sem código) → 'disabled'; erro
      const text = executionErrorMessage(new ExecutionHttpError(409, code));
      assert.ok(text.length > 20 && !text.includes(code), code);
    }
++  // Contrato 404: tarefa inexistente tem texto próprio (não "Execução não encontrada" nem o genérico).
++  assert.match(executionErrorMessage(new ExecutionHttpError(404, "task-not-found")), /^Conversa ou tarefa não encontrada/);
+   assert.match(executionErrorMessage(new Error("<script>")), /^Falha ao falar/);
+ });
+ 
 diff --git a/apps/runtime/src/app.ts b/apps/runtime/src/app.ts
 index 16e9bed..01fa113 100644
 --- a/apps/runtime/src/app.ts

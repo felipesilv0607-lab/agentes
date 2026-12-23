@@ -22,7 +22,7 @@ Análise feita por IA (Claude), em 2026-12-23. Não é revisão humana.
 
 | Risco | Avaliação |
 |---|---|
-| **Perda de dados** | **Baixo.** Cada unidade é gravada e confirmada (`synchronous = FULL`) antes de a memória ficar visível. `journal.ops` é só uma cópia de leitura da abertura, e perdê-la não perde nada. |
+| **Perda de dados** | **Sem `AGENTES_RUNTIME_DATA_DIR` (padrão):** não há journal (`app.ts` usa `journal = null`), e um reinício perde conversas, tarefas e eventos por desenho. **Com o journal: baixo.** Cada unidade é gravada e confirmada (`synchronous = FULL`) antes de a memória ficar visível. `journal.ops` é só uma cópia de leitura da abertura, e perdê-la não perde nada. |
 | **Memória** (o B4 propriamente dito) | **Médio, para uso longo.** A cópia retida cresce com o **histórico inteiro**, não com o estado vivo: cada atualização de tarefa ou conversa e cada chave de idempotência, mesmo expirada, fica para sempre. Ela não é liberada depois da inicialização. Não há limite. |
 | **Tempo de inicialização** | **Médio, para uso longo.** A abertura é O(histórico): hash, parse e reprodução de todas as linhas. Sem compactação, o tempo cresce indefinidamente. |
 | **Recuperação** | Correta hoje: a cadeia é conferida e um defeito impede a inicialização (fail-closed). Um banco grande só piora o tempo. |

@@ -1,6 +1,6 @@
 > **Estado: PROPOSTA, NÃO APLICADA.** Mudança de contrato HTTP. Aplicar exige a decisão do
 > responsável (Felipe). Patch versionado: `docs/propostas/contrato-404-tarefa.patch`
-> (`git apply --check` rc=0 sobre `feat/block-5b-pendencias` em 2026-12-23).
+> (`git apply --check` rc=0 sobre `feat/block-5b-pendencias` em `87cfbb8`, 2026-12-23; regenerado depois da revisão independente feita por IA).
 
 # Proposta: preparar execução de tarefa inexistente responde 404 `task-not-found`, não 409
 
@@ -48,7 +48,7 @@ Consequências:
   `"unavailable"`, sem agentes e sem hash. Isso continua **fail-closed** exatamente como hoje:
   `prepare` responde 409, e a aprovação e o passo do laço cancelam.
 - No dashboard, `RuntimeExecutionClient.ts` ganha a mensagem "Conversa ou tarefa não encontrada no
-  runtime (pode ter sido removida). Nada foi preparado.", e o teste de códigos passa a incluir o novo.
+  runtime (pode ter sido removida). Nada foi preparado.", e um teste confere esse texto com o status real (404).
 - `docs/operacao-runbook.md` ganha uma linha 404 `task-not-found` na tabela de respostas.
 - Testes:
   - unitário do Coordinator: tarefa inexistente gera `task-not-found:404`, e a cancelada continua `task-not-planned:409`;

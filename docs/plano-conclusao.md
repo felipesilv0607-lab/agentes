@@ -314,7 +314,7 @@ O comando complementar do usuário pediu para avançar nas pendências independe
 **Isolamento do trabalho:**
 - worktree separada, fora da pasta do repositório: branch **`feat/block-5b-pendencias`**, criada a partir de `f0c45b8`;
 - `feat/block-5b` **não foi tocada**;
-- nenhum outro processo estava ativo nela: o comando mestre tinha concluído a etapa do Adendo 4 e não havia worktree nem tarefa em segundo plano;
+- na verificação inicial não havia outra worktree, outra branch em edição nem tarefa em segundo plano associada à `feat/block-5b`, e todo o trabalho desta etapa ficou na branch separada;
 - `node_modules` por junção, só leitura, com os mesmos pacotes do checkout principal;
 - **nada enviado ao remoto**: o comando não autorizou push.
 
@@ -342,7 +342,7 @@ O comando complementar do usuário pediu para avançar nas pendências independe
 
 **B4, journal. PROPOSTA, NÃO IMPLEMENTADA** ([`propostas/journal-ops-memoria.md`](propostas/journal-ops-memoria.md)):
 - `journal.ops` guarda o histórico inteiro, inclusive versões superadas, durante todo o processo. Ele é usado só uma vez, no `reduce` da inicialização;
-- risco de perda: baixo (`synchronous = FULL`, transação por unidade);
+- risco de perda: baixo **com** `AGENTES_RUNTIME_DATA_DIR` configurado (`synchronous = FULL`, transação por unidade). **Sem** ele (padrão), não há journal e um reinício perde tudo, por desenho;
 - riscos de memória e de tempo de inicialização: médios no uso longo;
 - lacuna de auditoria: as execuções vivem só em memória;
 - recomendação, em ordem:
@@ -379,6 +379,16 @@ O comando complementar do usuário pediu para avançar nas pendências independe
 - scripts: 245 (243 passaram, 2 pulados);
 - secret-scan da árvore ok (288 arquivos);
 - **CI remoto não executado** para estes commits: nada foi enviado.
+
+**Revisão independente, feita por IA (subagente, não humana):**
+- nenhum achado High ou Medium;
+- 3 Low e 3 Nit, todos tratados:
+  - texto do isolamento do trabalho corrigido;
+  - ressalva do modo sem `AGENTES_RUNTIME_DATA_DIR` no B4;
+  - ramo `"unavailable"` do patch confirmado fail-closed nas 4 chamadas (continua sem teste próprio, como declarado);
+  - teste do patch com o status real 404 (patch regenerado e retestado: runtime 339 (338 passaram, 1 pulado), dashboard 87/87);
+  - "Comandos fixos: nenhum" sem afirmação datada;
+  - teste do fuso tolerante a ICU (`87cfbb8`).
 
 **Governança preservada:**
 - a S20 continua fechada e o `app.ts` de produção não foi alterado nesta branch;
