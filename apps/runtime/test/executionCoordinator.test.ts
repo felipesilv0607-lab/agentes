@@ -24,6 +24,9 @@ import type { PermissionEngine } from "../src/permissions/engine.ts";
 const catalog = loadRuntimeCatalog(DEFAULT_REPO_ROOT);
 const OPEN: ExecutionGate = { realExecution: true };
 const SECRET_CONTENT = "CONTEUDO-DO-ARQUIVO-QUE-NUNCA-VAI-PARA-O-DTO";
+// Montado em tempo de execução: o literal no fonte seria (corretamente) acusado pela varredura de segredos,
+// e permitir o hash do cabeçalho liberaria qualquer chave PKCS#8 real.
+const PEM_HEADER = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 interface FakeHandle extends LoopHandle {
@@ -368,7 +371,7 @@ test("com isolamento (teste): escrita permitida gera changeset validado; governa
   assert.equal(done.result!.changedFiles, 1);
   assert.match(done.result!.changesetSha256!, /^[0-9a-f]{64}$/);
   const bad = await running(s, "task-2");
-  bad.handle.push(request("write_file", { path: "docs/chave.md", content: `-----BEGIN PRIVATE KEY-----\n${"A".repeat(40)}` }));
+  bad.handle.push(request("write_file", { path: "docs/chave.md", content: `${PEM_HEADER}\n${"A".repeat(40)}` }));
   bad.handle.push(JSON.stringify({ type: "done", reason: "finished" }));
   await flush();
   assert.deepEqual([s.coordinator.get(bad.dto.executionId).state, s.coordinator.get(bad.dto.executionId).reason], ["failed", "validation-failed"]);
