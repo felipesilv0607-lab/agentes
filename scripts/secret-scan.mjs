@@ -114,6 +114,10 @@ export function parseAllowList(text) {
     if (line === "" || line.startsWith("#")) continue;
     const match = /^([0-9a-f]{64}) ([a-z0-9-]+) (.{10,})$/.exec(line);
     if (match === null || !RULE_NAMES.has(match[2]) || allowed.get(match[1])?.has(match[2])) return null;
+    // A regra private-key casa SÓ o cabeçalho: qualquer impressão dela é a de um cabeçalho genérico e
+    // liberaria toda chave daquele tipo (revisão da PR #3, A1). Proibida na lista geral; valor fictício
+    // já enviado usa a lista do HISTÓRICO (por commit e contagem).
+    if (match[2] === "private-key") return null;
     allowed.set(match[1], new Set([...(allowed.get(match[1]) ?? []), match[2]]));
   }
   return allowed;

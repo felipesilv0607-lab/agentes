@@ -262,7 +262,8 @@ test("guarda de saída recusa segredos e caminhos locais (defesa em profundidade
   const fake = fakeFetch(() => json({}));
   const gateway = createModelGateway(loadModelGatewayConfig(ENV), { fetch: fake.fetch, protectedValues: ["token-do-runtime-0123456789abcdef"] });
   const leaks = [
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
+    // Cabeçalhos montados em tempo de execução: o literal no repositório liberaria a regra na varredura.
+    ["-----BEGIN OPENSSH", "PRIVATE KEY-----\nabc"].join(" "),
     `use a chave ${ANTHROPIC_KEY}`,
     "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
     "AKIAABCDEFGHIJKLMNOP",
@@ -291,7 +292,7 @@ test("RV-A-L6: guarda de saída não é contornada por escapes JSON, barras dupl
     "\\\\servidor\\c$\\Users\\alguem\\x.txt", // UNC
     "//servidor/compartilhado/Users/alguem/x", // UNC com barras normais
     "\\\\?\\C:\\Users\\alguem\\x.txt", // prefixo de caminho longo
-    `segredo em base64: ${b64("-----BEGIN RSA PRIVATE KEY-----\nabc")}`,
+    `segredo em base64: ${b64(["-----BEGIN RSA", "PRIVATE KEY-----\nabc"].join(" "))}`,
     `base64url: ${b64url("ghp_0123456789abcdefghijklmnopqrstuvwxyz")}`,
     `protegido em base64: ${b64("token-do-runtime-0123456789abcdef")}`,
   ];
