@@ -8,6 +8,7 @@
     "dev:local": "vite --mode runtime",
     "typecheck": "tsc --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json",
+    "lint": "cd ../.. && node apps/dashboard/node_modules/eslint/bin/eslint.js --max-warnings 0 -c apps/dashboard/eslint.config.mjs apps/dashboard/src apps/dashboard/test apps/runtime/src apps/runtime/test apps/publisher/src apps/publisher/test packages/orchestrator/src packages/contracts/src packages/agent-catalog/src",
     "test": "node --test \"test/**/*.test.ts\"",
     "build": "tsc -b && vite build",
     "build:published": "tsc -b && vite build --mode published",
@@ -26,7 +27,10 @@
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.0",
+    "eslint": "9.39.5",
+    "eslint-plugin-react-hooks": "5.2.0",
     "typescript": "^5.7.0",
+    "typescript-eslint": "8.77.0",
     "vite": "^6.4.6"
   }
 }
