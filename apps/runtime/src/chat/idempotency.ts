@@ -55,6 +55,14 @@ export interface IdempotencySeedEntry {
  * `seed`: entradas do journal (última por chave); as já expiradas em `nowMs` são
  * descartadas, como no estágio. Acima do limite → a inicialização falha.
  */
+/**
+ * Recuo de relógio tolerado na reidratação (NTP, snapshot de VM, restauração em outra
+ * máquina): antes, 1 s de recuo tornava a entrada "malformada" e o runtime não iniciava
+ * (revisão de persistência 2026-12-23, B1, reproduzido). Dentro da tolerância, a validade é
+ * LIMITADA a um TTL a partir de agora (nunca "eterna"); além dela, continua recusada.
+ */
+export const IDEMPOTENCY_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
+
 export function createIdempotencyStore(seed?: { readonly entries: readonly IdempotencySeedEntry[]; readonly nowMs: number }): IdempotencyStore {
   let entries: ReadonlyMap<string, Entry> = new Map();
   if (seed) {
@@ -71,10 +79,11 @@ export function createIdempotencyStore(seed?: { readonly entries: readonly Idemp
         }
       })();
       if (typeof scope !== "string" || scope.length === 0 || scope.length > 512 || !isIdempotencyKey(key) || extra !== undefined || typeof entry.hash !== "string" || !/^[0-9a-f]{64}$/.test(entry.hash)
-        || !Number.isSafeInteger(entry.expiresAt) || entry.expiresAt > seed.nowMs + IDEMPOTENCY_TTL_MS || responseBytes > MAX_IDEMPOTENCY_RESPONSE_BYTES) {
+        || !Number.isSafeInteger(entry.expiresAt) || entry.expiresAt > seed.nowMs + IDEMPOTENCY_TTL_MS + IDEMPOTENCY_CLOCK_SKEW_MS || responseBytes > MAX_IDEMPOTENCY_RESPONSE_BYTES) {
         throw new RangeError("journal: idempotência persistida malformada");
       }
-      if (entry.expiresAt > seed.nowMs) loaded.set(entry.key, Object.freeze({ hash: entry.hash, response: Object.freeze(cloneJson(entry.response)), expiresAt: entry.expiresAt }));
+      const expiresAt = Math.min(entry.expiresAt, seed.nowMs + IDEMPOTENCY_TTL_MS);
+      if (expiresAt > seed.nowMs) loaded.set(entry.key, Object.freeze({ hash: entry.hash, response: Object.freeze(cloneJson(entry.response)), expiresAt }));
     }
     if (loaded.size > MAX_IDEMPOTENCY_ENTRIES) throw new RangeError("journal: idempotência persistida acima do limite");
     entries = loaded;

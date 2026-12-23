@@ -29,7 +29,8 @@ import type { SandboxLimits, SandboxResult } from "../src/sandbox/dockerRunner.t
 import { writeTar } from "../src/sandbox/tar.ts";
 
 /** node:24-alpine (Node 24.24.0, BusyBox 1.38.0), digest do índice multiplataforma registrado em 2026-12-17. */
-export const SANDBOX_TEST_IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f";
+import { SANDBOX_TEST_IMAGE } from "./fixtures/sandboxImage.ts";
+export { SANDBOX_TEST_IMAGE };
 
 const READ_LIMITS = { maxEntries: 200, maxFileBytes: 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024 };
 const SMALL: SandboxLimits = { cpus: 1, memoryMiB: 256, pids: 64, timeoutSeconds: 20, workspaceMiB: 64 };
@@ -285,4 +286,91 @@ test("RV-B-L3: proxies do config.json do usuário não entram no ambiente do con
   assert.equal(result.status, "completed");
   const env = result.output?.files.get("env.txt")?.data.toString("utf8") ?? "";
   assert.doesNotMatch(env, /canary|CANARY|_proxy=|_PROXY=/);
+});
+
+test("M1 (Docker real): cancelar durante a rodada para ESTE contêiner, confirma no motor e não toca no de outra instância", async (t) => {
+  const other = spawnSync("docker", ["run", "--detach", "--network", "none", "--label", SANDBOX_LABEL, "--label", "agentes.instance=outra", "--entrypoint", "sh", SANDBOX_TEST_IMAGE, "-c", "sleep 120"], { encoding: "utf8", windowsHide: true });
+  assert.equal(other.status, 0, other.stderr);
+  const otherId = other.stdout.trim();
+  t.after(() => spawnSync("docker", ["rm", "--force", otherId], { windowsHide: true }));
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = runInSandbox({ enabled: true, image: SANDBOX_TEST_IMAGE, input: input(), command: ["sh", "/workspace/probe.sh", "time"], limits: { ...SMALL, timeoutSeconds: 120 }, maxOutputBytes: 1024 * 1024, readLimits: READ_LIMITS, signal: controller.signal });
+  // Espera o contêiner desta execução estar EM EXECUÇÃO (não o de outra instância).
+  const deadline = Date.now() + 30_000;
+  let mine = "";
+  while (Date.now() < deadline && mine === "") {
+    const list = spawnSync("docker", ["ps", "--quiet", "--filter", `label=${SANDBOX_LABEL}`, "--filter", "status=running"], { encoding: "utf8", windowsHide: true });
+    mine = list.stdout.split(/\s+/).filter((id) => id !== "" && !otherId.startsWith(id))[0] ?? "";
+    if (mine === "") await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  assert.notEqual(mine, "", "o contêiner da rodada chegou a rodar");
+  controller.abort();
+  controller.abort();
+  const result = await pending;
+  assert.deepEqual([result.status, result.stop, result.removal], ["cancelled", "confirmed", "confirmed"]);
+  assert.ok(Date.now() - started < 60_000, "parou muito antes do tempo-limite de 120 s");
+  const gone = spawnSync("docker", ["inspect", mine], { encoding: "utf8", windowsHide: true });
+  assert.notEqual(gone.status, 0, "o contêiner cancelado não existe mais");
+  const state = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", otherId], { encoding: "utf8", windowsHide: true });
+  assert.equal(state.stdout.trim(), "true", "o contêiner de outra instância continua em execução");
+  spawnSync("docker", ["rm", "--force", otherId], { windowsHide: true });
+  assert.equal(leftovers(), 0);
+});
+
+test("M1 ponta a ponta (Docker real): Coordinator cancela durante a rodada → 'cancelled' SÓ depois de o motor confirmar a parada", async () => {
+  const { createExecutionCoordinator } = await import("../src/execution/coordinator.ts");
+  const { createApprovalService } = await import("../src/approval/approvalService.ts");
+  const { createDockerSandboxPort } = await import("../src/sandbox/sandboxPort.ts");
+  const { createHash } = await import("node:crypto");
+  const catalog = loadRuntimeCatalog(DEFAULT_REPO_ROOT);
+  const sent: string[] = [];
+  const lineListeners: ((line: string | null) => void)[] = [];
+  const exitListeners: ((code: number | null) => void)[] = [];
+  // Laço falso (o processo real não é lançável no Node 24: rede não isolada, M3).
+  const launcher = {
+    isolation: { filesystem: true, childProcesses: true, workers: true, network: true, signals: true },
+    launch: () => ({
+      pid: undefined,
+      send: (message: unknown) => void sent.push(JSON.stringify(message)),
+      onLine: (listener: (line: string | null) => void) => void lineListeners.push(listener),
+      onExit: (listener: (code: number | null) => void) => void exitListeners.push(listener),
+      kill: () => setImmediate(() => exitListeners.forEach((listener) => listener(null))),
+    }),
+  };
+  const codes = new Map<string, string>();
+  const files = [{ path: "README.md", data: Buffer.from("base\n"), executable: false }];
+  const coordinator = createExecutionCoordinator({
+    approvals: createApprovalService(catalog.ids),
+    engine: createPermissionEngine(catalog.agents, { isolationEnabled: false }),
+    accessModeOf: (id) => catalog.get(id)?.accessMode,
+    gate: { realExecution: true }, // SÓ neste teste, com laço falso e comando de espera
+    taskInfo: () => ({ state: "planned", agentIds: ["qa-engineer"], planHash: "a".repeat(64) }),
+    baseCommit: () => "c".repeat(40),
+    workspace: (agentId, baseCommit) => ({ files, manifest: { baseCommit, agentId, entries: [{ path: "README.md", sha256: createHash("sha256").update("base\n").digest("hex"), size: 5, executable: false }], excluded: [] } }),
+    launcher,
+    sandbox: createDockerSandboxPort({ image: SANDBOX_TEST_IMAGE, maxOutputBytes: 1024 * 1024, readLimits: READ_LIMITS }),
+    commands: [["sleep", "120"]],
+    limits: { ...SMALL, timeoutSeconds: 120 },
+    announceCode: (id, code) => void codes.set(id, code),
+  });
+  await coordinator.recover();
+  const prepared = coordinator.prepare("conv-m1", "task-m1", "qa-engineer");
+  coordinator.approve(prepared.executionId, { bindingHash: prepared.bindingHash, code: codes.get(prepared.executionId)! });
+  const until = async (condition: () => boolean, ms: number): Promise<boolean> => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !condition()) await new Promise((resolve) => setTimeout(resolve, 100));
+    return condition();
+  };
+  assert.ok(await until(() => lineListeners.length > 0, 10_000), "laço lançado");
+  lineListeners.forEach((listener) => listener(JSON.stringify({ type: "tool-request", callId: `call_${"1".repeat(16)}`, tool: "run_command", args: { argv: '["sleep","120"]' } })));
+  const running = (): string => spawnSync("docker", ["ps", "--quiet", "--filter", `label=${SANDBOX_LABEL}`, "--filter", "status=running"], { encoding: "utf8", windowsHide: true }).stdout.trim();
+  assert.ok(await until(() => running() !== "", 30_000), "contêiner da rodada em execução");
+  const requested = coordinator.cancel(prepared.executionId);
+  assert.deepEqual([requested.state, requested.stopRequested], ["running", true], "pedido de parada não é 'cancelada'");
+  assert.ok(await until(() => coordinator.get(prepared.executionId).state === "cancelled", 60_000), `estado: ${coordinator.get(prepared.executionId).state}/${coordinator.get(prepared.executionId).reason}`);
+  assert.equal(coordinator.get(prepared.executionId).reason, "cancelled-by-user");
+  assert.equal(running(), "", "nenhum contêiner do sandbox continua em execução");
+  assert.equal(leftovers(), 0, "e nenhum ficou parado");
+  assert.ok(!sent.some((line) => line.includes("tool-result")), "nenhum resultado da rodada cancelada volta ao laço");
 });

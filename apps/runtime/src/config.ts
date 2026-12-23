@@ -13,6 +13,11 @@
  * - AGENTES_RUNTIME_WRITE_TOKEN      obrigatório só com o chat ligado; mesma política de formato
  *                                    do token de leitura e obrigatoriamente diferente dele
  *                                    (ADR 0003, seção 5.5). Nunca registrado nem devolvido
+ * - AGENTES_RUNTIME_EXECUTION_ENABLED `true` ou `false` (padrão `false`); só com o chat ligado.
+ *                                    Monta as rotas de PREPARAÇÃO, consulta, aprovação e
+ *                                    cancelamento de execuções (ADR 0004 rev. 2, SR-1). NÃO
+ *                                    libera execução real: o portão da S20 é um literal do
+ *                                    código (`execution/gate.ts`), fechado, e não é configurável
  * - AGENTES_RUNTIME_DATA_DIR         opcional (Bloco 7, ADR 0007): diretório ABSOLUTO do journal
  *                                    SQLite (`runtime.sqlite`), fora do repositório. Ausente =
  *                                    só memória (comportamento anterior). Ex.: %LOCALAPPDATA%\agentes\data
@@ -56,6 +61,8 @@ export interface RuntimeConfig {
    * lido). Guardado em `Secret`: serialização e `console.log` mostram `[redacted]`.
    */
   writeToken: Secret | null;
+  /** Rotas de execução do 5B (`AGENTES_RUNTIME_EXECUTION_ENABLED`); exige o chat. Não abre o portão da S20. */
+  executionEnabled: boolean;
   /** Bloco 7: diretório absoluto do journal, fora de `repoRoot`; `null` = só memória. */
   dataDir: string | null;
 }
@@ -97,6 +104,12 @@ function parseDataDir(raw: string | undefined, repoRoot: string): string | null 
   const relative = path.relative(fold(path.resolve(repoRoot)), fold(resolved));
   if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR não pode ficar dentro do repositório");
   return resolved;
+}
+
+function parseFlag(raw: string | undefined, name: string): boolean {
+  if (raw === undefined || raw === "false") return false;
+  if (raw === "true") return true;
+  throw new ConfigError(`${name} precisa ser true ou false`);
 }
 
 /** Só os literais `true` e `false` (falha fechada: `1`, `yes` ou `TRUE` impedem o início). */
@@ -177,6 +190,8 @@ export interface LoadConfigOptions {
 export function loadConfig(env: Readonly<Record<string, string | undefined>>, options: LoadConfigOptions = {}): RuntimeConfig {
   const token = parseToken(env.AGENTES_RUNTIME_TOKEN);
   const chatEnabled = parseChatEnabled(env.AGENTES_RUNTIME_CHAT_ENABLED);
+  const executionEnabled = parseFlag(env.AGENTES_RUNTIME_EXECUTION_ENABLED, "AGENTES_RUNTIME_EXECUTION_ENABLED");
+  if (executionEnabled && !chatEnabled) throw new ConfigError("AGENTES_RUNTIME_EXECUTION_ENABLED exige AGENTES_RUNTIME_CHAT_ENABLED=true");
   const repoRoot = options.repoRoot ?? DEFAULT_REPO_ROOT;
   return Object.freeze({
     repoRoot,
@@ -190,6 +205,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
     maxConnections: options.maxConnections ?? 128,
     maxEvents: options.maxEvents ?? 10_000,
     chatEnabled,
+    executionEnabled,
     writeToken: parseWriteToken(env.AGENTES_RUNTIME_WRITE_TOKEN, token, chatEnabled),
     dataDir: parseDataDir(env.AGENTES_RUNTIME_DATA_DIR, repoRoot),
   });

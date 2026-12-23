@@ -41,7 +41,8 @@ function files(dir) {
  * orquestrador (o chat DEMO existe só em `npm run dev`). Marcas: rota, cabeçalho de
  * idempotência e a resposta fixa do orquestrador (`packages/orchestrator/src/replies.ts`).
  */
-const CHAT_FORBIDDEN = ["/api/conversations", "idempotency-key", "executores bloqueados (A-M3"];
+// 5B.7: as rotas de execução também só existem no bundle de `--mode runtime` (desenvolvimento local).
+const CHAT_FORBIDDEN = ["/api/conversations", "idempotency-key", "executores bloqueados (A-M3", "/api/executions", "AGENTES_RUNTIME_EXECUTION_ENABLED"];
 const FORBIDDEN = ["/runtime-api", "x-agentes-dashboard", "AGENTES_RUNTIME_TOKEN", "AGENTES_RUNTIME_WRITE_TOKEN", "AGENTES_RUNTIME_CHAT_ENABLED", "AGENTES_ANTHROPIC_API_KEY", "AGENTES_OPENAI_API_KEY", ...CHAT_FORBIDDEN];
 /** Qualquer endereço de loopback com porta (revisão S-10), não só 127.0.0.1:8787. */
 const LOOPBACK_WITH_PORT = /(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}/;

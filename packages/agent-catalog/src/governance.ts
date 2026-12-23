@@ -88,6 +88,8 @@ const DATA = {
     "apps/runtime/test/persistence.test.ts",
     "apps/runtime/test/governance*.test.ts",
     "apps/runtime/test/approval.test.ts",
+    "apps/runtime/test/execution*.test.ts",
+    "apps/runtime/test/fixtures/**",
     "apps/runtime/test/sandbox*.ts",
     "apps/runtime/test/workspace.test.ts",
     "scripts/agent-adapters.test.mjs",

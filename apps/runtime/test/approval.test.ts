@@ -10,6 +10,8 @@ import { ApprovalError, APPROVAL_TTL_MS, createApprovalService, MAX_PENDING_APPR
 import type { ApprovalRequest } from "../src/approval/approvalService.ts";
 import { loadRuntimeCatalog } from "../src/catalog.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
+import { createHash } from "node:crypto";
+import { canonicalExecutionBinding, DEFAULT_EXECUTION_BUDGET } from "../../../packages/contracts/src/execution.ts";
 
 const ids = loadRuntimeCatalog(DEFAULT_REPO_ROOT).ids;
 const human = { kind: "human", id: "pessoa-local" } as const;
@@ -23,6 +25,9 @@ const request = (overrides: Partial<ApprovalRequest> = {}): ApprovalRequest => (
   network: "none",
   limits: { cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 },
   restrictedGrants: [],
+  imageDigest: `sha256:${"c".repeat(64)}`,
+  commands: [],
+  budget: { ...DEFAULT_EXECUTION_BUDGET },
   ...overrides,
 });
 
@@ -238,4 +243,46 @@ test("revisão cruzada B2/B3: relógio que volta não revive aprovação vencida
   assert.equal(code(() => service.consume(upper.approvalId, request({ taskId: "Task-Case" }))), "approval-used");
   assert.equal(service.revokeTask("TASK-CASE"), 1);
   assert.equal(code(() => service.consume(lower.approvalId, request({ taskId: "task-case" }))), "approval-used");
+});
+
+test("5B.3 (Z21, RV-B-M2 a): o hash é o SHA-256 da forma canônica do contrato e cobre imagem, comandos e orçamento", () => {
+  const base = request();
+  assert.equal(paramsHashOf(normalizeRequest(base, new Set(ids))), createHash("sha256").update(canonicalExecutionBinding(normalizeRequest(base, new Set(ids))), "utf8").digest("hex"));
+  const variants: Partial<ApprovalRequest>[] = [
+    { imageDigest: `sha256:${"d".repeat(64)}` },
+    { commands: [["npm", "test"]] },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, steps: 29 } },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, wallClockMs: 60_000 } },
+  ];
+  for (const variant of variants) {
+    const service = createApprovalService(ids);
+    const record = service.approve(base, human);
+    assert.equal(code(() => service.consume(record.approvalId, request(variant))), "approval-mismatch", JSON.stringify(variant));
+    // A tentativa trocada consumiu a aprovação: nem o pedido original passa depois (uso único).
+    assert.equal(code(() => service.consume(record.approvalId, base)), "approval-used");
+  }
+  // Ordem dos comandos faz parte do que foi aprovado.
+  const service = createApprovalService(ids);
+  const ordered = service.approve(request({ commands: [["a"], ["b"]] }), human);
+  assert.equal(code(() => service.consume(ordered.approvalId, request({ commands: [["b"], ["a"]] }))), "approval-mismatch");
+});
+
+test("5B.3: orçamento acima da diretriz Z23, modelo sem teto aprovado e comandos malformados são recusados", () => {
+  const service = createApprovalService(ids);
+  const invalid: Partial<ApprovalRequest>[] = [
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, steps: 31 } },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, toolCalls: 0 } },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, wallClockMs: 30 * 60 * 1000 + 1 } },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, modelTokens: 1000 } },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, extra: 1 } as never },
+    { imageDigest: "sha256:abc" },
+    { imageDigest: "alpine:latest" },
+    { commands: [[]] },
+    { commands: [["ok"], ["ok"]] },
+    { commands: [["rm", "-rf\u0000/"]] },
+    { commands: "npm test" as never },
+    { commands: Array.from({ length: 17 }, (_, i) => [`c${i}`]) },
+  ];
+  for (const variant of invalid) assert.equal(code(() => service.approve(request(variant), human)), "invalid-request", JSON.stringify(variant));
+  assert.equal(service.pendingCount(), 0);
 });

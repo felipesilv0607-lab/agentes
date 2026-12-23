@@ -8,7 +8,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { decodeForScan, fingerprint, parseAllowList, RULES, scanText } from "./secret-scan.mjs";
+import { readFileSync } from "node:fs";
+import { decodeForScan, fingerprint, parseAllowList, parseHistoryAllowList, RULES, scanText } from "./secret-scan.mjs";
 
 const j = (...parts) => parts.join("");
 const SAMPLES = {
@@ -106,4 +107,42 @@ test("CLI num repositório temporário: achado → código 1, sem o valor no log
     git("add", "1:x.env");
     assert.match(run().stderr, /1:x\.env:1: aws-access-key-id/);
   }
+});
+
+test("exceções do histórico: presas a commit, impressão digital, regra e máximo; formato estrito", () => {
+  const c = "a".repeat(40);
+  const h = "b".repeat(64);
+  const ok = parseHistoryAllowList(`# x\n${c} ${h} private-key 1 valor fictício removido\n`);
+  assert.equal(ok?.get(`${c}:${h}:private-key`), 1);
+  for (const bad of [
+    `${c.slice(1)} ${h} private-key 1 motivo longo o bastante`, // commit abreviado
+    `${c} ${h} regra-inexistente 1 motivo longo o bastante`,
+    `${c} ${h} private-key 0 motivo longo o bastante`,
+    `${c} ${h} private-key 10 motivo longo o bastante`,
+    `${c} ${h} private-key 1 curto`,
+    `${c} ${h} private-key 1 motivo longo o bastante\n${c} ${h} private-key 1 motivo longo o bastante`,
+  ]) assert.equal(parseHistoryAllowList(bad), null, bad);
+  // O arquivo real só contém exceções de commits completos (nada vale para a árvore).
+  const real = parseHistoryAllowList(readFileSync(new URL("./secret-scan-history-allow.sha256", import.meta.url), "utf8"));
+  assert.ok(real !== null && real.size <= 4);
+});
+
+test("CLI --history: o mesmo valor fictício em OUTRO commit continua reprovando", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "agentes-secret-scan-h-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("./secret-scan.mjs", import.meta.url));
+  const git = (...args) => assert.equal(spawnSync("git", args, { cwd: dir }).status, 0, args.join(" "));
+  git("init", "-q");
+  git("config", "user.email", "teste@example.invalid");
+  git("config", "user.name", "teste");
+  const header = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  writeFileSync(path.join(dir, "a.txt"), `${header}\n`);
+  git("add", "a.txt");
+  git("commit", "-q", "-m", "x");
+  git("rm", "-q", "a.txt");
+  git("commit", "-q", "-m", "y");
+  assert.equal(spawnSync(process.execPath, [script], { cwd: dir }).status, 0, "árvore limpa");
+  const run = spawnSync(process.execPath, [script, "--history"], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /histórico [0-9a-f]{12} .*private-key/);
 });

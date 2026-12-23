@@ -431,7 +431,24 @@ test("ROLLBACK real do SQLite: exceção dentro da transação não grava a linh
   journal.close();
   const reopened = openJournal(dir);
   t.after(() => reopened.close());
-  assert.deepEqual([reopened.head(), reopened.ops.length], [head, 1]);
+  assert.deepEqual([reopened.head(), reopened.takeOps().length], [head, 1]);
+});
+
+test("B4 (alternativa A): as operações da abertura são entregues uma vez e não ficam retidas no journal", (t) => {
+  const dir = tempDir(t);
+  const journal = openJournal(dir);
+  assert.deepEqual(journal.takeOps(), []);
+  journal.commit([{ op: "conversation", dto: { schemaVersion: "1.0", id: "conv_77777777-7777-4777-8777-777777777777", title: null, createdAt: "2026-12-23T12:00:00Z", updatedAt: "2026-12-23T12:00:00Z", messageCount: 0, lastTaskId: null } }], () => {});
+  // Segunda entrega recusada: nada do histórico continua acessível pelo objeto de vida longa.
+  assert.throws(() => journal.takeOps(), (error: unknown) => error instanceof JournalError && error.code === "ops-already-taken");
+  assert.equal(Object.hasOwn(journal, "ops"), false, "nenhuma propriedade expõe o histórico");
+  journal.close();
+  const reopened = openJournal(dir);
+  t.after(() => reopened.close());
+  const ops = reopened.takeOps();
+  assert.equal(ops.length, 1);
+  assert.ok(Object.isFrozen(ops));
+  assert.throws(() => reopened.takeOps(), /ops-already-taken/);
 });
 
 test("bloqueio exclusivo entre PROCESSOS reais", async (t) => {
@@ -447,4 +464,37 @@ test("bloqueio exclusivo entre PROCESSOS reais", async (t) => {
   child.kill();
   await new Promise((resolve) => child.on("exit", resolve));
   openJournal(dir).close();
+});
+
+test("B1 (revisão de persistência): relógio que VOLTA (1 s, 1 h) não impede reiniciar; validade limitada a um TTL a partir de agora; recuo absurdo continua recusado", async (t) => {
+  const key = "POST /api/conversations\u000066666666-6666-4666-8666-666666666666";
+  for (const back of [1_000, 60 * 60 * 1000]) {
+    const dir = tempDir(t);
+    forge(dir, [{ op: "idempotency", key, hash: "a".repeat(64), response: {}, expiresAt: clock + 15 * 60 * 1000 }]);
+    const saved = clock;
+    clock -= back;
+    try {
+      const runtime = await start(dir);
+      await runtime.close();
+    } finally {
+      clock = saved;
+    }
+  }
+  const absurd = tempDir(t);
+  forge(absurd, [{ op: "idempotency", key, hash: "a".repeat(64), response: {}, expiresAt: clock + 15 * 60 * 1000 + 25 * 60 * 60 * 1000 }]);
+  await assert.rejects(start(absurd), RangeError);
+});
+
+test("B3 (revisão de persistência): falha na inicialização DEPOIS de abrir o journal o fecha — o mesmo diretório reabre em seguida", async (t) => {
+  const dir = tempDir(t);
+  const config = loadConfig(
+    { AGENTES_RUNTIME_TOKEN: TEST_TOKEN, AGENTES_RUNTIME_PORT: "0", AGENTES_RUNTIME_DATA_DIR: dir, AGENTES_RUNTIME_CHAT_ENABLED: "true", AGENTES_RUNTIME_WRITE_TOKEN: WRITE_TOKEN },
+    { allowEphemeralPort: true, heartbeatMs: 50 },
+  );
+  // Falha simulada numa construção posterior ao journal (gateway de modelos).
+  const broken = { openai: { apiKey: { reveal: (): string => { throw new Error("falha simulada"); } } } } as never;
+  await assert.rejects(startRuntime(config, { modelGateway: broken }), /falha simulada/);
+  const runtime = await start(dir);
+  t.after(() => runtime.close());
+  assert.ok(runtime.journal !== null, "journal reaberto: a tentativa anterior não deixou o banco travado");
 });

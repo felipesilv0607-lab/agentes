@@ -77,9 +77,18 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
     "node:http": ["createServer", "type IncomingMessage", "type Server", "type ServerResponse"],
     "node:net": ["type AddressInfo"],
   },
+  // Execution Coordinator (ADR 0004 rev. 2 aceita, 5B.2/5B.3): hash do vínculo, código de uso
+  // único do terminal (Z22) por bytes aleatórios e comparação em tempo constante; id da execução.
+  "apps/runtime/src/execution/coordinator.ts": { "node:crypto": ["createHash", "randomBytes", "randomUUID", "timingSafeEqual"] },
+  // Processo filho do laço (Z19, 5B.4): binário do Node por argumentos fixos, sem shell, cwd temporário.
+  // Rotas de execução (5B.7): síncronas; só o tipo da requisição.
+  "apps/runtime/src/execution/executionRoutes.ts": { "node:http": ["type IncomingMessage"] },
+  "apps/runtime/src/execution/loopProcess.ts": { "node:child_process": ["spawn", "type ChildProcess"] },
   // Approval Service (ADR 0004, S1): hash canônico dos parâmetros e identificador aleatório da aprovação.
   "apps/runtime/src/approval/approvalService.ts": { "node:crypto": ["createHash", "randomUUID"] },
   // Sandbox Runner: cliente Docker por argumentos fixos, sem shell; desligado por padrão e sem chamador de produção.
+  // Adendo 4: lançador do laço em contêiner (NÃO montado pela produção; F5). Preparo opaco com cópias dos módulos.
+  "apps/runtime/src/sandbox/loopContainer.ts": { "node:child_process": ["spawn"], "node:crypto": ["randomUUID"], "node:fs": ["closeSync", "fstatSync", "lstatSync", "mkdirSync", "mkdtempSync", "openSync", "readdirSync", "readFileSync", "readlinkSync", "realpathSync", "rmSync", "writeFileSync"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:crypto": ["randomUUID"], "node:fs": ["statSync"], "node:fs/promises": ["mkdtemp"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
   // Bloco 7 (ADR 0007, proposta): journal SQLite no diretório de dados (fora do repositório),
@@ -112,6 +121,8 @@ const ALLOWED_GLOBALS = new Set([
 const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   // Approval Service: validade medida no relógio monotônico (revisão cruzada B2, 2026-12-23).
   "apps/runtime/src/approval/approvalService.ts": ["performance"],
+  // Execution Coordinator: orçamento no relógio monotônico, prazo de aprovação e tempo total (Z23).
+  "apps/runtime/src/execution/coordinator.ts": ["performance", "setTimeout", "clearTimeout", "AbortController"],
   // Model Gateway: desativado por padrão e sem chamador; único uso do fetch global.
   "apps/runtime/src/models/gateway.ts": ["fetch"],
   // Contratos (governança): obtém o construtor URL sem depender de tipos do DOM; só `(globalThis as ...).URL` (conferido).
@@ -122,6 +133,9 @@ const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   "apps/runtime/src/storage/cli.ts": ["console"],
   // Sandbox Runner (desligado por padrão, sem chamador de produção): limite rígido de tempo no host.
   "apps/runtime/src/sandbox/dockerRunner.ts": ["clearTimeout", "setTimeout"],
+  "apps/runtime/src/sandbox/loopContainer.ts": ["setTimeout"],
+  // Adendo 4 §4: prazo de esvaziamento depois do `exit` (corrida close/exit).
+  "apps/runtime/src/execution/loopProcess.ts": ["clearTimeout", "setTimeout"],
 });
 
 /** `Object` só por acesso a estas propriedades (sem getPrototypeOf, getOwnPropertyDescriptor(s), setPrototypeOf). */

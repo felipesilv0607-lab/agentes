@@ -1,6 +1,8 @@
 # Bloco 5B — dossiê de preparação para decisão (2026-12-23)
 
-**Natureza:** preparação técnica redigida pelo mesmo modelo que implementou o código. **Não aceita a ADR 0004, não autoriza implementação e não habilita execução.** A ADR 0004 rev. 2 (branch local `docs/adr-0004-rev2`) continua **proposta**; Z1 (aceite) e Z20 (autorização por etapa) são decisões humanas. Este dossiê consolida o que já está decidido como diretriz (Z13–Z24), o que já existe no código e o que falta, para que a decisão possa ser tomada sem retrabalho.
+**Atualização de 2026-12-23 (noite):** a ADR 0004 rev. 2 foi **ACEITA** pelo responsável, com a S20 atrás de portão próprio (ADR 0004, seção R11). Este dossiê fica como registro da preparação; o estado da implementação está em `docs/plano-conclusao.md` §0.2.
+
+**Natureza (texto original, preservado):** preparação técnica redigida pelo mesmo modelo que implementou o código. **Não aceita a ADR 0004, não autoriza implementação e não habilita execução.** A ADR 0004 rev. 2 (branch local `docs/adr-0004-rev2`) continua **proposta**; Z1 (aceite) e Z20 (autorização por etapa) são decisões humanas. Este dossiê consolida o que já está decidido como diretriz (Z13–Z24), o que já existe no código e o que falta, para que a decisão possa ser tomada sem retrabalho.
 
 Contrato executável correspondente (puro, **sem consumidor**): `packages/contracts/src/execution.ts`, testado por `scripts/execution-contract.test.mjs` (6 testes, inclusive um que falha se qualquer arquivo de `apps/` o importar).
 
