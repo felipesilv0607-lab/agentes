@@ -110,6 +110,8 @@ const ALLOWED_GLOBALS = new Set([
 
 /** Globais com E/S ou acesso amplo, permitidos só nestes arquivos. */
 const FILE_GLOBALS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  // Approval Service: validade medida no relógio monotônico (revisão cruzada B2, 2026-12-23).
+  "apps/runtime/src/approval/approvalService.ts": ["performance"],
   // Model Gateway: desativado por padrão e sem chamador; único uso do fetch global.
   "apps/runtime/src/models/gateway.ts": ["fetch"],
   // Contratos (governança): obtém o construtor URL sem depender de tipos do DOM; só `(globalThis as ...).URL` (conferido).

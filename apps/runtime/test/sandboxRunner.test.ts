@@ -202,8 +202,8 @@ interface FakeOptions {
   readonly inspect?: string;
   /** `Config.Volumes` da imagem em JSON; ausente = `null` (sem volumes). */
   readonly volumes?: string;
-  /** Saída de `docker ps`. */
-  readonly ps?: string;
+  /** Saída de `docker container prune`. */
+  readonly prune?: string;
 }
 
 async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
@@ -227,7 +227,7 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
     if (cmd[0] === "image") reply(cmd.includes("{{json .Config.Volumes}}") ? `${options.volumes ?? "null"}\n` : "sha256:imagem\n", 0);
     else if (cmd[0] === "create") reply(`${CONTAINER_ID}\n`, 0);
     else if (cmd[0] === "rm") reply("", 0);
-    else if (cmd[0] === "ps") reply(options.ps ?? "", 0);
+    else if (cmd[0] === "container" && cmd[1] === "prune") reply(options.prune ?? "", 0);
     else if (cmd[0] === "inspect" && options.inspect !== undefined) reply(`${options.inspect}\n`, 0);
     else if (cmd[0] === "kill" && options.killCloses === true) {
       reply("", 0);
@@ -415,24 +415,16 @@ test("RV-B-L2: 137 do próprio agente → agent-failed com saída; só o indicad
   assert.deepEqual([timedOut.status, timedOut.output], ["timeout", null]);
 });
 
-test("RV-B-I3: rótulos de instância e de execução; limpeza remove só contêineres parados e nunca força", async (t) => {
+test("RV-B-I3 + B1: rótulos de instância e de execução; limpeza só de parados com idade mínima, pelo prune do motor", async (t) => {
   const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, {
-    ps: [
-      `${"a".repeat(64)} exited`,
-      `${"b".repeat(64)} running`,
-      `${"c".repeat(64)} created`,
-      `${"d".repeat(64)} paused`,
-      `${"e".repeat(64)} dead`,
-      "lixo exited",
-      `${"f".repeat(12)} exited`,
-    ].join("\n"),
+    prune: ["Deleted Containers:", "a".repeat(64), "c".repeat(64), "", "lixo", "Total reclaimed space: 0B"].join("\n"),
   });
-  assert.equal(await runner.removeOrphanSandboxes(), 3);
-  const rms = fake.calls.filter((cmd) => cmd[0] === "rm");
-  assert.deepEqual(rms, ["a", "c", "e"].map((x) => ["rm", "--volumes", x.repeat(64)]));
-  assert.ok(!rms.some((cmd) => cmd.includes("--force")), "nunca força (não derruba contêiner em execução)");
-  const ps = fake.calls.find((cmd) => cmd[0] === "ps")!;
-  assert.ok(ps.includes(`label=${runner.SANDBOX_LABEL}`));
+  assert.equal(await runner.removeOrphanSandboxes(), 2);
+  const prune = fake.calls.find((cmd) => cmd[0] === "container")!;
+  assert.deepEqual(prune, ["container", "prune", "--force", "--filter", `label=${runner.SANDBOX_LABEL}`, "--filter", `until=${runner.ORPHAN_MIN_AGE_SECONDS}s`]);
+  assert.ok(runner.ORPHAN_MIN_AGE_SECONDS >= 600, "idade mínima maior que o intervalo create→start/exit→inspect");
+  assert.ok(!fake.calls.some((cmd) => cmd[0] === "rm" || cmd[0] === "kill"), "nunca rm/kill direto na limpeza");
+  await assert.rejects(runner.removeOrphanSandboxes(-1), runner.SandboxError);
 
   const run = "12345678-1234-4234-8234-123456789abc";
   const args = runner.buildCreateArgs(IMAGE, ["true"], DEFAULT_SANDBOX_LIMITS, run);

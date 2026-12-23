@@ -173,8 +173,14 @@ export interface ApprovalService {
   pendingCount(): number;
 }
 
-export function createApprovalService(agentIds: readonly string[], options: { now?: () => number; ttlMs?: number } = {}): ApprovalService {
+export function createApprovalService(agentIds: readonly string[], options: { now?: () => number; monotonic?: () => number; ttlMs?: number } = {}): ApprovalService {
+  // Revisão cruzada B2: a validade é medida num relógio MONOTÔNICO (`performance.now()`):
+  // ajuste do relógio do sistema não revive uma aprovação vencida nem encurta uma válida.
+  // O relógio de parede só preenche `approvedAt`/`expiresAt` do registro (exibição/auditoria).
   const now = options.now ?? Date.now;
+  const monotonic = options.monotonic ?? options.now ?? ((): number => performance.now());
+  /** Prazo de cada aprovação pendente, no relógio monotônico. */
+  const deadlines = new Map<string, number>();
   const ttl = options.ttlMs ?? APPROVAL_TTL_MS;
   const agents = new Set(agentIds);
   const agentsFolded = new Set(agentIds.map((id) => id.toLowerCase()));
@@ -183,12 +189,13 @@ export function createApprovalService(agentIds: readonly string[], options: { no
   const retired = new Map<string, "used" | "expired">();
   const retire = (id: string, reason: "used" | "expired"): void => {
     pending.delete(id);
+    deadlines.delete(id);
     retired.delete(id);
     retired.set(id, reason);
     while (retired.size > MAX_RETIRED_APPROVALS) retired.delete(retired.keys().next().value as string);
   };
   const pruneExpired = (at: number): void => {
-    for (const [id, record] of pending) if (at >= record.expiresAt) retire(id, "expired");
+    for (const id of pending.keys()) if (at >= (deadlines.get(id) ?? at)) retire(id, "expired"); // sem prazo = vencida (falha fechada)
   };
 
   return Object.freeze({
@@ -201,9 +208,12 @@ export function createApprovalService(agentIds: readonly string[], options: { no
       const folded = approverId.toLowerCase();
       if (agentsFolded.has(folded) || NON_HUMAN_IDS.has(folded)) throw new ApprovalError(folded === request.agentId.toLowerCase() ? "self-approval" : "approver-not-human");
       const approvedAt = now();
-      pruneExpired(approvedAt);
+      const startedAt = monotonic();
+      pruneExpired(startedAt);
       // Uma aprovação válida por tarefa: a anterior é revogada (nunca duas execuções da mesma tarefa).
-      for (const [id, existing] of pending) if (existing.taskId === request.taskId) retire(id, "used");
+      // Revisão cruzada B3: tarefa comparada sem caixa (`T1` e `t1` não ganham duas aprovações).
+      const task = request.taskId.toLowerCase();
+      for (const [id, existing] of pending) if (existing.taskId.toLowerCase() === task) retire(id, "used");
       if (pending.size >= MAX_PENDING_APPROVALS) throw new ApprovalError("approval-capacity");
       const record: ApprovalRecord = Object.freeze({
         approvalId: randomUUID(),
@@ -215,11 +225,12 @@ export function createApprovalService(agentIds: readonly string[], options: { no
         expiresAt: approvedAt + ttl,
       });
       pending.set(record.approvalId, record);
+      deadlines.set(record.approvalId, startedAt + ttl);
       return record;
     },
     consume(approvalId: string, raw: ApprovalRequest): ApprovalRecord {
       if (typeof approvalId !== "string") throw new ApprovalError("unknown-approval");
-      const at = now();
+      const at = monotonic();
       pruneExpired(at);
       const reason = retired.get(approvalId);
       if (reason !== undefined) {
@@ -229,9 +240,10 @@ export function createApprovalService(agentIds: readonly string[], options: { no
       }
       const record = pending.get(approvalId);
       if (record === undefined) throw new ApprovalError("unknown-approval");
+      const deadline = deadlines.get(approvalId) ?? at;
       // Uso único: retirada antes de qualquer outra verificação (tentativa inválida também consome).
       retire(approvalId, "used");
-      if (at >= record.expiresAt) throw new ApprovalError("approval-expired");
+      if (at >= deadline) throw new ApprovalError("approval-expired");
       let request: ApprovalRequest;
       try {
         request = normalizeRequest(raw, agents);
@@ -245,8 +257,9 @@ export function createApprovalService(agentIds: readonly string[], options: { no
     },
     revokeTask(taskId: string): number {
       let count = 0;
+      const folded = typeof taskId === "string" ? taskId.toLowerCase() : "";
       for (const [id, record] of pending) {
-        if (record.taskId === taskId) {
+        if (record.taskId.toLowerCase() === folded) {
           retire(id, "used");
           count += 1;
         }
@@ -254,7 +267,7 @@ export function createApprovalService(agentIds: readonly string[], options: { no
       return count;
     },
     pendingCount: () => {
-      pruneExpired(now());
+      pruneExpired(monotonic());
       return pending.size;
     },
   });

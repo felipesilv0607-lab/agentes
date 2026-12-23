@@ -356,25 +356,22 @@ export async function sandboxAvailable(image: string): Promise<boolean> {
   return inspected.status === 0 && inspected.stdout.trim() === "null";
 }
 
+/** Idade mínima de um contêiner parado para ser considerado órfão (revisão cruzada B1). */
+export const ORPHAN_MIN_AGE_SECONDS = 15 * 60;
+
 /**
  * S18 + RV-B-I3: remove contêineres do sandbox que sobraram (reinício do runtime).
- * Só contêineres PARADOS (`created`, `exited`, `dead`), de qualquer instância: um
- * contêiner em execução (mesmo de outra instância viva, ou desta) nunca é tocado.
- * Linha que não seguir o formato esperado é ignorada (falha fechada: não remove).
- * Retorna quantas remoções foram confirmadas (achado B3).
+ * `docker container prune` só remove contêineres PARADOS; o filtro `until` exige idade
+ * mínima, para não remover o contêiner `created` (entre create e start) ou `exited`
+ * (antes do inspect) de outra instância viva (revisão cruzada B1). Contêiner em execução,
+ * pausado ou reiniciando nunca é tocado (este runtime não pausa nem usa política de
+ * reinício). Retorna quantas remoções o motor confirmou.
  */
-export async function removeOrphanSandboxes(): Promise<number> {
-  const list = await docker(["ps", "--all", "--no-trunc", "--filter", `label=${SANDBOX_LABEL}`, "--format", "{{.ID}} {{.State}}"]);
-  if (list.status !== 0) throw new SandboxError("engine-unavailable");
-  const stopped = new Set(["created", "exited", "dead"]);
-  const ids = list.stdout
-    .split(/\r?\n/)
-    .map((line) => /^([0-9a-f]{64}) ([a-z]+)$/.exec(line.trim()))
-    .filter((match): match is RegExpExecArray => match !== null && stopped.has(match[2]!))
-    .map((match) => match[1]!);
-  let removed = 0;
-  for (const id of ids) if ((await docker(["rm", "--volumes", id])).status === 0) removed += 1;
-  return removed;
+export async function removeOrphanSandboxes(minAgeSeconds: number = ORPHAN_MIN_AGE_SECONDS): Promise<number> {
+  if (!Number.isSafeInteger(minAgeSeconds) || minAgeSeconds < 0 || minAgeSeconds > 7 * 24 * 3600) throw new SandboxError("invalid-command");
+  const pruned = await docker(["container", "prune", "--force", "--filter", `label=${SANDBOX_LABEL}`, "--filter", `until=${minAgeSeconds}s`]);
+  if (pruned.status !== 0) throw new SandboxError("engine-unavailable");
+  return pruned.stdout.split(/\r?\n/).filter((line) => /^[0-9a-f]{64}$/.test(line.trim())).length;
 }
 
 export async function runInSandbox(request: SandboxRequest): Promise<SandboxResult> {

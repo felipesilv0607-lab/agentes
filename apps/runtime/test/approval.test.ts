@@ -219,3 +219,23 @@ test("limites (2026-12-23): registro de aposentadas é limitado e um id esquecid
   assert.equal(code(() => service.consume(firstId, request({ taskId: "task-old" }))), "unknown-approval");
   assert.equal(service.pendingCount(), 0);
 });
+
+test("revisão cruzada B2/B3: relógio que volta não revive aprovação vencida; tarefa sem caixa", () => {
+  // Relógio de parede volta 1 h; o monotônico avança além do prazo (cenário da revisão).
+  let wall = 2_000_000;
+  let mono = 0;
+  const service = createApprovalService(ids, { now: () => wall, monotonic: () => mono });
+  const record = service.approve(request({ taskId: "task-clock" }), human);
+  wall -= 60 * 60_000;
+  mono += APPROVAL_TTL_MS;
+  assert.equal(code(() => service.consume(record.approvalId, request({ taskId: "task-clock" }))), "approval-expired");
+  // E o contrário: relógio de parede adiantado não encurta uma aprovação válida.
+  const fresh = service.approve(request({ taskId: "task-clock-2" }), human);
+  wall += 24 * 60 * 60_000;
+  assert.equal(service.consume(fresh.approvalId, request({ taskId: "task-clock-2" })).approvalId, fresh.approvalId);
+  const upper = service.approve(request({ taskId: "Task-Case" }), human);
+  const lower = service.approve(request({ taskId: "task-case" }), human);
+  assert.equal(code(() => service.consume(upper.approvalId, request({ taskId: "Task-Case" }))), "approval-used");
+  assert.equal(service.revokeTask("TASK-CASE"), 1);
+  assert.equal(code(() => service.consume(lower.approvalId, request({ taskId: "task-case" }))), "approval-used");
+});

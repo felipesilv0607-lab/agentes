@@ -197,7 +197,8 @@ test("D5 (fumaça, não prova a ausência de corrida): processos em segundo plan
 test("I18 (parcial): contêineres órfãos do sandbox são removidos na inicialização", async () => {
   const created = spawnSync("docker", ["create", "--network", "none", "--label", SANDBOX_LABEL, SANDBOX_TEST_IMAGE, "true"], { encoding: "utf8", windowsHide: true });
   assert.equal(created.status, 0, created.stderr);
-  assert.ok((await removeOrphanSandboxes()) >= 1);
+  assert.equal(await removeOrphanSandboxes(), 0, "recém-criado não é órfão (idade mínima, B1)");
+  assert.ok((await removeOrphanSandboxes(0)) >= 1);
   assert.equal(leftovers(), 0);
 });
 
@@ -206,7 +207,7 @@ test("RV-B-I3: limpeza de órfãos não derruba o contêiner EM EXECUÇÃO de ou
   assert.equal(started.status, 0, started.stderr);
   const id = started.stdout.trim();
   t.after(() => spawnSync("docker", ["rm", "--force", id], { windowsHide: true }));
-  await removeOrphanSandboxes();
+  await removeOrphanSandboxes(0);
   const state = spawnSync("docker", ["inspect", "--format", "{{.State.Running}}", id], { encoding: "utf8", windowsHide: true });
   assert.equal(state.stdout.trim(), "true");
   spawnSync("docker", ["rm", "--force", id], { windowsHide: true });
