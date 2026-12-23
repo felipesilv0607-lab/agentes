@@ -14,35 +14,78 @@
  *   Nada do que o filho afirma vira estado, código de saída ou resultado.
  * - Órfão: se o runtime morrer, o stdin do filho fecha e o cliente do filho encerra
  *   (`loopClient.ts`). `kill()` encerra à força (no Windows, TerminateProcess).
+ *
+ * M3 (Adendo 3, 2026-12-23) — modelo de permissões do Node, medido no Node 24.15:
+ * - `--permission` com leitura SÓ dos módulos do programa (`readPaths`): disco (leitura
+ *   e escrita), `child_process` (spawn/exec/fork e o binding interno), workers, addons e
+ *   WASI são NEGADOS. Sem criação de processos, não existem descendentes para sobreviver
+ *   ao cancelamento (garantia por prevenção, testada; NÃO há Job Object).
+ * - REDE NÃO É RESTRINGIDA pelo Node 24 (não existe `--allow-net`; TCP, escuta e DNS
+ *   funcionam com `--permission`). Por isso `isolation.network` é `false` e o
+ *   Coordinator RECUSA lançar (fail-closed) — independentemente da S20.
+ * - Ambiente e diretório de trabalho sem o nome da conta (valores opacos e fixos).
  */
 
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { tmpdir } from "node:os";
 
 import { childEnvironment, MAX_CHILD_MESSAGE_BYTES } from "../../../../packages/contracts/src/execution.ts";
 import type { ParentToChild } from "../../../../packages/contracts/src/execution.ts";
+
+/** Diretório opaco (não existe e não precisa existir: o filho não lê nem escreve em disco). */
+export const LOOP_OPAQUE_DIR_NAME = "agentes-loop";
 
 /**
  * Windows: o libuv acrescenta ao ambiente do filho, COPIANDO DO PROCESSO PAI, as variáveis
  * obrigatórias que faltarem (HOMEDRIVE, HOMEPATH, LOGONSERVER, SYSTEMDRIVE, USERDOMAIN,
  * USERNAME, USERPROFILE, além das da lista). Para que a identidade da conta não chegue ao
- * filho, elas são passadas com valores NEUTROS (o libuv só copia as ausentes). Resíduo
- * registrado: TEMP/HOMEPATH revelam o nome da pasta da conta.
+ * filho, elas são passadas com valores NEUTROS (o libuv só copia as ausentes). TEMP, TMP e
+ * o perfil apontam para um caminho OPACO na unidade do sistema (sem o nome da conta;
+ * resíduo de 2026-12-23 corrigido). Resíduo que continua: o caminho do programa e do
+ * binário do Node (argv/execPath) podem conter a pasta da conta.
  */
-export function neutralWindowsIdentity(env: Readonly<Record<string, string>>, temp: string): Record<string, string> {
+export function neutralWindowsIdentity(env: Readonly<Record<string, string>>): Record<string, string> {
   if (env.SYSTEMROOT === undefined) return {};
-  const drive = /^[A-Za-z]:/.test(temp) ? temp.slice(0, 2) : "C:";
+  const drive = /^[A-Za-z]:/.test(env.SYSTEMROOT) ? env.SYSTEMROOT.slice(0, 2) : "C:";
+  const opaque = `${drive}\\${LOOP_OPAQUE_DIR_NAME}`;
   return {
-    USERNAME: "agentes-loop",
-    USERDOMAIN: "agentes-loop",
+    USERNAME: LOOP_OPAQUE_DIR_NAME,
+    USERDOMAIN: LOOP_OPAQUE_DIR_NAME,
     LOGONSERVER: "",
-    USERPROFILE: temp,
+    USERPROFILE: opaque,
     HOMEDRIVE: drive,
-    HOMEPATH: temp.slice(drive.length) || "\\",
-    SYSTEMDRIVE: /^[A-Za-z]:/.test(env.SYSTEMROOT) ? env.SYSTEMROOT.slice(0, 2) : drive,
+    HOMEPATH: `\\${LOOP_OPAQUE_DIR_NAME}`,
+    SYSTEMDRIVE: drive,
+    TEMP: opaque,
+    TMP: opaque,
   };
 }
+
+/** Diretório de trabalho do filho: a raiz do sistema (não o repositório nem o perfil). */
+export function loopWorkingDirectory(env: Readonly<Record<string, string>>): string {
+  return env.SYSTEMROOT ?? "/";
+}
+
+/** O que o lançador garante sobre o filho. O Coordinator só lança com tudo `true`. */
+export interface LoopIsolation {
+  readonly filesystem: boolean;
+  readonly childProcesses: boolean;
+  readonly workers: boolean;
+  readonly network: boolean;
+}
+
+export const fullyIsolated = (isolation: LoopIsolation): boolean =>
+  isolation.filesystem === true && isolation.childProcesses === true && isolation.workers === true && isolation.network === true;
+
+/**
+ * Medido no Node 24.15 (teste `executionLoop.test.ts`): com `--permission`, disco,
+ * processos e workers negados; rede NÃO. Mudar `network` para `true` exige um mecanismo
+ * comprovado por teste negativo de rede (ex.: Node com `--allow-net` ou o laço em contêiner
+ * sem rede — proposta na ADR 0004/plano §0.2), nunca só a versão do Node.
+ */
+export const PROCESS_LAUNCHER_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: false });
+
+export class LoopLaunchError extends Error {}
 
 /** Heap máximo do filho (MiB): esgotamento de memória derruba só o filho. */
 export const LOOP_MAX_OLD_SPACE_MIB = 128;
@@ -58,6 +101,8 @@ export interface LoopHandle {
 }
 
 export interface LoopLauncher {
+  /** Isolamento efetivo do filho; o Coordinator recusa lançar sem isolamento completo. */
+  readonly isolation: LoopIsolation;
   launch(): LoopHandle;
 }
 
@@ -65,15 +110,26 @@ export interface LoopLauncher {
  * Lançador por `spawn` do binário do Node com o programa do laço. O caminho do programa
  * vem de quem monta o runtime (nunca da rede nem do modelo).
  */
-export function createProcessLauncher(programPath: string, parentEnv: Readonly<Record<string, string | undefined>>, nodeBinary: string): LoopLauncher {
+export function createProcessLauncher(programPath: string, parentEnv: Readonly<Record<string, string | undefined>>, nodeBinary: string, readPaths: readonly string[]): LoopLauncher {
+  // Leitura só do programa e dos módulos que ele importa (caminhos absolutos, sem curingas).
+  const reads = [programPath, ...readPaths];
+  for (const file of reads) if (!/^([A-Za-z]:[\\/]|\/)/.test(file) || file.includes("*") || /[\r\n,]/.test(file)) throw new LoopLaunchError("caminho de leitura do laço inválido");
+  const env = childEnvironment(parentEnv);
+  const childEnv = { ...env, ...neutralWindowsIdentity(env) };
   return Object.freeze({
+    isolation: PROCESS_LAUNCHER_ISOLATION,
     launch(): LoopHandle {
-      const child: ChildProcess = spawn(nodeBinary, [`--max-old-space-size=${LOOP_MAX_OLD_SPACE_MIB}`, "--disallow-code-generation-from-strings", "--disable-warning=ExperimentalWarning", programPath], {
-        env: ((): Record<string, string> => {
-          const env = childEnvironment(parentEnv);
-          return { ...env, ...neutralWindowsIdentity(env, tmpdir()) };
-        })(),
-        cwd: tmpdir(),
+      const args = [
+        "--permission",
+        ...reads.map((file) => `--allow-fs-read=${file}`),
+        `--max-old-space-size=${LOOP_MAX_OLD_SPACE_MIB}`,
+        "--disallow-code-generation-from-strings",
+        "--disable-warning=ExperimentalWarning",
+        programPath,
+      ];
+      const child: ChildProcess = spawn(nodeBinary, args, {
+        env: childEnv,
+        cwd: loopWorkingDirectory(env),
         stdio: ["pipe", "pipe", "ignore"],
         shell: false,
         windowsHide: true,
@@ -110,7 +166,9 @@ export function createProcessLauncher(programPath: string, parentEnv: Readonly<R
         exited = true;
         for (const listener of exitListeners) listener(code);
       };
-      child.on("exit", (code) => finish(code));
+      // `close` (não `exit`): só depois de o stdout esvaziar, então uma última linha
+      // (ex.: `done`) escrita antes de sair sempre é entregue antes do fim (revisão, achado 2).
+      child.on("close", (code) => finish(code));
       child.on("error", () => finish(null));
       // Escrita num filho que já morreu: o erro do pipe não derruba o runtime.
       child.stdin!.on("error", () => {});

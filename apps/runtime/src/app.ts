@@ -173,6 +173,14 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
       announceCode: options.announceExecutionCode ?? (() => {}),
       now,
     });
+    // Recuperação da inicialização (Adendo 3): fail-closed. Execuções vivem só em memória
+    // (nada a retomar; ADR 0007 pendente); sem sandbox, nada a remover. Falha deixa o
+    // Coordinator recusando aprovações (`recovery-pending`) — nunca retoma nada.
+    try {
+      await execution.recover();
+    } catch {
+      // registrado pelo estado do Coordinator; o runtime sobe sem aceitar aprovações
+    }
   }
   const http = createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat, execution });
 
@@ -202,7 +210,7 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     openConnections: () =>
       new Promise<number>((resolve, reject) => http.server.getConnections((error, count) => (error ? reject(error) : resolve(count)))),
     async close(): Promise<void> {
-      execution?.shutdown();
+      await execution?.shutdown();
       http.closeStreams();
       const closed = once(http.server, "close");
       http.server.close();

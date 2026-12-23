@@ -14,10 +14,10 @@ import type { ExecutionBudget, ExecutionDto, ParentToChild } from "../../../pack
 import { createApprovalService } from "../src/approval/approvalService.ts";
 import { loadRuntimeCatalog } from "../src/catalog.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
-import { createExecutionCoordinator, ExecutionError, MAX_CODE_ATTEMPTS } from "../src/execution/coordinator.ts";
+import { createExecutionCoordinator, ExecutionError, MAX_CODE_ATTEMPTS, STOP_CONFIRM_MS } from "../src/execution/coordinator.ts";
 import type { CoordinatorOptions, ExecutionGate, SandboxPort } from "../src/execution/coordinator.ts";
 import { S20_GATE } from "../src/execution/gate.ts";
-import type { LoopHandle, LoopLauncher } from "../src/execution/loopProcess.ts";
+import type { LoopHandle, LoopIsolation, LoopLauncher } from "../src/execution/loopProcess.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
 import type { PermissionEngine } from "../src/permissions/engine.ts";
 
@@ -36,10 +36,17 @@ interface FakeHandle extends LoopHandle {
   killed: boolean;
 }
 
-function fakeLauncher(): LoopLauncher & { handles: FakeHandle[] } {
+const FULL_ISOLATION: LoopIsolation = Object.freeze({ filesystem: true, childProcesses: true, workers: true, network: true });
+
+/**
+ * Lançador falso. `kill` confirma a saída no próximo ciclo, como um processo real; com
+ * `stubborn`, o processo nunca confirma (teste de parada não confirmada).
+ */
+function fakeLauncher(options: { stubborn?: boolean; isolation?: LoopIsolation } = {}): LoopLauncher & { handles: FakeHandle[] } {
   const handles: FakeHandle[] = [];
   return {
     handles,
+    isolation: options.isolation ?? FULL_ISOLATION,
     launch(): LoopHandle {
       const lineListeners: ((line: string | null) => void)[] = [];
       const exitListeners: ((code: number | null) => void)[] = [];
@@ -53,7 +60,9 @@ function fakeLauncher(): LoopLauncher & { handles: FakeHandle[] } {
         onLine: (listener) => void lineListeners.push(listener),
         onExit: (listener) => void exitListeners.push(listener),
         kill() {
+          if (handle.killed) return;
           handle.killed = true;
+          if (options.stubborn !== true) setImmediate(() => exitListeners.forEach((listener) => listener(null)));
         },
         push: (line) => lineListeners.forEach((listener) => listener(line)),
         exit: (code) => exitListeners.forEach((listener) => listener(code)),
@@ -78,8 +87,8 @@ interface Setup {
   clock: { mono: number };
 }
 
-function setup(overrides: Partial<CoordinatorOptions> & { isolation?: boolean; agentId?: string } = {}): Setup {
-  const launcher = fakeLauncher();
+function setup(overrides: Partial<CoordinatorOptions> & { isolation?: boolean; agentId?: string; launcherOptions?: Parameters<typeof fakeLauncher>[0]; skipRecover?: boolean } = {}): Setup {
+  const launcher = fakeLauncher(overrides.launcherOptions);
   const codes = new Map<string, string>();
   const agentId = overrides.agentId ?? "code-reviewer";
   const tasks = new Map([
@@ -117,6 +126,8 @@ function setup(overrides: Partial<CoordinatorOptions> & { isolation?: boolean; a
     now: () => new Date("2026-12-23T12:00:00Z"),
     ...overrides,
   });
+  // Inicialização: a recuperação (sem sandbox, síncrona) precisa terminar antes de aprovar.
+  if (overrides.skipRecover !== true) void coordinator.recover();
   const events: ExecutionDto[] = [];
   coordinator.subscribe((dto) => events.push(dto));
   return { coordinator, launcher, codes, tasks, events, evaluations, clock };
@@ -245,6 +256,7 @@ test("prazo de aprovação vencido (relógio monotônico): expired", () => {
 });
 
 async function running(s: Setup, task = "task-1"): Promise<{ dto: ExecutionDto; handle: FakeHandle }> {
+  await flush(); // recuperação assíncrona (sandbox falso) termina antes de aprovar
   const dto = s.coordinator.prepare("conv-1", task, s.tasks.get(task)!.agentIds[0]!);
   approve(s, dto);
   await flush();
@@ -308,10 +320,15 @@ test("cancelamento em cada estado ativo; terminal não muda; mensagens depois do
   assert.equal(s.coordinator.cancel(awaiting.executionId).state, "cancelled");
   assert.equal(s.coordinator.cancel(awaiting.executionId).state, "cancelled", "idempotente");
   const { dto, handle } = await running(s, "task-2");
-  assert.equal(s.coordinator.cancel(dto.executionId).reason, "cancelled-by-user");
+  // M3: pedir o cancelamento NÃO é estar cancelada — só depois de o processo confirmar a saída.
+  const requested = s.coordinator.cancel(dto.executionId);
+  assert.deepEqual([requested.state, requested.stopRequested], ["running", true]);
+  assert.equal(s.coordinator.cancel(dto.executionId).stopRequested, true, "repetir é idempotente");
   assert.equal(handle.killed, true);
   handle.push(request("read_file", { path: "README.md" }));
   await flush();
+  const final = s.coordinator.get(dto.executionId);
+  assert.deepEqual([final.state, final.reason, final.stopRequested], ["cancelled", "cancelled-by-user", false]);
   assert.equal(results(handle).length, 0);
   assert.equal(s.coordinator.get(dto.executionId).state, "cancelled");
   assert.equal(s.coordinator.activeCount(), 0);
@@ -384,7 +401,7 @@ test("5B.6: run_command só com argv IDÊNTICO ao vínculo, cobrando rodada; só
     imageDigest: digest,
     async run(argv, input) {
       runs.push({ argv, bytes: input.length });
-      return { status: "completed", exitCode: 0 };
+      return { status: "completed", exitCode: 0, stop: "not-requested" };
     },
     removeOrphans: async () => 2,
   };
@@ -407,11 +424,11 @@ test("5B.6: run_command só com argv IDÊNTICO ao vínculo, cobrando rodada; só
   assert.equal(await s.coordinator.recover(), 2, "recuperação remove órfãos pelo sandbox");
 });
 
-test("SR-5/S18: encerramento cancela a ativa; um runtime novo não conhece execuções nem aprovações antigas", async () => {
+test("SR-5/S18: encerramento PARA a ativa e a marca interrompida (failed/runtime-restarted, nunca cancelada nem concluída); runtime novo não conhece execuções antigas", async () => {
   const s = setup();
   const { dto, handle } = await running(s);
-  s.coordinator.shutdown();
-  assert.deepEqual([s.coordinator.get(dto.executionId).state, s.coordinator.get(dto.executionId).reason], ["cancelled", "runtime-restarted"]);
+  await s.coordinator.shutdown();
+  assert.deepEqual([s.coordinator.get(dto.executionId).state, s.coordinator.get(dto.executionId).reason], ["failed", "runtime-restarted"]);
   assert.equal(handle.killed, true);
   const fresh = setup();
   assert.equal(errorCode(() => fresh.coordinator.get(dto.executionId)), "not-found:404");
@@ -422,7 +439,7 @@ test("revisão cruzada (achado 1): filho que envia `done` e sai durante uma roda
   let release: () => void = () => undefined;
   const sandbox: SandboxPort = {
     imageDigest: `sha256:${"e".repeat(64)}`,
-    run: () => new Promise((resolve) => (release = () => resolve({ status: "completed", exitCode: 0 }))),
+    run: () => new Promise((resolve) => (release = () => resolve({ status: "completed", exitCode: 0, stop: "not-requested" }))),
     removeOrphans: async () => 0,
   };
   const s = setup({ sandbox, commands: [["node", "--version"]] });
@@ -446,4 +463,195 @@ test("revisão de segurança (M2): inundação de mensagens com uma ação pende
   const final = s.coordinator.get(dto.executionId);
   assert.deepEqual([final.state, final.reason], ["failed", "loop-protocol"]);
   assert.equal(handle.killed, true);
+});
+
+// ---------------------------------------------------------------------------
+// Adendo 3 (2026-12-23): M1 (parada confirmada da rodada), M3 (processo e isolamento),
+// recuperação fail-closed, validação na preparação e integridade da aprovação.
+// ---------------------------------------------------------------------------
+
+type RoundReply = Awaited<ReturnType<SandboxPort["run"]>>;
+
+/** Sandbox falso que respeita o sinal: ao abortar, responde com a parada informada. */
+function abortableSandbox(onAbort: (() => Promise<RoundReply>) | "never") {
+  const seen: { aborted: boolean } = { aborted: false };
+  const sandbox: SandboxPort = {
+    imageDigest: `sha256:${"e".repeat(64)}`,
+    run: (_argv, _input, _limits, signal) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          seen.aborted = true;
+          if (onAbort === "never") return;
+          onAbort().then(resolve, reject);
+        });
+      }),
+    removeOrphans: async () => 0,
+  };
+  return { sandbox, seen };
+}
+
+async function inRound(sandbox: SandboxPort, launcherOptions?: Parameters<typeof fakeLauncher>[0]) {
+  const s = setup({ sandbox, commands: [["node", "--version"]], launcherOptions });
+  const { dto, handle } = await running(s);
+  handle.push(request("run_command", { argv: '["node","--version"]' }));
+  await flush();
+  return { s, dto, handle };
+}
+
+test("M1: cancelar durante a rodada aborta o sinal; só fica 'cancelled' quando a rodada CONFIRMA a parada e o processo sai", async () => {
+  let confirm: () => void = () => undefined;
+  const { sandbox, seen } = abortableSandbox(() => new Promise((resolve) => (confirm = () => resolve({ status: "cancelled", exitCode: null, stop: "confirmed" }))));
+  const { s, dto, handle } = await inRound(sandbox);
+  const requested = s.coordinator.cancel(dto.executionId);
+  assert.equal(seen.aborted, true, "o sinal da rodada foi abortado");
+  assert.equal(handle.killed, true);
+  await flush();
+  const pending = s.coordinator.get(dto.executionId);
+  assert.deepEqual([requested.stopRequested, pending.state, pending.stopRequested], [true, "running", true], "sem confirmação do sandbox, nada de 'cancelada'");
+  confirm();
+  await flush();
+  const final = s.coordinator.get(dto.executionId);
+  assert.deepEqual([final.state, final.reason, final.stopRequested], ["cancelled", "cancelled-by-user", false]);
+  assert.equal(results(handle).length, 0, "nenhum resultado da rodada cancelada volta ao laço");
+});
+
+test("M1: parada da rodada NÃO confirmada (motor responde em execução, falha ou some) → failed/sandbox-stop-unconfirmed", async () => {
+  for (const reply of [async (): Promise<RoundReply> => ({ status: "cancelled", exitCode: null, stop: "unconfirmed" }), async (): Promise<RoundReply> => { throw new Error("docker indisponível"); }]) {
+    const { sandbox } = abortableSandbox(reply);
+    const { s, dto } = await inRound(sandbox);
+    s.coordinator.cancel(dto.executionId);
+    await flush();
+    const final = s.coordinator.get(dto.executionId);
+    assert.deepEqual([final.state, final.reason], ["failed", "sandbox-stop-unconfirmed"]);
+  }
+});
+
+test("M1/M3: sandbox que nunca responde ou processo que não sai → failed não confirmado depois de STOP_CONFIRM_MS (nunca 'cancelled')", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sandbox } = abortableSandbox("never");
+  const round = await inRound(sandbox);
+  round.s.coordinator.cancel(round.dto.executionId);
+  t.mock.timers.tick(STOP_CONFIRM_MS - 1);
+  await flush();
+  assert.equal(round.s.coordinator.get(round.dto.executionId).state, "running");
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual([round.s.coordinator.get(round.dto.executionId).state, round.s.coordinator.get(round.dto.executionId).reason], ["failed", "sandbox-stop-unconfirmed"]);
+
+  const stubborn = setup({ launcherOptions: { stubborn: true } });
+  const { dto } = await running(stubborn);
+  stubborn.coordinator.cancel(dto.executionId);
+  t.mock.timers.tick(STOP_CONFIRM_MS);
+  await flush();
+  assert.deepEqual([stubborn.coordinator.get(dto.executionId).state, stubborn.coordinator.get(dto.executionId).reason], ["failed", "stop-unconfirmed"]);
+  assert.equal(stubborn.coordinator.activeCount(), 0, "a fila de 1 é liberada mesmo sem confirmação (o motivo registra o risco)");
+});
+
+test("M1: concorrência — conclusão, orçamento e cancelamento no mesmo ciclo: a PRIMEIRA causa vence, uma única transição terminal", async () => {
+  const s = setup();
+  const { dto, handle } = await running(s);
+  handle.push(JSON.stringify({ type: "done", reason: "finished" }));
+  s.coordinator.cancel(dto.executionId); // antes de a fila processar o `done`
+  s.coordinator.cancel(dto.executionId);
+  await flush();
+  const final = s.coordinator.get(dto.executionId);
+  assert.deepEqual([final.state, final.reason], ["cancelled", "cancelled-by-user"]);
+  assert.equal(final.history.filter((entry) => ["completed", "cancelled", "failed"].includes(entry.state)).length, 1);
+  assert.equal(final.result, null, "o `done` que chegou depois do pedido de parada não valida nada");
+});
+
+test("M3: lançador sem isolamento completo (rede no Node 24) → aprovação recusada ANTES de consumir; start também recusa (fail-closed)", async () => {
+  const s = setup({ launcherOptions: { isolation: { filesystem: true, childProcesses: true, workers: true, network: false } } });
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(errorCode(() => approve(s, dto)), "isolation-unavailable:423");
+  const after = s.coordinator.get(dto.executionId);
+  assert.equal(after.state, "awaiting-approval", "nada consumido nem lançado");
+  assert.equal(s.launcher.handles.length, 0);
+  // O código certo continua valendo: a recusa não contou como tentativa.
+  assert.equal(errorCode(() => approve(s, dto)), "isolation-unavailable:423");
+  // Com o portão fechado, a resposta continua 423 do portão (verificado antes).
+  const closed = setup({ gate: S20_GATE, launcherOptions: { isolation: { filesystem: true, childProcesses: true, workers: true, network: false } } });
+  const c = closed.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(errorCode(() => approve(closed, c)), "execution-gate-closed:423");
+});
+
+test("recuperação fail-closed: sem recover() concluído, ou com falha do motor, nenhuma aprovação é aceita", async () => {
+  const pending = setup({ skipRecover: true });
+  const a = pending.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(errorCode(() => approve(pending, a)), "recovery-pending:503");
+  const broken = setup({ skipRecover: true, sandbox: { imageDigest: `sha256:${"e".repeat(64)}`, run: async () => ({ status: "completed", exitCode: 0, stop: "not-requested" }), removeOrphans: async () => { throw new Error("motor indisponível"); } } });
+  await assert.rejects(broken.coordinator.recover());
+  const b = broken.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(errorCode(() => approve(broken, b)), "recovery-pending:503");
+  assert.equal(b.state, "awaiting-approval");
+});
+
+test("preparação valida o vínculo como o Approval Service: orçamento acima da diretriz, comandos inválidos e imagem malformada são recusados JÁ no prepare", () => {
+  const cases: Array<Partial<CoordinatorOptions>> = [
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, steps: DEFAULT_EXECUTION_BUDGET.steps + 1 } },
+    { budget: { ...DEFAULT_EXECUTION_BUDGET, modelTokens: 1000 } },
+    { commands: [["rm", "-rf", "\n"]], sandbox: { imageDigest: `sha256:${"e".repeat(64)}`, run: async () => ({ status: "completed", exitCode: 0, stop: "not-requested" }), removeOrphans: async () => 0 } },
+    { sandbox: { imageDigest: "latest", run: async () => ({ status: "completed", exitCode: 0, stop: "not-requested" }), removeOrphans: async () => 0 } },
+  ];
+  for (const overrides of cases) {
+    const s = setup(overrides);
+    assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-1", "code-reviewer")), "approval-refused:403", JSON.stringify(overrides));
+  }
+});
+
+test("integridade: hash e código de uma execução não aprovam OUTRA (troca de tarefa); idempotência exige a mesma conversa", async () => {
+  const s = setup();
+  await flush();
+  const a = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  const b = s.coordinator.prepare("conv-1", "task-2", "code-reviewer");
+  assert.notEqual(a.bindingHash, b.bindingHash);
+  assert.equal(errorCode(() => s.coordinator.approve(b.executionId, { bindingHash: a.bindingHash, code: s.codes.get(b.executionId)! })), "binding-changed:409");
+  assert.equal(errorCode(() => s.coordinator.approve(b.executionId, { bindingHash: b.bindingHash, code: s.codes.get(a.executionId)! })), "invalid-approval-code:403");
+  // Outra conversa com o mesmo id de tarefa não reaproveita a execução preparada.
+  assert.notEqual(s.coordinator.prepare("conv-2", "task-1", "code-reviewer").executionId, a.executionId);
+});
+
+test("encerramento com processo que não confirma a saída: resolve depois de STOP_CONFIRM_MS com failed/stop-unconfirmed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = setup({ launcherOptions: { stubborn: true } });
+  const { dto } = await running(s);
+  let done = false;
+  const closing = s.coordinator.shutdown().then(() => void (done = true));
+  await flush();
+  assert.equal(done, false);
+  t.mock.timers.tick(STOP_CONFIRM_MS);
+  await closing;
+  assert.deepEqual([s.coordinator.get(dto.executionId).state, s.coordinator.get(dto.executionId).reason], ["failed", "stop-unconfirmed"]);
+});
+
+test("integridade: o hash que o Approval Service aprovou precisa ser o que a pessoa viu (serviço adulterado → recusa, nada lançado)", async () => {
+  const real = createApprovalService(catalog.ids);
+  const tampered = { ...real, approve: (request: Parameters<typeof real.approve>[0], approver: Parameters<typeof real.approve>[1]) => ({ ...real.approve(request, approver), paramsHash: "f".repeat(64) }) };
+  const s = setup({ approvals: tampered as typeof real });
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  assert.equal(errorCode(() => approve(s, dto)), "approval-refused:403");
+  assert.equal(s.launcher.handles.length, 0);
+});
+
+test("M3 (defesa em profundidade): isolamento que se degrada entre a aprovação e o lançamento → start recusa, nada é lançado", async () => {
+  let reads = 0;
+  const degrading = fakeLauncher();
+  const launcher = {
+    handles: degrading.handles,
+    get isolation(): LoopIsolation {
+      reads += 1;
+      return reads === 1 ? FULL_ISOLATION : { ...FULL_ISOLATION, network: false };
+    },
+    launch: () => degrading.launch(),
+  };
+  const s = setup({ launcher });
+  await flush();
+  const dto = s.coordinator.prepare("conv-1", "task-1", "code-reviewer");
+  approve(s, dto);
+  await flush();
+  const final = s.coordinator.get(dto.executionId);
+  assert.deepEqual([final.state, final.reason], ["failed", "isolation-unavailable"]);
+  assert.equal(degrading.handles.length, 0);
 });

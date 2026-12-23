@@ -310,6 +310,12 @@ export const EXECUTION_REASONS = [
   "loop-protocol",
   "loop-gave-up",
   "sandbox-failed",
+  // M1/M3 (2026-12-23): a parada pedida não foi CONFIRMADA (processo do laço ou contêiner).
+  // A execução vira `failed` com estes motivos; nunca `cancelled` presumido.
+  "stop-unconfirmed",
+  "sandbox-stop-unconfirmed",
+  // O lançador não garante isolamento completo do filho (no Node 24: rede). Fail-closed.
+  "isolation-unavailable",
   "validation-failed",
   "internal-error",
 ] as const;
@@ -344,6 +350,11 @@ export interface ExecutionDto {
   readonly result: { readonly changedFiles: number; readonly violations: number; readonly changesetSha256: string | null } | null;
   /** Trilha das transições (metadados). */
   readonly history: readonly ExecutionTransitionDto[];
+  /**
+   * Parada pedida (cancelamento, orçamento, falha ou fim) e AINDA NÃO confirmada pelo
+   * processo do laço ou pelo sandbox. O estado continua o atual até a confirmação.
+   */
+  readonly stopRequested: boolean;
 }
 
 const EXECUTION_ID = /^exec_[0-9a-f]{32}$/;
@@ -369,7 +380,10 @@ export function parseExecutionDto(value: unknown): ExecutionDto {
   const state = (input: unknown): ExecutionState => ((EXECUTION_STATES as readonly unknown[]).includes(input) ? (input as ExecutionState) : fail());
   const reason = (input: unknown): ExecutionReason | null => (input === null ? null : (EXECUTION_REASONS as readonly unknown[]).includes(input) ? (input as ExecutionReason) : fail());
   const time = (input: unknown): string => (typeof input === "string" && TIMESTAMP.test(input) ? input : fail());
-  const dto = record(value, "agentId,approveBefore,binding,bindingHash,conversationId,createdAt,executionGate,executionId,history,reason,result,schemaVersion,state,taskId,updatedAt,usage");
+  const dto = record(value, "agentId,approveBefore,binding,bindingHash,conversationId,createdAt,executionGate,executionId,history,reason,result,schemaVersion,state,stopRequested,taskId,updatedAt,usage");
+  if (typeof dto.stopRequested !== "boolean") fail();
+  // Estado terminal com parada "pendente" é contraditório: recusado.
+  if (dto.stopRequested === true && TERMINAL_STATES.has(dto.state as ExecutionState)) fail();
   if (dto.schemaVersion !== "1.0" || !isExecutionId(dto.executionId)) fail();
   for (const key of ["conversationId", "taskId", "agentId"] as const) if (typeof dto[key] !== "string" || !SAFE_ID.test(dto[key] as string)) fail();
   if (typeof dto.bindingHash !== "string" || !/^[0-9a-f]{64}$/.test(dto.bindingHash)) fail();
@@ -413,5 +427,6 @@ export function parseExecutionDto(value: unknown): ExecutionDto {
     usage: Object.freeze({ steps: count(usage.steps, 1000), toolCalls: count(usage.toolCalls, 1000), sandboxRounds: count(usage.sandboxRounds, 1000) }),
     result,
     history: Object.freeze(history),
+    stopRequested: dto.stopRequested as boolean,
   });
 }

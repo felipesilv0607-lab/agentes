@@ -50,7 +50,7 @@ import type {
   ExecutionState,
   ExecutionTransitionDto,
 } from "../../../../packages/contracts/src/execution.ts";
-import { ApprovalError } from "../approval/approvalService.ts";
+import { ApprovalError, normalizeRequest } from "../approval/approvalService.ts";
 import type { ApprovalService } from "../approval/approvalService.ts";
 import type { PermissionEngine } from "../permissions/engine.ts";
 // Nunca `sandbox/dockerRunner.ts` (nem só tipo): o cliente Docker continua inalcançável pela
@@ -60,6 +60,7 @@ import { writeTar } from "../sandbox/tar.ts";
 import { validateChangeset } from "../workspace/changeset.ts";
 import { DEFAULT_WORKSPACE_LIMITS } from "../workspace/workspaceManager.ts";
 import type { SelectedFile, WorkspaceManifest } from "../workspace/workspaceManager.ts";
+import { fullyIsolated } from "./loopProcess.ts";
 import type { LoopHandle, LoopLauncher } from "./loopProcess.ts";
 import { commandFromArgs, createMemoryWorkspace, runFileTool, toolsForRole } from "./tools.ts";
 import type { MemoryWorkspace, ToolOutcome } from "./tools.ts";
@@ -68,7 +69,7 @@ import type { MemoryWorkspace, ToolOutcome } from "./tools.ts";
 export const DEFAULT_EXECUTION_LIMITS: SandboxLimits = Object.freeze({ cpus: 1, memoryMiB: 1024, pids: 256, timeoutSeconds: 600, workspaceMiB: 512 });
 
 /** Estados de uma rodada (mesmos de `SandboxStatus` do Sandbox Runner). */
-export type SandboxRoundStatus = "completed" | "agent-failed" | "timeout" | "memory-limit" | "output-too-large" | "invalid-output" | "engine-failed";
+export type SandboxRoundStatus = "completed" | "agent-failed" | "timeout" | "memory-limit" | "output-too-large" | "invalid-output" | "engine-failed" | "cancelled";
 
 /** Mensagens do filho em espera (SR-10 é uma chamada por vez; folga para `step`s). */
 export const MAX_QUEUED_CHILD_MESSAGES = 64;
@@ -83,6 +84,12 @@ export const MAX_AWAITING_EXECUTIONS = 16;
 export const MAX_STORED_EXECUTIONS = 128;
 /** Identidade do aprovador: a SESSÃO local (dono do token de escrita + código do terminal), nunca o corpo. */
 export const LOCAL_APPROVER_ID = "local-user";
+/**
+ * Prazo para CONFIRMAR uma parada pedida (M1/M3): o processo do laço precisa sair e a
+ * rodada do sandbox precisa responder (o runner confere o motor em até 15 s + kill 15 s).
+ * Sem confirmação, `failed` com `stop-unconfirmed`/`sandbox-stop-unconfirmed`.
+ */
+export const STOP_CONFIRM_MS = 45_000;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /** Portão da S20. O runtime usa sempre `S20_GATE` (fechado). */
@@ -102,7 +109,11 @@ export interface ExecutionTaskInfo {
 export interface SandboxPort {
   /** `sha256:<64 hex>` da imagem fixada. */
   readonly imageDigest: string;
-  run(argv: readonly string[], input: Buffer, limits: SandboxLimits): Promise<{ readonly status: SandboxRoundStatus; readonly exitCode: number | null }>;
+  /**
+   * `signal`: abortado quando a execução precisa parar (M1). Com `status: "cancelled"`, a
+   * porta informa se o motor CONFIRMOU a parada (`stop`); nunca presumida.
+   */
+  run(argv: readonly string[], input: Buffer, limits: SandboxLimits, signal: AbortSignal): Promise<{ readonly status: SandboxRoundStatus; readonly exitCode: number | null; readonly stop: "not-requested" | "confirmed" | "unconfirmed" }>;
   removeOrphans(): Promise<number>;
 }
 
@@ -137,7 +148,9 @@ export type ExecutionErrorCode =
   | "execution-busy"
   | "binding-changed"
   | "invalid-approval-code"
-  | "approval-refused";
+  | "approval-refused"
+  | "isolation-unavailable"
+  | "recovery-pending";
 
 const STATUS_OF: Readonly<Record<ExecutionErrorCode, number>> = {
   "invalid-request": 400,
@@ -150,6 +163,8 @@ const STATUS_OF: Readonly<Record<ExecutionErrorCode, number>> = {
   "binding-changed": 409,
   "invalid-approval-code": 403,
   "approval-refused": 403,
+  "isolation-unavailable": 423,
+  "recovery-pending": 503,
 };
 
 export class ExecutionError extends Error {
@@ -186,6 +201,15 @@ interface ExecutionRecord {
   chain: Promise<void>;
   /** Mensagens do filho na fila (limite: MAX_QUEUED_CHILD_MESSAGES). */
   queued: number;
+  /** Parada pedida e ainda não confirmada: estado final pretendido. */
+  stopping: { readonly to: ExecutionState; readonly reason: ExecutionReason | null } | null;
+  /** Processo do laço ainda não confirmou a saída. */
+  childAlive: boolean;
+  /** Rodada do sandbox em andamento. */
+  round: AbortController | null;
+  stopTimer: ReturnType<typeof setTimeout> | null;
+  /** Avisados quando a execução chega a um estado terminal (encerramento do runtime). */
+  waiters: Array<() => void>;
 }
 
 /** SHA-256 (hex) do JSON canônico (chaves ordenadas) do plano da tarefa: entra no vínculo (`planHash`). */
@@ -215,10 +239,17 @@ export interface ExecutionCoordinator {
   /** Execução mais recente da tarefa, ou `null`. */
   latestForTask(conversationId: string, taskId: string): ExecutionDto | null;
   subscribe(listener: (dto: ExecutionDto) => void): () => void;
-  /** Inicialização: remove órfãos do sandbox (SR-5/S18). Nada é retomado. */
+  /**
+   * Inicialização (SR-5/S18): remove órfãos do sandbox. Nada é retomado. Até concluir
+   * com sucesso, nenhuma aprovação é aceita (`recovery-pending`, fail-closed).
+   */
   recover(): Promise<number>;
-  /** Encerramento do runtime: execução ativa vira `cancelled`; temporizadores limpos. */
-  shutdown(): void;
+  /**
+   * Encerramento do runtime: execução ativa é PARADA (filho e rodada) e vira `failed` com
+   * `runtime-restarted` (interrompida, resultado desconhecido — nunca `cancelled` nem
+   * `completed`); espera a confirmação até `STOP_CONFIRM_MS`.
+   */
+  shutdown(): Promise<void>;
   activeCount(): number;
 }
 
@@ -231,6 +262,7 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
   const commands = options.commands ?? [];
   const records = new Map<string, ExecutionRecord>();
   const listeners = new Set<(dto: ExecutionDto) => void>();
+  let recovery: "pending" | "done" | "failed" = "pending";
 
   const toDto = (record: ExecutionRecord): ExecutionDto =>
     Object.freeze({
@@ -250,6 +282,7 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       usage: Object.freeze({ steps: record.usage?.steps ?? 0, toolCalls: record.usage?.toolCalls ?? 0, sandboxRounds: record.usage?.sandboxRounds ?? 0 }),
       result: record.result,
       history: Object.freeze([...record.history]),
+      stopRequested: record.stopping !== null,
     });
 
   const emit = (record: ExecutionRecord): void => {
@@ -263,10 +296,14 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     }
   };
 
-  /** Libera tudo que a execução segura (filho, temporizador, workspace). Idempotente. */
+  /** Libera tudo que a execução segura (filho, rodada, temporizadores, workspace). Idempotente. */
   const release = (record: ExecutionRecord): void => {
     if (record.timer !== null) clearTimeout(record.timer);
     record.timer = null;
+    if (record.stopTimer !== null) clearTimeout(record.stopTimer);
+    record.stopTimer = null;
+    record.stopping = null;
+    record.round?.abort();
     record.handle?.kill();
     record.handle = null;
     record.workspace = null;
@@ -285,11 +322,46 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       options.approvals.revokeTask(record.taskId);
     }
     emit(record);
+    if (TERMINAL_STATES.has(to)) for (const waiter of record.waiters.splice(0)) waiter();
     return true;
   };
 
+  /** Fecha a parada quando processo e rodada CONFIRMARAM o fim. */
+  const settleStop = (record: ExecutionRecord): void => {
+    const stopping = record.stopping;
+    if (stopping === null || record.childAlive || record.round !== null) return;
+    move(record, stopping.to, stopping.reason);
+  };
+
+  /**
+   * Única forma de ENCERRAR (M1/M3): sem processo nem rodada ativos, muda já; senão pede a
+   * parada (aborta a rodada, mata o filho) e só muda quando ambos confirmarem. A primeira
+   * causa prevalece. Sem confirmação em `STOP_CONFIRM_MS`: `failed` não confirmado.
+   */
+  const end = (record: ExecutionRecord, to: ExecutionState, reason: ExecutionReason | null): void => {
+    if (TERMINAL_STATES.has(record.state) || record.stopping !== null) return;
+    if (!record.childAlive && record.round === null) {
+      move(record, to, reason);
+      return;
+    }
+    record.stopping = Object.freeze({ to, reason });
+    if (record.timer !== null) clearTimeout(record.timer);
+    record.timer = null;
+    record.round?.abort();
+    record.handle?.kill();
+    record.stopTimer = setTimeout(() => {
+      if (record.stopping === null) return;
+      const unconfirmed: ExecutionReason = record.round !== null ? "sandbox-stop-unconfirmed" : "stop-unconfirmed";
+      record.stopping = null;
+      record.round = null;
+      move(record, "failed", unconfirmed);
+    }, STOP_CONFIRM_MS);
+    record.stopTimer.unref();
+    emit(record);
+  };
+
   const fail = (record: ExecutionRecord, reason: ExecutionReason): void => {
-    move(record, "failed", reason);
+    end(record, "failed", reason);
   };
 
   /** Prazo de aprovação vencido: `expired` (verificado em toda leitura e por temporizador). */
@@ -322,7 +394,7 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     if (record.usage === null) return false;
     const result = chargeBudget(record.binding.budget, record.usage, kind, monotonic());
     if (!result.ok) {
-      move(record, "budget-exceeded", `budget-${result.exceeded}`);
+      end(record, "budget-exceeded", `budget-${result.exceeded}`);
       return false;
     }
     record.usage = result.usage;
@@ -342,18 +414,33 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     const workspace = record.workspace!;
     const executable = new Map(workspace.manifest.entries.map((entry) => [entry.path, entry.executable]));
     const input = writeTar(workspace.list().map((path) => ({ path, data: workspace.read(path)!, executable: executable.get(path) ?? false })));
+    const round = new AbortController();
+    record.round = round;
+    let outcome: Awaited<ReturnType<SandboxPort["run"]>> | null = null;
     try {
-      const outcome = await sandbox.run(argv, input, record.binding.limits);
-      // Z18: só o código de saída volta ao laço; a saída do comando é descartada e o tar
-      // de saída NUNCA é aplicado ao workspace na v1 (A1).
-      return { ok: outcome.status === "completed" && outcome.exitCode === 0, data: `status:${outcome.status};exit:${outcome.exitCode ?? "none"}` };
+      outcome = await sandbox.run(argv, input, record.binding.limits, round.signal);
     } catch {
-      return { ok: false, data: "sandbox-failed" };
+      outcome = null;
     }
+    if (record.round === round) record.round = null;
+    if (record.stopping !== null || TERMINAL_STATES.has(record.state)) {
+      // Parada pedida durante a rodada: só fecha se o motor CONFIRMOU (ou a rodada já tinha
+      // terminado sozinha). Falha da porta ou parada não confirmada nunca vira "cancelada".
+      const confirmed = outcome !== null && (outcome.status !== "cancelled" || outcome.stop === "confirmed");
+      if (!confirmed && !TERMINAL_STATES.has(record.state)) {
+        record.stopping = null;
+        move(record, "failed", "sandbox-stop-unconfirmed");
+      } else settleStop(record);
+      return { ok: false, data: "stopped" };
+    }
+    if (outcome === null) return { ok: false, data: "sandbox-failed" };
+    // Z18: só o código de saída volta ao laço; a saída do comando é descartada e o tar
+    // de saída NUNCA é aplicado ao workspace na v1 (A1).
+    return { ok: outcome.status === "completed" && outcome.exitCode === 0, data: `status:${outcome.status};exit:${outcome.exitCode ?? "none"}` };
   }
 
   function validate(record: ExecutionRecord): void {
-    if (!move(record, "validating")) return;
+    if (record.stopping !== null || !move(record, "validating")) return;
     const workspace = record.workspace;
     if (workspace === null) return fail(record, "internal-error");
     const changes = workspace.changes();
@@ -365,11 +452,12 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     // Só metadados ficam: o conteúdo do changeset é descartado (aplicação por patch, R7
     // passo 8, não está autorizada; Z10).
     if (!validation.ok) return fail(record, "validation-failed");
-    move(record, "completed");
+    // "Concluída" só depois de o processo do laço CONFIRMAR a saída (nunca antes).
+    end(record, "completed", null);
   }
 
   async function handleLine(record: ExecutionRecord, line: string | null): Promise<void> {
-    if (record.state !== "running") return;
+    if (record.state !== "running" || record.stopping !== null) return;
     if (line === null) return fail(record, "loop-protocol");
     let message;
     try {
@@ -388,14 +476,14 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
         // A tarefa da 5A foi cancelada no meio: a execução não continua.
         const info = options.taskInfo(record.conversationId, record.taskId);
         if (info === null || info.state !== "planned") {
-          move(record, "cancelled", "task-not-planned");
+          end(record, "cancelled", "task-not-planned");
           return;
         }
         if (!charge(record, { kind: "tool-call" })) return;
         let outcome: ToolOutcome;
         if (message.tool === "run_command" && record.binding.tools.includes("run_command")) {
           outcome = await runCommand(record, message.args);
-          if (record.state !== "running") return; // cancelado ou estourado durante a rodada
+          if (record.state !== "running" || record.stopping !== null) return; // parada durante a rodada
         } else {
           outcome = runFileTool({ agentId: record.binding.agentId, engine: options.engine, workspace: record.workspace!, tools: record.binding.tools }, message.tool, message.args);
         }
@@ -416,6 +504,8 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     }
     // Defesa em profundidade: o portão é conferido de novo antes de qualquer processo.
     if (options.gate.realExecution !== true || options.launcher === null) return fail(record, "internal-error");
+    // M3: sem isolamento completo do filho (no Node 24, a rede), nada é lançado.
+    if (!fullyIsolated(options.launcher.isolation)) return fail(record, "isolation-unavailable");
     let handle: LoopHandle;
     try {
       handle = options.launcher.launch();
@@ -423,10 +513,11 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       return fail(record, "loop-start-failed");
     }
     record.handle = handle;
+    record.childAlive = true;
     record.usage = newBudgetUsage(monotonic());
     if (!move(record, "running")) return;
     record.timer = setTimeout(() => {
-      if (record.state === "running") move(record, "budget-exceeded", "budget-wallClockMs");
+      if (record.state === "running") end(record, "budget-exceeded", "budget-wallClockMs");
     }, record.binding.budget.wallClockMs);
     // Temporizadores não seguram o processo: quem mantém o runtime vivo é o servidor HTTP.
     record.timer.unref();
@@ -448,11 +539,16 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
           record.queued -= 1;
         });
     };
-    handle.onExit(() =>
+    handle.onExit(() => {
+      // Confirmação de saída do processo: fecha uma parada pedida imediatamente.
+      record.childAlive = false;
+      if (record.stopping !== null) return settleStop(record);
+      // Saída sem parada pedida: depois das linhas já recebidas (um `done` legítimo vence).
       enqueue(() => {
-        if (record.state === "running") fail(record, "loop-exited");
-      }),
-    );
+        if (record.state === "running" && record.stopping === null) fail(record, "loop-exited");
+        else if (record.stopping !== null) settleStop(record);
+      });
+    });
     // SR-10: uma mensagem por vez, na ordem; a próxima espera a anterior (inclusive rodadas do sandbox).
     // Fila limitada (revisão de segurança M2): o protocolo é de uma chamada por vez, então um filho
     // que inunda o runtime enquanto uma ação está pendente é encerrado em vez de crescer a memória.
@@ -473,10 +569,11 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       if (info === null || info.state !== "planned") throw new ExecutionError("task-not-planned");
       // Só um agente do plano da tarefa (o orquestrador escolheu; o cliente não inventa).
       if (!info.agentIds.includes(agentId)) throw new ExecutionError("invalid-request");
-      // Idempotente: a execução não terminal da mesma tarefa e do mesmo agente é devolvida (nunca duas).
+      // Vencidas saem da contagem antes de qualquer decisão (revisão, achado 3).
+      for (const record of records.values()) expireIfDue(record);
+      // Idempotente: a execução não terminal da MESMA conversa, tarefa e agente é devolvida (nunca duas).
       for (const record of records.values()) {
-        if (record.taskId.toLowerCase() !== taskId.toLowerCase() || record.binding.agentId !== agentId) continue;
-        expireIfDue(record);
+        if (record.conversationId !== conversationId || record.taskId !== taskId || record.binding.agentId !== agentId) continue;
         if (!TERMINAL_STATES.has(record.state)) return toDto(record);
       }
       const accessMode = options.accessModeOf(agentId);
@@ -497,6 +594,13 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
         commands: Object.freeze(commands.map((argv) => Object.freeze([...argv]))),
         budget: Object.freeze({ ...budget }),
       });
+      // O vínculo preparado passa AGORA pela mesma validação do Approval Service (orçamento,
+      // comandos, imagem, limites): o que a pessoa vê é exatamente o que poderia ser aprovado.
+      try {
+        normalizeRequest(binding, new Set([agentId]));
+      } catch {
+        throw new ExecutionError("approval-refused");
+      }
       const bindingHash = createHash("sha256").update(canonicalExecutionBinding(binding), "utf8").digest("hex");
       const code = [...randomBytes(8)].map((byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join("");
       const createdAt = now();
@@ -522,6 +626,11 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
         timer: null,
         chain: new Promise<void>((resolve) => resolve()),
         queued: 0,
+        stopping: null,
+        childAlive: false,
+        round: null,
+        stopTimer: null,
+        waiters: [],
       };
       records.set(record.executionId, record);
       record.timer = setTimeout(() => expireIfDue(record), approveWindow + 1);
@@ -539,6 +648,10 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       if (typeof bindingHash !== "string" || !/^[0-9a-f]{64}$/.test(bindingHash) || typeof code !== "string" || code.length > 64) throw new ExecutionError("invalid-request");
       // S20: portão fechado = nenhuma execução real. Nada é consumido.
       if (options.gate.realExecution !== true) throw new ExecutionError("execution-gate-closed");
+      // Recuperação da inicialização precisa ter terminado com sucesso (fail-closed).
+      if (recovery !== "done") throw new ExecutionError("recovery-pending");
+      // M3: lançador ausente ou sem isolamento completo → recusa ANTES de consumir algo.
+      if (options.launcher === null || !fullyIsolated(options.launcher.isolation)) throw new ExecutionError("isolation-unavailable");
       // S14: fila de tamanho 1.
       if (active() !== undefined) throw new ExecutionError("execution-busy");
       // O hash que a pessoa viu precisa ser o da execução exata.
@@ -558,6 +671,8 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       // Approval Service: emite e consome na mesma operação, com o vínculo do runtime.
       try {
         const approval = options.approvals.approve(record.binding, { kind: "human", id: LOCAL_APPROVER_ID });
+        // O hash aprovado precisa ser o que a pessoa viu (o serviço recalcula pelo vínculo).
+        if (approval.paramsHash !== record.bindingHash) throw new ApprovalError("approval-mismatch");
         options.approvals.consume(approval.approvalId, record.binding);
       } catch (error) {
         if (error instanceof ApprovalError) throw new ExecutionError("approval-refused");
@@ -576,7 +691,8 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
 
     cancel(executionId: string): ExecutionDto {
       const record = find(executionId);
-      if (!TERMINAL_STATES.has(record.state)) move(record, "cancelled", "cancelled-by-user");
+      // Idempotente: repetir durante a parada ou depois do fim não muda nada.
+      end(record, "cancelled", "cancelled-by-user");
       return toDto(record);
     },
 
@@ -599,14 +715,28 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
     },
 
     async recover(): Promise<number> {
-      return options.sandbox === null ? 0 : await options.sandbox.removeOrphans();
+      try {
+        const removed = options.sandbox === null ? 0 : await options.sandbox.removeOrphans();
+        recovery = "done";
+        return removed;
+      } catch (error) {
+        recovery = "failed";
+        throw error;
+      }
     },
 
-    shutdown(): void {
+    async shutdown(): Promise<void> {
+      const pending: Promise<void>[] = [];
       for (const record of records.values()) {
-        if (!TERMINAL_STATES.has(record.state)) move(record, "cancelled", "runtime-restarted");
-        release(record);
+        if (TERMINAL_STATES.has(record.state)) continue;
+        pending.push(new Promise<void>((resolve) => record.waiters.push(resolve)));
+        // Nunca rodou (aguardando aprovação): `cancelled`. Ativa: interrompida, resultado
+        // desconhecido (`failed`, como `stateAfterRestart` do contrato).
+        if (record.stopping === null) end(record, record.state === "awaiting-approval" ? "cancelled" : "failed", "runtime-restarted");
+        // Transição recusada pela tabela: nada a esperar (não trava o encerramento).
+        if (!TERMINAL_STATES.has(record.state) && record.stopping === null) for (const waiter of record.waiters.splice(0)) waiter();
       }
+      for (const wait of pending) await wait;
     },
 
     activeCount: () => (active() === undefined ? 0 : 1),
