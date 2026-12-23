@@ -45,9 +45,10 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { LoopLaunchError, wireLoopChild } from "../execution/loopProcess.ts";
 import type { LoopHandle, LoopIsolation, LoopLauncher } from "../execution/loopProcess.ts";
@@ -79,6 +80,9 @@ const STAGE_PREFIX = "agentes-loop-";
 export const LOOP_SUPERVISOR = 'L=$1; shift; exec 3<&0; "$@" <&3 3<&- & c=$!; exec 3<&-; n=0; while [ "$n" -lt "$L" ]; do s=$(cut -d" " -f3 "/proc/$c/stat" 2>/dev/null); if [ -z "$s" ] || [ "$s" = Z ]; then break; fi; sleep 1; n=$((n+1)); done; kill -9 "$c" 2>/dev/null; wait "$c"; exit $?';
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
 
+/** Único bind do laço: o diretório de preparo, SOMENTE LEITURA (o laço e a sondagem usam o mesmo). */
+export const loopMountArg = (dir: string): string => `type=bind,source=${dir},target=/loop,readonly,bind-propagation=rprivate`;
+
 /** Endurecimento comum ao laço e à sondagem (a sondagem mede EXATAMENTE estas opções). */
 export const LOOP_HARDENING_ARGS: readonly string[] = Object.freeze([
   "--network", "none",
@@ -103,12 +107,14 @@ export const LOOP_HARDENING_ARGS: readonly string[] = Object.freeze([
  * socket do Docker, usuário, PID próprio (1 = namespace de PID próprio) e a opção `ro` da
  * montagem `/` (não a permissão do usuário: revisão de 2026-12-23, achado 1). Ilegível →
  * valor vazio → não isolado. Uma linha `chave=valor` por item; nada do host é impresso.
- * Mede um contêiner com o MESMO endurecimento, sem o bind de `/loop` e uma vez por fábrica.
+ * Mede um contêiner com o MESMO endurecimento e o MESMO bind somente leitura de `/loop` (diretório
+ * vazio próprio; revisão da PR #4, M1), uma vez por fábrica (reconfiguração posterior do motor
+ * não é medida de novo: residual documentado).
  */
-export const LOOP_ISOLATION_PROBE = 'c=0; if [ -r /sys/class/net/lo/flags ]; then for f in /sys/class/net/*; do n=${f##*/}; [ "$n" = lo ] && continue; fl=$(cat "$f/flags" 2>/dev/null) || { c=; break; }; [ $((fl & 1)) -ne 0 ] && c=$((c+1)); done; else c=; fi; echo "ifaces=$c"; echo "capeff=$(sed -n "s/^CapEff:[[:space:]]*//p" /proc/self/status)"; echo "nnp=$(sed -n "s/^NoNewPrivs:[[:space:]]*//p" /proc/self/status)"; echo "seccomp=$(sed -n "s/^Seccomp:[[:space:]]*//p" /proc/self/status)"; if [ -e /var/run/docker.sock ] || [ -e /run/docker.sock ]; then echo sock=1; else echo sock=0; fi; echo "uid=$(id -u)"; echo "self=$$"; if [ "$(awk \'$2=="/"{split($4,o,",");r=o[1]} END{print r}\' /proc/self/mounts 2>/dev/null)" = ro ]; then echo rootro=1; else echo rootro=0; fi';
+export const LOOP_ISOLATION_PROBE = 'c=0; if [ -r /sys/class/net/lo/flags ]; then for f in /sys/class/net/*; do n=${f##*/}; [ "$n" = lo ] && continue; fl=$(cat "$f/flags" 2>/dev/null) || { c=; break; }; [ $((fl & 1)) -ne 0 ] && c=$((c+1)); done; else c=; fi; echo "ifaces=$c"; echo "capeff=$(sed -n "s/^CapEff:[[:space:]]*//p" /proc/self/status)"; echo "nnp=$(sed -n "s/^NoNewPrivs:[[:space:]]*//p" /proc/self/status)"; echo "seccomp=$(sed -n "s/^Seccomp:[[:space:]]*//p" /proc/self/status)"; if [ -e /var/run/docker.sock ] || [ -e /run/docker.sock ]; then echo sock=1; else echo sock=0; fi; echo "uid=$(id -u)"; echo "self=$$"; if [ "$(awk \'$2=="/"{split($4,o,",");r=o[1]} END{print r}\' /proc/self/mounts 2>/dev/null)" = ro ]; then echo rootro=1; else echo rootro=0; fi; if [ "$(awk \'$2=="/loop"{split($4,o,",");r=o[1]} END{print r}\' /proc/self/mounts 2>/dev/null)" = ro ]; then echo loopro=1; else echo loopro=0; fi';
 
 const NOT_ISOLATED: LoopIsolation = Object.freeze({ filesystem: false, childProcesses: false, workers: false, network: false, signals: false });
-const PROBE_KEYS = ["ifaces", "capeff", "nnp", "seccomp", "sock", "uid", "self", "rootro"] as const;
+const PROBE_KEYS = ["ifaces", "capeff", "nnp", "seccomp", "sock", "uid", "self", "rootro", "loopro"] as const;
 
 /**
  * Interpreta a saída da sondagem. Estrito: cada chave exatamente uma vez, nada além delas;
@@ -127,7 +133,7 @@ export function parseIsolationProbe(stdout: string): LoopIsolation {
   const confined = /^0+$/.test(get("capeff")) && get("nnp") === "1" && get("seccomp") === "2";
   const ownPidNamespace = get("self") === "1";
   const measured: LoopIsolation = {
-    filesystem: confined && get("rootro") === "1" && get("sock") === "0" && get("uid") === String(SANDBOX_UID),
+    filesystem: confined && get("rootro") === "1" && get("loopro") === "1" && get("sock") === "0" && get("uid") === String(SANDBOX_UID),
     childProcesses: confined && ownPidNamespace,
     workers: confined && ownPidNamespace,
     network: get("ifaces") === "0",
@@ -146,6 +152,8 @@ export function parseIsolationProbe(stdout: string): LoopIsolation {
 /** Roda a sondagem num contêiner efêmero com o MESMO endurecimento do laço. Falha → nada isolado. */
 export async function probeLoopIsolation(image: string): Promise<LoopIsolation> {
   const name = `agentes-loop-probe-${randomUUID()}`;
+  if (/[",]/.test(tmpdir())) return NOT_ISOLATED;
+  const dir = stageLoopModules(path.dirname(fileURLToPath(import.meta.url)), [], tmpdir());
   const result = await dockerCall([
     "run", "--rm", "--pull", "never",
     "--name", name,
@@ -153,10 +161,17 @@ export async function probeLoopIsolation(image: string): Promise<LoopIsolation> 
     "--label", `${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`,
     "--label", "agentes.role=loop-probe",
     ...LOOP_HARDENING_ARGS,
+    "--mount", loopMountArg(dir),
     "--entrypoint", "sh",
     image,
     "-c", LOOP_ISOLATION_PROBE,
-  ], CONFIRM_TIMEOUT_MS);
+  ], CONFIRM_TIMEOUT_MS).finally(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Sobra vazia é removida pela limpeza de preparos antigos.
+    }
+  });
   if (result.status !== 0) {
     // Tempo-limite ou erro: o contêiner pode ter ficado; remoção pelo nome EXATO (nunca prune).
     // Removido antes de o motor criar? O --rm e o script curto encerram sozinhos; a falha fechada não depende disso.
@@ -199,6 +214,9 @@ export function stageLoopModules(root: string, files: readonly string[], parent:
   const realRoot = realpathSync.native(root);
   const dir = mkdtempSync(path.join(parent, STAGE_PREFIX));
   try {
+    // mkdtemp cria 0700: no Linux nativo o uid 10001 do contêiner não leria /loop (revisão da
+    // PR #4, M2). Só leitura e travessia para os outros; o bind continua somente leitura.
+    chmodSync(dir, 0o755);
     const realDir = realpathSync.native(dir);
     for (const file of files) {
       const expected = path.join(realRoot, file);
@@ -304,7 +322,7 @@ export async function createContainerLauncher(options: ContainerLauncherOptions)
         "--label", `${RUN_LABEL_KEY}=${runId}`,
         "--label", LOOP_CONTAINER_ROLE_LABEL,
         ...LOOP_HARDENING_ARGS,
-        "--mount", `type=bind,source=${dir},target=/loop,readonly,bind-propagation=rprivate`,
+        "--mount", loopMountArg(dir),
         "--workdir", "/loop",
         // PID 1 = supervisor: teto de vida que não depende do Node nem do runtime (M2).
         "--entrypoint", "sh",
@@ -328,7 +346,12 @@ export async function createContainerLauncher(options: ContainerLauncherOptions)
       const finish = (id: string | null, code: number | null): void => {
         void (async () => {
           const gone = id !== null ? await confirmGone(id) : await noneLabelled(runId);
-          rmSync(dir, { recursive: true, force: true });
+          try {
+            rmSync(dir, { recursive: true, force: true });
+          } catch {
+            // EPERM/EBUSY no Windows: o preparo antigo é removido na próxima fábrica; o fim
+            // confirmado ainda é informado (revisão da PR #4, B1).
+          }
           if (gone && !reported) {
             reported = true;
             for (const listener of exitListeners) listener(code);

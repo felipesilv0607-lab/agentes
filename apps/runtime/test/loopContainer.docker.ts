@@ -25,7 +25,7 @@ import { createExecutionCoordinator } from "../src/execution/coordinator.ts";
 import { fullyIsolated } from "../src/execution/loopProcess.ts";
 import type { LoopHandle } from "../src/execution/loopProcess.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
-import { CONTAINER_LAUNCHER_ISOLATION, createContainerLauncher, LOOP_CONTAINER_HOSTNAME, LOOP_HARDENING_ARGS, LOOP_ISOLATION_PROBE, parseIsolationProbe, probeLoopIsolation } from "../src/sandbox/loopContainer.ts";
+import { CONTAINER_LAUNCHER_ISOLATION, createContainerLauncher, LOOP_CONTAINER_HOSTNAME, LOOP_HARDENING_ARGS, LOOP_ISOLATION_PROBE, loopMountArg, parseIsolationProbe, probeLoopIsolation } from "../src/sandbox/loopContainer.ts";
 import { SANDBOX_TEST_IMAGE } from "./fixtures/sandboxImage.ts";
 
 const IMAGE = SANDBOX_TEST_IMAGE;
@@ -209,14 +209,17 @@ test("ponta a ponta (portão aberto SÓ neste teste): Coordinator aceita o lanç
   assert.equal(loopContainers(), "");
 });
 
-test("sondagem do isolamento (Docker real): o lançador declara o que MEDIU; rede ligada ou PID do host são detectados", async () => {
+test("sondagem do isolamento (Docker real): o lançador declara o que MEDIU; rede ligada, PID do host, raiz ou /loop graváveis são detectados", async (t) => {
   const measured = await probeLoopIsolation(IMAGE);
   assert.equal(fullyIsolated(measured), true, JSON.stringify(measured));
   const launcher = await createContainerLauncher({ image: IMAGE, root: RUNTIME_ROOT, program: WIRE[0] as string, modules: WIRE.slice(1) });
   assert.deepEqual(launcher.isolation, measured, "a fábrica usa a medição, não a constante");
   // Controles negativos: o MESMO script, com uma proteção a menos, tem de ser reprovado.
+  const empty = mkdtempSync(path.join(tmpdir(), "agentes-probe-test-"));
+  t.after(() => rmSync(empty, { recursive: true, force: true }));
+  // Cada controle usa o MESMO bind somente leitura do laço; só a proteção sob teste muda.
   const run = (replace: (args: string[]) => string[]) => {
-    const result = docker("run", "--rm", "--pull", "never", "--label", "agentes.sandbox=1", "--label", "agentes.role=loop-probe", ...replace([...LOOP_HARDENING_ARGS]), "--entrypoint", "sh", IMAGE, "-c", LOOP_ISOLATION_PROBE);
+    const result = docker("run", "--rm", "--pull", "never", "--label", "agentes.sandbox=1", "--label", "agentes.role=loop-probe", ...replace([...LOOP_HARDENING_ARGS, "--mount", loopMountArg(empty)]), "--entrypoint", "sh", IMAGE, "-c", LOOP_ISOLATION_PROBE);
     assert.equal(result.status, 0, result.stderr);
     return parseIsolationProbe(result.stdout);
   };
@@ -227,5 +230,8 @@ test("sondagem do isolamento (Docker real): o lançador declara o que MEDIU; red
   assert.deepEqual([hostPid.signals, hostPid.childProcesses], [false, false], "PID do host → sinais e processos não isolados");
   const writableRoot = run((args) => args.filter((value) => value !== "--read-only"));
   assert.equal(writableRoot.filesystem, false, "raiz gravável → filesystem=false");
+  assert.equal(fullyIsolated(run((args) => args)), true, "controle positivo com o mesmo bind");
+  const writableLoop = run((args) => args.map((value) => (value.startsWith("type=bind,") ? value.replace(",readonly", "") : value)));
+  assert.equal(writableLoop.filesystem, false, "/loop gravável → filesystem=false (revisão da PR #4, M1)");
   assert.equal(docker("ps", "--all", "--quiet", "--filter", "label=agentes.role=loop-probe").stdout.trim(), "", "nada da sondagem sobra");
 });

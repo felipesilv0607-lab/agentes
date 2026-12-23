@@ -3,7 +3,7 @@
  * O comportamento real é provado em `loopContainer.docker.ts` (`npm run test:sandbox`).
  */
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -47,6 +47,12 @@ test("TOCTOU do preparo: cópia fiel dos módulos, com a mesma estrutura, num di
   assert.deepEqual(readdirSync(parent), [path.basename(dir)]);
 });
 
+test("preparo legível pelo uid do contêiner no Linux nativo (0755; revisão da PR #4, M2)", { skip: process.platform === "win32" ? "modo POSIX não se aplica ao Windows" : false }, (t) => {
+  const { root, parent } = stagingFixture(t);
+  const dir = stageLoopModules(root, ["main.ts"], parent);
+  assert.equal(statSync(dir).mode & 0o777, 0o755);
+});
+
 test("TOCTOU do preparo: componente INTERMEDIÁRIO que é junção/link é recusado e nada sobra", (t) => {
   const { root, outside, parent } = stagingFixture(t);
   rmSync(path.join(root, "lib"), { recursive: true, force: true });
@@ -75,7 +81,7 @@ test("TOCTOU do preparo: hardlink (vínculo múltiplo) é recusado — passaria 
   assert.deepEqual(readdirSync(parent), []);
 });
 
-const PROBE_OK = ["ifaces=0", "capeff=0000000000000000", "nnp=1", "seccomp=2", "sock=0", "uid=10001", "self=1", "rootro=1"];
+const PROBE_OK = ["ifaces=0", "capeff=0000000000000000", "nnp=1", "seccomp=2", "sock=0", "uid=10001", "self=1", "rootro=1", "loopro=1"];
 const probe = (overrides: Record<string, string>, base = PROBE_OK) => parseIsolationProbe(base.map((line) => { const key = line.split("=")[0] as string; return key in overrides ? `${key}=${overrides[key]}` : line; }).join("\n") + "\n");
 const NONE = { filesystem: false, childProcesses: false, workers: false, network: false, signals: false };
 
@@ -92,7 +98,7 @@ test("sondagem do isolamento: cada proteção ausente derruba exatamente o que e
     assert.deepEqual([result.filesystem, result.childProcesses, result.workers, result.signals], [false, false, false, false], JSON.stringify(bad));
   }
   assert.deepEqual([probe({ self: "7" }).signals, probe({ self: "7" }).childProcesses, probe({ self: "7" }).filesystem], [false, false, true]);
-  for (const bad of [{ sock: "1" }, { uid: "0" }, { rootro: "0" }]) assert.equal(probe(bad).filesystem, false, JSON.stringify(bad));
+  for (const bad of [{ sock: "1" }, { uid: "0" }, { rootro: "0" }, { loopro: "0" }]) assert.equal(probe(bad).filesystem, false, JSON.stringify(bad));
 });
 
 test("sondagem do isolamento: saída fora do formato → NADA isolado (falha fechada)", () => {

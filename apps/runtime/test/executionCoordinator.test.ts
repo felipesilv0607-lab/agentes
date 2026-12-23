@@ -334,6 +334,16 @@ test("cancelamento em cada estado ativo; terminal não muda; mensagens depois do
   assert.equal(s.coordinator.activeCount(), 0);
 });
 
+test("revisão da PR #4, B3: plano ALTERADO (mesmo estado) durante a execução: a próxima ferramenta não roda", async () => {
+  const s = setup();
+  const { dto, handle } = await running(s);
+  s.tasks.set("task-1", { ...s.tasks.get("task-1")!, planHash: sha("plano-trocado") });
+  handle.push(request("read_file", { path: "README.md" }));
+  await flush();
+  assert.deepEqual([s.coordinator.get(dto.executionId).state, s.coordinator.get(dto.executionId).reason], ["cancelled", "task-not-planned"]);
+  assert.equal(results(handle).length, 0);
+});
+
 test("tarefa cancelada na 5A durante a execução: a próxima ferramenta não roda e a execução é cancelada", async () => {
   const s = setup();
   const { dto, handle } = await running(s);

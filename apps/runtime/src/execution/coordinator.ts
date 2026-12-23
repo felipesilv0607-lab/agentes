@@ -509,7 +509,8 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
       case "tool-request": {
         // A tarefa da 5A foi cancelada no meio: a execução não continua.
         const info = options.taskInfo(record.conversationId, record.taskId);
-        if (info === null || info.state !== "planned") {
+        // Mesma conferência do `taskChanged` (revisão da PR #4, B3): estado, plano e agente.
+        if (info === null || info.state !== "planned" || info.planHash !== record.binding.planHash || !info.agentIds.includes(record.binding.agentId)) {
           end(record, "cancelled", "task-not-planned");
           return;
         }
