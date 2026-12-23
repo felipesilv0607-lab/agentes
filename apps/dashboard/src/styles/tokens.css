@@ -1,0 +1,120 @@
+/*
+ * Tokens visuais do Agente.s (tema escuro único).
+ * Toda cor, tamanho de fonte, espaçamento, raio e sombra do dashboard deve vir
+ * daqui. As cores de estado espelham `data/agentStatus.ts` (usadas na cena 3D).
+ */
+:root {
+  color-scheme: dark;
+
+  /* Tipografia (fontes locais do sistema: a CSP só permite font-src 'self') */
+  --font-sans: Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 28px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fw-heavy: 800;
+  --lh-tight: 1.25;
+  --lh-normal: 1.5;
+  --tracking-caps: 0.09em;
+
+  /* Espaçamento (escala de 4 px) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Raios */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+
+  /* Superfícies */
+  --bg-app: #0a1019;
+  --bg-sidebar: #0d141f;
+  --surface-1: #111927;
+  --surface-2: #162132;
+  --surface-3: #1c293c;
+  --surface-inset: #0c131d;
+  --surface-hover: #1a2638;
+  --border: #213049;
+  --border-subtle: #1a273a;
+  --border-strong: #31435f;
+
+  /* Texto */
+  --text-1: #e9eef6;
+  --text-2: #b4c0d1;
+  --text-3: #8b98ac;
+  --text-inverse: #0a1019;
+
+  /* Marca e interação */
+  --accent: #8090ff;
+  --accent-strong: #a9b3ff;
+  --accent-soft: rgba(128, 144, 255, 0.14);
+  --accent-border: rgba(128, 144, 255, 0.45);
+  --brand-gradient: linear-gradient(135deg, #6f7dff 0%, #44c2c9 100%);
+  --focus-ring: #ffd27a;
+
+  /* Semânticas */
+  --success: #5fd3a0;
+  --success-soft: rgba(95, 211, 160, 0.12);
+  --warning: #e9b968;
+  --warning-soft: rgba(233, 185, 104, 0.12);
+  --danger: #ff8a8a;
+  --danger-soft: rgba(255, 138, 138, 0.12);
+  --info: #7fb4ff;
+  --info-soft: rgba(127, 180, 255, 0.12);
+
+  /* Fontes de dados (sempre identificadas) */
+  --source-demo: var(--warning);
+  --source-demo-soft: var(--warning-soft);
+  --source-local: var(--success);
+  --source-local-soft: var(--success-soft);
+  --source-published: var(--info);
+  --source-published-soft: var(--info-soft);
+
+  /* Estados dos agentes (iguais a agentStatusSceneColors) */
+  --status-working: #55d6a2;
+  --status-thinking: #8db5ff;
+  --status-waiting: #d7bd7c;
+  --status-paused: #a5adbd;
+  --status-resting: #79c8d5;
+  --status-completed: #83d3a0;
+  --status-error: #ff8585;
+
+  /* Profundidade */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+
+  /* Movimento */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+
+  /* Layout */
+  --sidebar-width: 244px;
+  --topbar-height: 64px;
+  --bottom-nav-height: 64px;
+  --content-max: 1320px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+  }
+}

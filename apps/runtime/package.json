@@ -1,0 +1,21 @@
+{
+  "name": "@agentes/runtime",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Runtime proprio do Agente.s: API REST + SSE local, Event Store em memoria, Permission Engine e Model Gateway (desativado por padrao). Nao executa agentes nesta etapa.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --disallow-code-generation-from-strings src/main.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "test:sandbox": "node --test --test-concurrency=1 test/sandbox.docker.ts",
+    "model:smoke": "node src/models/smoke.ts",
+    "storage": "node --disallow-code-generation-from-strings src/storage/cli.ts",
+    "typecheck": "node ../dashboard/node_modules/typescript/bin/tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2"
+  }
+}

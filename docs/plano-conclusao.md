@@ -1,0 +1,229 @@
+# Agente.s — Plano de conclusão e prontidão (2026-12-18)
+
+**Natureza:** documento de planejamento redigido pelo mesmo modelo que implementou o código. **Não é decisão, não aceita nenhuma ADR e não autoriza implementação.** As ADRs 0004, 0005 e 0006 continuam **propostas**. Cada etapa abaixo exige autorização humana própria (Z20).
+
+Legenda: **IMPLEMENTADO** (código existe), **TESTADO** (teste automatizado com evidência local), **VERIFICADO** (conferido por procedimento reproduzível), **DOCUMENTADO**, **PENDENTE**, **HIPÓTESE**, **BLOQUEADO** (depende de decisão ou de outra etapa), **NÃO EXECUTADO**. "Local" nunca significa CI remoto.
+
+Base: `feat/block-5a`. Redação original sobre `33168b0` (2026-12-18). **Atualizado em 2026-12-19:** último commit de código `0b4a87a` (correção do Publisher, RV-B-L1); documentação em `0e4f1bb`, `58b0804` e na correção documental F2/F3/F4/F8 da auditoria de 2026-12-19; nada enviado ao remoto. **Atualizado em 2026-12-21 (D-A):** a frase anterior deixou de valer no mesmo dia — `feat/block-5a` foi enviada (`ba1aa10`), a PR #3 (rascunho) foi aberta e a run `50422576393` teve sucesso no `pull_request`; commits posteriores a `ba1aa10` continuam só locais. ADR 0004 rev. 2 na branch `docs/adr-0004-rev2` (`0536cf0`, mais a atualização de R10 de 2026-12-19). Matriz de requisitos: [`matriz-requisitos.md`](matriz-requisitos.md).
+
+## 0. Registro central de continuidade — atualização de 2026-12-23
+
+Missão de conclusão integral (comando do usuário de 2026-12-23). Commits em `feat/block-5a`, enviados por avanço rápido (sem force) em 2026-12-23: `a8ed694` (RV-A-I3 token de leitura em `Secret`; RV-B-I2 git por caminho absoluto; SR-6 Publisher recusa todo o espaço `agentes:`), `97e4dc3` (RV-A-L1: `apps/runtime/src/**` e `state/**` fora da escrita do developer/coordinator; checker de escopo com as mesmas regras de caminho do motor, inclusive nomes curtos 8.3; readDeny ampliado), `dec4186` (RV-B-L2 indicador de tempo-limite do PID 1, RV-B-L3 `--config` isolado, recusa de imagem com `VOLUME`), `5857efd` + `c52e57c` (Bloco 7 e ADR 0007 **proposta**), `3427fc7` (readDeny de Terraform e do banco local), `2275728` (Yama conferido pelo PID 1 do wrapper, exit 74), `8fe4ff6` (revisão adversarial do Bloco 7: 1 Alta, 2 Médias e 2 Baixas corrigidas).
+
+Evidência local (Windows 11, Node 24.15, Docker 29.9.2) sobre `8fe4ff6`: runtime 251 + 1 pulado; scripts 229; scope 62; orquestrador 284; publisher 50; dashboard 77 + build + CSP + check-bundle; typechecks limpos; adaptadores idênticos; `npm audit` 0 (runtime e dashboard); `test:sandbox` **15/15** no Docker real; mutação manual: 5 mortos no Estágio 1, 7 (M1–M7) e 5 (M8–M12) no Bloco 7. **CI remoto** (run `51352657554`, `push` de `8fe4ff6`): `verify-and-build` e `build-pages-artifact` com sucesso, `deploy` ignorado (não é `main`); `scope-checker-tests` **falhou** na pré-condição do teste N2 (o Git no Linux compara o ctime em segundos; a pré-condição dependia de tempo). Corrigido no teste com `core.trustctime=false`, sem mudar a asserção do verificador; resultado da run seguinte registrado na PR #3.
+
+Revisões cruzadas por subagentes (não são revisão humana): sem achado Crítico ou Alto aberto. **Abertos:** orquestrador `matchPattern` quadrático (Baixa); mapas sem limite no Approval Service (Info); RV-B-I3 rótulo de instância (5B-8); `agents.json`, adaptadores, AI-AGENT-POLICY e ADR 0005 G3 ainda descrevem escrita do developer/coordinator em `apps/runtime/src` (o motor já recusa; alinhar o texto exige ciência humana sobre G3 ratificado); texto das conversas em claro no disco com o Bloco 7 ligado (decisão humana).
+
+### 0.1 Adendo de continuidade (2026-12-23, tarde) — frentes executadas
+
+Commits (`feat/block-5a`, depois de `6595cf2`): `41b2ba4` Approval Service limitado + RV-B-I3; `8b4bca1` avisos do dashboard; `11ad6b5` governança do lint e da varredura; `3e0f396` ESLint; `9eb4229` CI (varredura de segredos, lint, CodeQL, F7, Dependabot); e os commits seguintes desta seção (correções da revisão cruzada, contrato de execução do 5B, dossiê e ADR 0007 §6–§8).
+
+| Frente | Resultado |
+|---|---|
+| A — Segurança/sandbox | RV-B-I3 corrigido; limpeza de órfãos só de parados com idade mínima (B1); Docker real 16/16 |
+| B — Governança/ADRs | ESLint, varredura de segredos e guarda do contrato de execução na governança; proposta de alinhamento do texto de G3 (dossiê do 5B, seção 10) — **ciência humana** |
+| C — Persistência | Análise de criptografia em repouso e de retenção (ADR 0007, §7–§8) — **decisão humana**; persistência segue opcional e desligada por padrão |
+| D — Dashboard | Avisos de reinício/capacidade não afirmam perda de histórico persistido (bug 2 da auditoria) |
+| E — Backend | Approval Service: 1 por tarefa (sem caixa), capacidade 64, relógio monotônico, aposentadas limitadas |
+| F — Qualidade | Lint inexistente → ESLint (promessas, hooks, eval, ==) em todo TypeScript, `--no-inline-config`, zero avisos; mutação 9/9 mortos nesta etapa |
+| G — CI/supply chain | Varredura de segredos (árvore + histórico; leitura por objeto, UTF-16, linhas longas); CodeQL `security-extended` (job próprio com `security-events: write`); F7; Dependabot. A varredura e a proteção de push do GitHub já estavam ativas no repositório |
+| H — Documentação | Este registro, matriz (RQ-63/65/69, RV-B-I3), ADR 0007 §6–§8 |
+| I — Preparação do 5B | `docs/architecture/bloco-5b-preparacao.md` (recomendação sobre a ADR 0004, arquitetura, estados, vínculo da aprovação, processo filho, orçamentos, falhas, testes, matriz de ameaças T1–T12) e contrato executável sem consumidor `packages/contracts/src/execution.ts` (6 testes) |
+| J — Auditoria | Auditoria funcional ponta a ponta (subagente): fluxo de chat, SSE, REST (400–429), idempotência, cancelamento e persistência com encerramento forçado comprovados; Agent Engine, aprovações por HTTP e execução **não existem** (ADR 0004) |
+
+**Auditoria funcional — bugs:** (1) Média, capacidade esgota de vez com persistência → proposta de retenção (ADR 0007 §8, decisão humana); (2) Média, aviso de histórico perdido → **corrigido**; (3) Baixa, limite de taxa zera ao reiniciar → registrado; (4) Baixa, requisições recusadas consomem o balde → registrado (comportamento documentado). Além disso, 409 é inalcançável hoje (só existem `planned`/`cancelled`) e o build DEMO publicado não tem chat (decisão H6).
+
+**Revisão cruzada de `6595cf2..9eb4229`** (subagente): sem Crítica/Alta; M1 (varredura deixava passar linha longa, UTF-16, NUL e nomes `1:x`) e B1–B3, B5 **corrigidos** com testes; B4 (capacidade das aprovações como negação de serviço) depende da rota de aprovação: requisito registrado (sessão autenticada e cota por aprovador, SR-1). Limites documentados da varredura: segredo codificado ou quebrado em linhas.
+
+**Orquestrador `matchPattern` (Baixa, aberto desde a revisão de 2026-12-23): medido e encerrado sem mudança.** Pior caso no limite de texto (4000 caracteres, 2000 artigos): mínimo de 7 execuções ≈ 3 / 6 / 17 ms para 500 / 1000 / 2000 tokens, quase linear e abaixo do limite V08 de 50 ms; um teto de artigos ignorados foi experimentado e **revertido** por não alterar o custo.
+
+**CI remoto desta etapa:** run `51369375507` (`07cf461`) e run `51370316067` (`f88471e`, ESLint 10.17.0 + react-hooks 7.1.1, porque o 9.39.5 foi marcado descontinuado pelo npm) **verdes** em todos os jobs: repositório 181, runtime 257, orquestrador 284, publisher 50, dashboard 77, scope 62, lint, CodeQL `security-extended` (0 alertas abertos), varredura de segredos da árvore (249 arquivos) e do histórico, `npm audit` 0, check-bundle DEMO e publicado. `deploy` pulado (só na main).
+
+**Lição de processo:** `9eb4229` foi enviado antes de terminar a suíte completa de scripts; a run `51365987590` falhou (nome da lista de permissões casava o readDeny), corrigido em `a9063af`. Desde então, só envio depois da suíte completa local.
+
+**Decisões humanas preparadas (nenhuma tomada pelo agente):** aceite das ADRs 0004 (recomendação: aceitar a rev. 2 com a S20 atrás de portão), 0005, 0006, 0007; criptografia em repouso (recomendação: B agora, C depois); retenção (recomendação: compactação offline); alinhamento textual de G3 (recomendação: alternativa A); revisão humana das PRs.
+
+**Bloqueios reais (não contornáveis pelo agente):** revisão humana das PRs #1 e #3 (proteção de branch); aceite das ADRs 0004, 0005, 0006 e 0007 (propostas); o Bloco 5B continua BLOQUEADO POR DECISÃO (Z20 e ADR 0004 não aceita): nenhuma rota de aprovação ou execução foi criada; execução real e provedores continuam desligados.
+
+## 1. Onde o produto está
+
+| Camada | Estado |
+|---|---|
+| Blocos 1–4 (catálogo neutro, contratos, runtime local, Model Gateway, observabilidade, Publisher, dashboard) | IMPLEMENTADOS e TESTADOS; integrados em `feat/runtime-blocks-1-2` (PR #2, merge commit `94add72`) e validados no CI remoto até 2026-12-15; **não integrados na `main`**: dependem de revisão humana e do merge da PR #1 (`feat/runtime-blocks-1-2` → `main`, aberta, `4a8556b`). *(Corrigido em 2026-12-19, achado F2: a versão anterior afirmava, por engano, integração na `main`.)* |
+| Bloco 5A (chat, orquestrador determinístico, plano, tarefas `planned`/`cancelled`, rotas HTTP atrás de flag, interface do chat) | IMPLEMENTADO, TESTADO localmente e **VERIFICADO no CI remoto no evento `pull_request`** (run `50422576393`); **aguarda revisão humana**; não integrado na `main`. *(Atualizado em 2026-12-21, D-A: `feat/block-5a` foi enviada em 2026-12-19 — cabeça remota `ba1aa10` — e é a cabeça da **PR #3**, em rascunho para a `main`, `REVIEW_REQUIRED`, sem revisão; a PR #3 contém também os commits da PR #1. Texto de 2026-12-19, superado quanto a push e PR:)* Está só na branch local `feat/block-5a` (nunca enviada), que descende de `feat/runtime-blocks-1-2`; **não faz parte da PR #1** e ainda não há PR que o cubra. *(Corrigido em 2026-12-19, F2: antes dizia "PR #1 aberta".)* |
+| Governança (fonte única, G3, G4, G7, G8), Workspace Manager, changeset, Approval Service, Sandbox Runner Docker | IMPLEMENTADOS e TESTADOS, **sem chamador de produção**; execução real desligada |
+| CI com separação entre testes e artefato (P1 (CI), ADR 0005, seção 5B) e sem duplicata (M3) | IMPLEMENTADOS; **VERIFICADOS no CI remoto no evento `pull_request`** (run `50422576393`, 2026-12-19, PR #3 em rascunho); evento `push` na `main` (envio do artefato e deploy) pendente de merge. *(Registro anterior: "não verificados no CI remoto".)* |
+| Bloco 5B (execução controlada) | **BLOQUEADO**: ADR 0004 não aceita; Tool Registry e Execution Coordinator não existem |
+| Bloco 6 (sandbox) | **PARCIAL** (seção 5) |
+| Bloco 7 (persistência e produção) | **Persistência local IMPLEMENTADA e TESTADA (2026-12-23)**, opcional (`AGENTES_RUNTIME_DATA_DIR`), ADR 0007 proposta; produção (TLS, exposição em rede, PostgreSQL) não iniciada (seção 0 e seção 6) |
+
+### 1.1 Ensaio integrado local (2026-12-18)
+
+Runtime real iniciado como processo separado (`node --disallow-code-generation-from-strings src/main.ts`), só em `127.0.0.1`, chat ligado por variável de ambiente, tokens aleatórios descartáveis. **15/15 verificações** (VERIFICADO, local):
+
+1. `/api/status` com token de leitura; sem token → 401.
+2. `/api/agents` devolve os nove agentes do catálogo neutro, sem as instruções.
+3. Conversa criada (201); token de leitura não escreve (403).
+4. Mensagem "Revise a segurança do runtime e documente os riscos, sem alterar código." gera plano `rulesVersion` 4 com intenções `security` (revisão) e `documentation`, restrição `no-code-changes`, `developer` excluído, etapa do `security-reviewer` com `permissionPreview.executable: false`.
+5. Tarefa no estado `planned` (nada executa); plano consultável; histórico com as duas mensagens.
+6. Rota de aprovação inexistente (404/405).
+7. SSE em tempo real: `agents.snapshot`, `chat.message`, `task.updated`.
+8. Nenhum token nos logs do processo.
+
+**O que este ensaio NÃO prova:** execução por agentes (não existe), retorno de resultados de agentes ao chat (só a resposta determinística do orquestrador), persistência após reinício (armazenamento em memória), comportamento no PUBLICADO (o chat nunca vai ao Pages, H6).
+
+### 1.2 Fluxo funcional alvo × realidade
+
+| Passo do objetivo funcional | DEMO (Pages / sem runtime) | LOCAL (runtime) | PUBLICADO |
+|---|---|---|---|
+| 1. Solicitação pelo chat | Chat DEMO só local (H6), simulado e rotulado | IMPLEMENTADO (flag desligada por padrão) | Não existe (H6) |
+| 2. Orquestrador interpreta | Simulação determinística | IMPLEMENTADO (regras v4, sem modelo) | — |
+| 3. Plano criado | Simulado | IMPLEMENTADO | — |
+| 4. Tarefas atribuídas aos agentes | Simulado | IMPLEMENTADO (atribuição em plano; sem execução) | — |
+| 5. Usuário vê o plano | Sim (rótulo DEMO) | IMPLEMENTADO (cartão do plano, inspetor) | — |
+| 6. Agentes no escritório 3D | Sim | IMPLEMENTADO (destaque por plano) | Sim (snapshot público) |
+| 7. Estados em tempo real | Simulados | IMPLEMENTADO (SSE) | Snapshot periódico do Publisher |
+| 8. Operações sensíveis exigem aprovação | — | **BLOQUEADO** (Approval Service sem rota; 5B) | — |
+| 9. Resultados voltam ao chat | — | **BLOQUEADO** (sem execução; 5B) | — |
+| 10. Histórico disponível | Sessão do navegador | IMPLEMENTADO **só em memória** (perde no reinício; Bloco 7) | — |
+
+## 2. Pendências de governança (análise e recomendação)
+
+### 2.1 G5 — leitura dos nove agentes (PENDENTE)
+
+Alternativas (detalhe na ADR 0005, seção 5B): (a) manter `**` para todos; (b) matriz por papel (cinco agentes com `**`; `developer`, `documentation-engineer`, `accessibility-ux-reviewer` e `devops-engineer` restritos); (c) escopo por tarefa.
+
+**Recomendação técnica:** decidir **(b) agora como política declarada** e **(c) como alvo** quando o Tool Registry existir. Justificativa: hoje nenhuma leitura de agente passa pelo motor (não há executor), então (b) não reduz risco operacional imediato, mas fixa o contrato que o Tool Registry aplicará desde o primeiro dia; (c) exige A4 e rota de aprovação. **Antes de qualquer provedor externo (Z9), (b) ou (c) é requisito.** Impacto de (b): `devops-engineer` sem código-fonte, `accessibility-ux-reviewer` sem runtime; reversível por catálogo. Mudança afeta `agents.json`, adaptadores, motor e testes (arquivos de governança): exige autorização específica.
+
+### 2.2 Z5 — escrita do `qa-engineer` em `apps/*/test/**` (PENDENTE)
+
+Risco: testes são código executado no CI (`verify-and-build`, com `contents: read`, sem segredos) e localmente pelo desenvolvedor (sem isolamento algum). Um teste malicioso aprovado por engano roda com os privilégios de quem executa `npm test`. P1 retirou do runner de testes a construção do artefato publicado, o que remove o maior impacto no CI, mas **não** protege a máquina local.
+
+**Recomendação:** manter Z5 **negado** até (1) P1 verificado no CI remoto, (2) um segundo revisor humano (CODEOWNERS com efeito) e (3) execução local de testes de agentes só dentro do sandbox (Bloco 6). Quando liberar: `apps/*/test/**` menos os arquivos de governança já listados e menos `helpers.ts`, sem `package.json`/configuração de teste.
+
+### 2.3 L6 — testes graváveis executam código no CI (PENDENTE; não aceito)
+
+Depois de P1 e M3 (locais): o código de teste roda só em `verify-and-build` e `scope-checker-tests`; o artefato vem de `build-pages-artifact` (runner novo, checkout limpo, sem cache, sem testes). Riscos que permanecem: armazenamento de artefatos compartilhado pela execução (plausível), dependências do lockfile executadas no build, `build-pages-artifact` não obrigatório, nada verificado remotamente. **Recomendação:** não aceitar L6 antes de P1 verificado remotamente; considerar o hash do artefato conferido no `deploy` (mitigação parcial) ou workflow separado de publicação (mitigação forte).
+
+### 2.4 R-06 — TOCTOU/hardlink no carregador do catálogo
+
+**Situação:** a parte provada (hardlink lia conteúdo de fora) foi **corrigida** em `a1b12ba` (TESTADO). Permanece uma corrida de três trocas cronometradas (Baixa; provada só por sonda instrumentada; 0 vazamentos em corrida natural). R-06 está **mitigado**, não eliminado.
+
+### 2.5 Corrida residual do catálogo — correção investigada
+
+| Opção | Linux | Windows | Custo / impacto |
+|---|---|---|---|
+| A. `O_NOFOLLOW` + conferir `readlink(/proc/self/fd/<fd>)` = caminho esperado | **Fecha** a corrida (VERIFICADO em contêiner Linux sem rede: troca de diretório intermediário recusada; link final → `ELOOP`; hardlink continua exigindo `nlink`) | Não disponível (o Node não expõe o caminho de um descritor) | Pequeno; dois caminhos de código por plataforma |
+| B. Ler o catálogo dos **objetos Git** do `HEAD` (`git cat-file`, como o Workspace Manager, D9) | Fecha | Fecha | Muda o comportamento: alterações não commitadas no catálogo deixam de valer no runtime (coerente com o verificador de escopo, que usa o commit-base); testes passam a precisar de repositório Git temporário |
+| C. Aceitar o risco residual | — | — | Nenhum custo; risco Baixo documentado |
+
+**Recomendação:** B (uniforme, por construção, coerente com D9 e P4); A como alternativa se o comportamento atual (catálogo do disco) for requisito. Altera `apps/runtime/src/catalog.ts` (governança): exige autorização.
+
+### 2.6 CODEOWNERS
+
+Mantido como **proposta informativa** (ADR 0005, seção 5B). Não ativado; proteção da `main` inalterada. Pendência menor: dono para `apps/dashboard/vercel.json`.
+
+## 3. CI e validação remota (preparação de 2026-12-18; primeira execução remota em 2026-12-19)
+
+**Resultado (2026-12-19):** push de `feat/block-5a` e PR #3 em rascunho para a `main` (autorizados; a PR #1 não foi alterada). Run [`50422576393`](https://github.com/felipesilv0607-lab/agentes/actions/runs/50422576393) com **sucesso**: passos 2, 3 e 4 abaixo conferidos (todos os jobs esperados aprovados, envio do artefato pulado, `deploy` ignorado, contagens 168/61/221/284/50/77 com 0 pulados, `npm audit` 0, nenhuma restauração de cache em `build-pages-artifact`). Passos 5 a 7 continuam pendentes (dependem de revisor humano e merge; o passo 6 é feito por este registro e pelo da ADR 0005, seção 5D). O texto abaixo fica como registro da preparação.
+
+**Verificado localmente:** estrutura do workflow (verificação estrutural com controle negativo; parser de subconjunto YAML do revisor independente: grafo de jobs e comandos executados sem perda em relação ao `HEAD` anterior), checkout com `persist-credentials: false` em todos os jobs, `build-pages-artifact` sem `cache:`, sem testes e só depois de `verify-and-build`, `deploy` dependendo dos dois, permissões inalteradas (`contents: read`; `deploy` com `pages: write` e `id-token: write`), Actions fixadas por SHA, checks obrigatórios inalterados (`verify-and-build`, `scope-checker-tests`). Proteção atual consultada por leitura da API (2026-12-18): 1 aprovação, checks `verify-and-build` e `scope-checker-tests`, regras para administradores, Code Owners desligado; aprovação de execução de forks: `first_time_contributors`.
+
+**Procedimento para a validação remota (exige revisor humano e autorização de push):**
+1. Push de `feat/block-5a` (ou da branch que for revisada) e PR para a `main`. *(Nota de 2026-12-19: o workflow só dispara em `push` e `pull_request` para a `main` e em `workflow_dispatch`; o push da branch, sozinho, não executa nenhum job. Como a PR #1 contém só os Blocos 1–4, a rota — PR nova de `feat/block-5a` para a `main`, avanço de `feat/runtime-blocks-1-2` (muda a PR #1) ou disparo manual (envia artefato `github-pages` de código não revisado; o deploy continua bloqueado) — é decisão humana pendente.)*
+2. Na execução `pull_request`: confirmar os jobs `verify-and-build`, `scope-checker-tests` e `build-pages-artifact` com sucesso; `build-pages-artifact` **sem** passo de envio (pulado); `deploy` ignorado.
+3. Conferir nos logs: `verify-and-build` sem `agent-scope-check.test.mjs`; `scope-checker-tests` com 61 testes; `npm audit` com 0 vulnerabilidades (Vite 6.4.6); testes de link simbólico de arquivo **executados** no Ubuntu (não pulados); `governanceCatalog.test.ts` aprovado em Linux; contagens esperadas: scripts 168, runtime 221, orquestrador 284, publisher **50** (desde `0b4a87a`, que acrescentou `canonical.test.ts`; eram 30; corrigido em 2026-12-19, F3), dashboard 77.
+4. Em `build-pages-artifact`: nenhum "Restore cache"; `npm ci`, build, CSP e `check-bundle` aprovados.
+5. Depois do merge (execução `push` na `main`): `build-pages-artifact` envia `github-pages`; `deploy` encontra o artefato, passa pela verificação de HEAD atual e publica.
+6. Registrar números de execução e resultados no README e na ADR 0005 (M3/P1 → VERIFICADOS).
+7. Decisão humana separada: tornar `build-pages-artifact` check obrigatório.
+
+## 4. Bloco 5B — plano técnico (só depois do aceite da ADR 0004 e por etapa)
+
+Pré-condições: aceite das ADRs 0005 (G1), 0006 e 0004 (Z1); G5 decidida; Z8 confirmada (v1 só ferramentas de arquivo, Z15); revisor humano. Diretrizes Z13–Z24 respeitadas em cada tarefa.
+
+| # | Tarefa | Depende de | Testes / critério de aceitação |
+|---|---|---|---|
+| 5B-1 | Publisher recusa `agentes://runtime/execution`; contrato de eventos de execução só com metadados (SR-6, I28) | Z1 | Publisher recusa; eventos sem conteúdo de arquivo/saída; nenhum emissor ativo |
+| 5B-2 | Ciclo de vida da execução no contrato: `planned → awaiting-approval → approved → running → collecting → review → done/failed/cancelled`; transições puras e testadas | Z1 | Tabela de transições exaustiva; estados inválidos recusados |
+| 5B-3 | Hash de aprovação ampliado: digest da imagem e lista exata de comandos (Z21; lista vazia na v1, Z15); aprovação por tarefa | 5B-2 | Qualquer parâmetro alterado muda o hash; aprovação de outro hash recusada |
+| 5B-4 | Tool Registry com lista fechada por papel: `read_file`, `list_files`, `write_file` (Z8); argumentos por esquema estrito; `evaluate` em **toda** chamada (SR-2, SR-13) | 5B-2, G5 | I27 dinâmico; campo desconhecido recusado; ferramenta fora da lista recusada |
+| 5B-5 | Módulo único de escrita no workspace (SR-9 a SR-12): confinado a `%LOCALAPPDATA%\agentes\workspaces` (Z24), `wx`/troca atômica, sem links, caixa contra o manifesto, limites de crescimento | 5B-4 | I05–I09 no host; corrida de junction contra o módulo (como I10) sem vazamento |
+| 5B-6 | Laço do agente em **processo filho** sem tokens, ambiente mínimo (Z19); sem escrita direta no workspace (requisito Z19/Z24): escreve só via 5B-5 no processo principal | 5B-4, 5B-5 | Ambiente do filho sem tokens (teste); kill do filho no cancelamento |
+| 5B-7 | Orçamentos (Z23: 30 passos, 60 chamadas, 5 rodadas, 30 min; tokens com Z9) com falha fechada | 5B-6 | Cada estouro → `failed`, sem changeset |
+| 5B-8 | Execution Coordinator: fila de tamanho 1, estados, cancelamento (revoga aprovação, derruba contêiner, apaga workspace), recuperação no reinício (descarta memória, remove órfãos) — **execução desligada** | 5B-2..7 | I18, I19, I20 |
+| 5B-9 | Coleta: tar de entrada a partir dos **objetos Git em memória**, nunca do disco; saída só por `collectChangesetFromTar` + validator | 5B-8 | Guarda estática: nenhum `collect*` por disco; ponta a ponta no Docker |
+| 5B-10 | Rotas de aprovação atrás de flag desligada (SR-1): token de escrita, `Origin`, identidade da sessão, tela com todos os parâmetros do hash, **código de uso único exibido só no terminal** (Z22) | 5B-3, 5B-8 | Aprovação sem código recusada; código de uso único; replay recusado |
+| 5B-11 | Changeset e **patch aplicado manualmente pela pessoa** (Z13, A3); runtime nunca escreve no repositório original; I29 revisado | 5B-9 | `git apply --check` fora do repositório; nenhuma escrita no working tree |
+| 5B-12 | Auditoria: eventos de execução com metadados, sem conteúdo (I28); trilha de aprovação | 5B-1, 5B-10 | Varredura de eventos/logs sem conteúdo |
+| 5B-13 | Revisão de segurança independente **humana** + aceite (SR-8; portão) | 5B-1..12 | — |
+| 5B-14 | S20 etapa 1: revisores somente leitura com ferramentas determinísticas, sem modelo; depois Z9 (modelo local primeiro) | 5B-13 + autorização de execução real | Primeira execução real sob portão |
+
+## 5. Bloco 6 — auditoria do sandbox (estado real)
+
+| Requisito | Estado | Evidência |
+|---|---|---|
+| Sem rede (só `lo`; DNS/TCP/UDP/`host.docker.internal` bloqueados) | TESTADO | `sandbox.docker.ts` (I01–I04), 13/13 em 2026-12-18 |
+| Sem montagem do host; workspace por tar | TESTADO (por construção + teste) | D2; I11–I13 |
+| Sem `.git`; sem socket Docker; `/dev` mínimo; uid 10001, sem capacidades, `no-new-privileges`, raiz só leitura | TESTADO | I01–I04, I11–I13 |
+| Limites de memória, processos, disco (tmpfs), tempo | TESTADO | I14–I17 |
+| Limite de tempo no host (`docker kill` + derrube do cliente) | IMPLEMENTADO; caminho real **não exercitado** | D6 (testado sem Docker com cliente simulado) |
+| Cancelamento por estado | **BLOQUEADO** (Execution Coordinator) | I18 parcial |
+| Reinício/recuperação | **BLOQUEADO** | I19 |
+| Órfãos: remoção na inicialização | TESTADO; durante a execução **BLOQUEADO** | I18 parcial / I20 |
+| Coleta só pelo tar; leitor estrito (traversal, links, hardlinks, especiais, bytes após o fim) | TESTADO | `sandboxTar.test.ts`, I05–I08, I10 |
+| Integridade da saída (nonce depois da morte dos processos) | TESTADO | regressão Docker do uid compartilhado |
+| Validator do changeset (governança, restrito, escopo, caixa, segredo, binário, modo, limites) | TESTADO | I21–I24 |
+| Permission Engine em toda ação (dinâmico) | **BLOQUEADO** (sem executor) | I27 parcial (estático) |
+| Nenhum conteúdo em eventos/logs de execução | **BLOQUEADO** (eventos de execução não existem) | I28 parcial |
+| Aplicação (patch manual) | **BLOQUEADO** | I29 |
+| Imagem mínima própria sem ferramentas de rede | **PENDENTE** (diretriz Z15; download/build não autorizados) | ADR 0006, seção 5 |
+
+**O Bloco 6 não está concluído.** Nenhuma correção nova do sandbox está autorizada nesta etapa.
+
+## 6. Bloco 7 — persistência e produção (planejamento de 2026-12-18; persistência local implementada em 2026-12-23, ver seção 0 e ADR 0007)
+
+Princípio: manter as interfaces atuais (o Event Store já declara a interface que uma implementação persistente deve cumprir) e trocar só a implementação, atrás de configuração.
+
+| Tema | Proposta | Decisão humana |
+|---|---|---|
+| Event Store persistente | Implementação da mesma interface sobre armazenamento durável, append-only, com sequência única e verificação de integridade (hash encadeado por evento) | Motor: **SQLite local** (sem serviço externo; adequado a uso local monousuário) ou **PostgreSQL** (multiusuário/servidor). Recomendação: SQLite primeiro; PostgreSQL só com requisito de servidor. Qualquer uma adiciona a primeira dependência de produção do runtime |
+| Conversas, planos, tarefas | Mesma persistência, Unit of Work em transação | Junto com o motor |
+| Recuperação após reinício | Reidratar estado do Event Store; execuções em andamento → `failed` (SR-5) | — |
+| Migrações | Versão de esquema no banco; migrações só para frente, testadas | — |
+| Backup e restauração | Backup do arquivo/banco com verificação de integridade; teste de restauração | Local e frequência |
+| Logs e monitoramento | Logs estruturados sem conteúdo nem segredos (já é regra); métricas locais (`/api/status`) | Destino externo, se houver |
+| Segredos | Tokens e chaves só por ambiente/cofre do SO; nunca em arquivo do repositório; rotação | Cofre |
+| Configuração de produção | Perfil explícito; flags de chat/execução desligadas por padrão; loopback por padrão | Exposição em rede (hoje não suportada) |
+| Segurança da API e rate limiting | Já: tokens separados, `timingSafeEqual`, limites de corpo, rate limiter de chat. Produção exposta exigiria TLS, autenticação de usuário real e revisão de Host/Origin | Exposição em rede |
+| Deploy e rollback | Dashboard: Pages com HEAD atual da `main` (já). Runtime: distribuição local versionada; rollback = versão anterior + esquema compatível | Modelo de distribuição |
+
+Nenhuma infraestrutura externa, serviço pago ou deploy será criado sem autorização.
+
+## 7. Decisões humanas pendentes (consolidadas, com recomendação)
+
+| # | Decisão | Recomendação técnica | Impacto |
+|---|---|---|---|
+| 1 | Revisor humano para a PR #1 (Blocos 1–4, `feat/runtime-blocks-1-2`) e para a futura PR de `feat/block-5a` (5A, governança, sandbox desativado e correções de segurança; ainda sem PR). *(Atualizado em 2026-12-21: essa PR existe — PR #3, rascunho, `REVIEW_REQUIRED`, sem revisão; o repositório continua com um único colaborador.)* | Convidar um segundo revisor com acesso de escrita | Sem isso nada integra na `main` (Política A) |
+| 2 | Push para validar M3/P1 no CI remoto | Autorizar depois do item 1, seguindo a seção 3 | Única forma de verificar P1/M3. **Concluído em 2026-12-19** por autorização expressa (antes do item 1): run `50422576393` verde no evento `pull_request` (PR #3, rascunho) |
+| 3 | `build-pages-artifact` como check obrigatório | Sim, depois da primeira execução remota verde | Evita `main` quebrada no build limpo. A condição técnica foi cumprida em 2026-12-19 (run `50422576393`); a mudança na proteção da `main` continua decisão humana pendente |
+| 4 | G5 (leitura) | (b) como política agora; (c) como alvo | Seção 2.1 |
+| 5 | Z5 (escrita do qa) | Manter negado até P1 remoto + 2º revisor + sandbox para testes | Seção 2.2 |
+| 6 | L6 | Não aceitar antes de P1 remoto | Seção 2.3 |
+| 7 | Corrida residual do catálogo | Opção B (objetos Git) | Seção 2.5; altera governança |
+| 8 | Hash do artefato no `deploy` / workflow separado | Hash agora; separação se L6 exigir | Altera `.github/**` (restrito) |
+| 9 | Teste estrutural do workflow em `scripts/governance.test.mjs` | Sim | Pequeno; arquivo de governança |
+| 10 | Dono de `apps/dashboard/vercel.json` no CODEOWNERS (proposta) | Sim (configuração de deploy) | Só documental até haver 2º revisor |
+| 11 | Aceite das ADRs 0005 (G1), 0006 e 0004 (Z1) | Revisão humana na ordem 0005 → 0006 → 0004 | Pré-condição do 5B |
+| 12 | Imagem mínima própria (Z15) | Autorizar a criação antes de liberar comandos | Pré-condição de comandos |
+| 13 | Motor de persistência (Bloco 7) | SQLite local primeiro | Primeira dependência de produção |
+| 14 | **Publisher: snapshot com chave duplicada e escapes `\u` (RV-B-L1, PROVADO)** | **Autorizar primeiro**: publicar só o DTO reserializado; arquivo de governança (`apps/publisher/**`). **Decidido e concluído em 2026-12-19:** autorizado expressamente; corrigido em `0b4a87a` (só o DTO validado, reserializado na forma canônica, é gravado; JSON não canônico é recusado) e documentado em `0e4f1bb` (`matriz-requisitos.md`, `public-snapshots.md`). Validação local: Publisher 50/50, réplica 23/23, Docker 13/13; revisão por IA (não humana) sem crítico/alto/médio. Residual Baixo: `storeSnapshot` depende dos chamadores para a varredura | Único achado com efeito no fluxo atual. **Resolvido** (CI remoto ainda não executado). *(Atualizado em 2026-12-21: verificado no CI remoto em `pull_request` — run `50422576393`, Publisher 50/50.)* |
+| 15 | Tar de entrada sem disco (RV-B-M1) e aprovação ligada à execução (RV-B-M2) | Incorporar como requisitos de 5B-3/5B-9 (já previstos) e corrigir antes de qualquer chamador | Latentes |
+| 16 | Endurecimentos de baixa severidade (RV-B-L2, L3; RV-A-L1–L4, L6, I3) | Pacote único de governança, por etapa | Pequenos; arquivos de governança |
+| 17 | Testes de regressão de código protegido graváveis (RV-B-L4/RV-A-L5) | Pôr na governança | Reduz escrita de coordinator/developer/qa |
+
+**Atualização de 2026-12-21 (itens 15 e 16; detalhe em `matriz-requisitos.md`, nota de 2026-12-21):** RV-B-M1 corrigido (`f0ed0f2`); RV-B-M2 itens c e d corrigidos (`db1109a`), itens a e b **abertos** (dependem de Z1, tarefa 5B-3); RV-A-L2, L3, L4 e L6 corrigidos (`75af449`, `2594d7a`, `9a3cfb6`); RV-B-L2 e RV-B-L3 abertos (exigem o motor Docker para teste); RV-A-L1 e item 17 continuam decisão humana. F5 corrigido (`a321083`). F7 (`package-manager-cache: false` explícito em `build-pages-artifact`) **proposto, não aplicado** (altera `.github/**`). Tudo local, sem push; CI remoto não executado sobre esses commits.
+
+## 8. Revisão independente de 2026-12-18
+
+Nenhum achado crítico ou alto; 2 médios latentes, 1 baixo provado com efeito atual (Publisher), demais baixos/informativos. Detalhe na seção "Revisão independente" de [`matriz-requisitos.md`](matriz-requisitos.md). Revisão por subagentes isolados e somente leitura; **não equivale a revisão humana**.

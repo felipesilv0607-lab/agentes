@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+/**
+ * Varredura de segredos (CI e local), sem dependências e sem rede (2026-12-23).
+ *
+ * Uso (na raiz do repositório):
+ *   node scripts/secret-scan.mjs            conteúdo do índice do Git (arquivos rastreados)
+ *   node scripts/secret-scan.mjs --history  também todo o histórico alcançável (git log -p)
+ *
+ * Saída: só o arquivo (ou commit), a linha, o NOME da regra e 12 dígitos da impressão digital;
+ * o valor nunca é impresso (o log do CI é público). Código de saída: 0 limpo, 1 achado,
+ * 2 erro (falha fechada: blob ilegível, git indisponível, lista de permissões inválida).
+ *
+ * Leitura: blobs pelo id do objeto (`git ls-files -s` + `git cat-file --batch`), nunca pelo
+ * nome (nomes como `1:x.env` seriam interpretados como estágio). UTF-16 (com ou sem BOM) é
+ * decodificado; NUL isolado é removido antes da busca; só é pulado o binário de fato (mais
+ * de 30% de bytes NUL sem padrão UTF-16). Linhas longas (minificados, locks) também são varridas.
+ *
+ * Permissões: `scripts/secret-scan-allow.sha256` lista o SHA-256 EXATO de cada valor fictício
+ * usado nos testes dos detectores de vazamento, com a regra correspondente (nunca caminhos
+ * nem padrões): uma credencial real no mesmo arquivo continua sendo encontrada.
+ *
+ * Limites (documentados, não cobertos): segredo codificado (base64, hex), quebrado em várias
+ * linhas ou sem formato reconhecível (senha comum). Complementa a varredura e a proteção de
+ * push do GitHub, ativas no repositório.
+ */
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+/** Formatos de credenciais conhecidos. Nomes estáveis: aparecem no relatório. */
+export const RULES = Object.freeze([
+  ["private-key", /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
+  ["aws-access-key-id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
+  ["github-token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/],
+  ["github-fine-grained-token", /\bgithub_pat_[A-Za-z0-9_]{60,}\b/],
+  ["gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/],
+  ["anthropic-api-key", /\bsk-ant-[A-Za-z0-9_-]{20,}/],
+  ["openai-api-key", /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/],
+  ["huggingface-token", /\bhf_[A-Za-z0-9]{30,}\b/],
+  ["google-api-key", /\bAIza[0-9A-Za-z_-]{35}\b/],
+  ["slack-token", /\bxox[abposr]-[A-Za-z0-9-]{10,}/],
+  ["slack-webhook", /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/],
+  ["sendgrid-api-key", /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/],
+  ["stripe-live-key", /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
+  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/],
+  ["azure-storage-key", /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/],
+  ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  ["url-with-password", /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s/@]{6,}@[^\s/]+/i],
+]);
+const RULE_NAMES = new Set(RULES.map(([name]) => name));
+
+export const fingerprint = (value) => createHash("sha256").update(value, "utf8").digest("hex");
+
+/**
+ * Procura segredos num texto; devolve [{ line, rule, fingerprint }] sem o valor.
+ * `allowed`: Map impressão digital → conjunto de regras (a permissão só vale para essas regras).
+ */
+export function scanText(text, allowed = new Map()) {
+  const findings = [];
+  const lines = text.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    for (const [rule, pattern] of RULES) {
+      for (const match of line.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
+        const print = fingerprint(match[0]);
+        if (!allowed.get(print)?.has(rule)) findings.push({ line: index + 1, rule, fingerprint: print });
+      }
+    }
+  }
+  return findings;
+}
+
+/** Bytes → texto para varredura, ou null se for binário de fato. */
+export function decodeForScan(buffer) {
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.subarray(2).toString("utf16le");
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const swapped = Buffer.from(buffer.subarray(2, buffer.length - (buffer.length % 2)));
+    swapped.swap16();
+    return swapped.toString("utf16le");
+  }
+  let nul = 0;
+  let oddNul = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (buffer[i] === 0) {
+      nul += 1;
+      if (i % 2 === 1) oddNul += 1;
+    }
+  }
+  if (buffer.length > 0 && nul / buffer.length > 0.3) {
+    // UTF-16LE sem BOM (texto ASCII com NUL nas posições ímpares): decodifica; outro binário: pula.
+    return oddNul >= Math.floor(buffer.length / 2) * 0.9 ? buffer.toString("utf16le") : null;
+  }
+  return nul === 0 ? buffer.toString("utf8") : buffer.filter((byte) => byte !== 0).toString("utf8");
+}
+
+function fail(message) {
+  process.stderr.write(`secret-scan: ${message} (falha fechada)\n`);
+  process.exit(2);
+}
+
+function git(args, input) {
+  const result = spawnSync("git", args, { encoding: "buffer", input, maxBuffer: 2 * 1024 * 1024 * 1024, windowsHide: true });
+  if (result.status !== 0) fail(`git ${args[0]} falhou`);
+  return result.stdout;
+}
+
+/** Lista de permissões: linhas "<sha256> <regra> <motivo>"; # comenta. null = fora do formato. */
+export function parseAllowList(text) {
+  const allowed = new Map();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const match = /^([0-9a-f]{64}) ([a-z0-9-]+) (.{10,})$/.exec(line);
+    if (match === null || !RULE_NAMES.has(match[2]) || allowed.get(match[1])?.has(match[2])) return null;
+    allowed.set(match[1], new Set([...(allowed.get(match[1]) ?? []), match[2]]));
+  }
+  return allowed;
+}
+
+function loadAllowed() {
+  let text;
+  try {
+    text = readFileSync(new URL("./secret-scan-allow.sha256", import.meta.url), "utf8");
+  } catch {
+    return fail("secret-scan-allow.sha256 ausente");
+  }
+  return parseAllowList(text) ?? fail("secret-scan-allow.sha256 fora do formato");
+}
+
+/** Conteúdo do índice: [{ path, buffer }], lido pelo id do objeto. */
+function indexBlobs() {
+  const entries = git(["ls-files", "-s", "-z"]).toString("utf8").split("\0").filter(Boolean).map((record) => {
+    const match = /^(\d{6}) ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/.exec(record);
+    if (match === null) fail("saída inesperada de git ls-files -s");
+    return { mode: match[1], sha: match[2], path: match[4] };
+  }).filter((entry) => entry.mode !== "160000"); // submódulos não têm blob
+  if (entries.length === 0) return [];
+  const out = git(["cat-file", "--batch"], Buffer.from(`${entries.map((entry) => entry.sha).join("\n")}\n`, "utf8"));
+  const blobs = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const headerEnd = out.indexOf(0x0a, offset);
+    const match = headerEnd < 0 ? null : /^([0-9a-f]{40,64}) blob (\d+)$/.exec(out.subarray(offset, headerEnd).toString("utf8"));
+    if (match === null || match[1] !== entry.sha) fail(`blob ilegível: ${entry.path}`);
+    const size = Number(match[2]);
+    if (headerEnd + 1 + size > out.length) fail(`blob truncado: ${entry.path}`);
+    blobs.push({ path: entry.path, buffer: out.subarray(headerEnd + 1, headerEnd + 1 + size) });
+    offset = headerEnd + 1 + size + 1;
+  }
+  return blobs;
+}
+
+function main(argv) {
+  const allowed = loadAllowed();
+  const findings = [];
+  let skippedBinary = 0;
+  const blobs = indexBlobs();
+  for (const blob of blobs) {
+    const text = decodeForScan(blob.buffer);
+    if (text === null) {
+      skippedBinary += 1;
+      continue;
+    }
+    for (const hit of scanText(text, allowed)) findings.push(`${blob.path}:${hit.line}: ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
+  }
+  if (argv.includes("--history")) {
+    const log = git(["log", "--all", "-p", "--no-color", "--no-ext-diff", "--text", "--format=commit %H"]).toString("utf8");
+    let commit = "?";
+    let line = 0;
+    for (const raw of log.split("\n")) {
+      line += 1;
+      if (raw.startsWith("commit ")) commit = raw.slice(7, 19);
+      if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
+      for (const hit of scanText(raw.slice(1).replace(/\0/g, ""), allowed)) findings.push(`histórico ${commit} (linha ${line} do log): ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
+    }
+  }
+  if (findings.length > 0) {
+    process.stderr.write(`secret-scan: ${findings.length} possível(is) segredo(s) (valores omitidos):\n${findings.join("\n")}\n`);
+    return 1;
+  }
+  process.stdout.write(`secret-scan ok: ${blobs.length} arquivos rastreados (${skippedBinary} binários pulados)${argv.includes("--history") ? " e histórico" : ""}, nenhum formato de credencial conhecido.\n`);
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let code;
+  try {
+    code = main(process.argv.slice(2));
+  } catch {
+    fail("erro inesperado");
+  }
+  process.exit(code);
+}

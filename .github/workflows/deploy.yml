@@ -4,8 +4,18 @@ name: Deploy Agente.s Dashboard
 # Sem filtro de caminhos: os testes leem AGENTS.md, standards/, docs/, scripts/
 # e todos os arquivos de texto rastreados (teste de codificação). Qualquer
 # alteração na main precisa passar pela verificação antes da publicação.
+#
+# pull_request (para a main): executa somente as verificações
+# (verify-and-build e scope-checker-tests) e o build do artefato
+# (build-pages-artifact), que nesse evento não é enviado. O job deploy é excluído
+# explicitamente nesse evento (ver o `if` do job) e, além disso, a ref de um PR
+# (refs/pull/<n>/merge) nunca é refs/heads/main. Em PRs de forks o GitHub
+# fornece token somente leitura e não expõe segredos.
 on:
   push:
+    branches:
+      - main
+  pull_request:
     branches:
       - main
   workflow_dispatch:
@@ -20,8 +30,11 @@ permissions:
 # fila de publicação. O controle de concorrência fica somente no job `deploy`.
 
 jobs:
-  # Verificação obrigatória. O artefato publicado é exatamente o que foi
-  # verificado neste job (o deploy depende dele via `needs`).
+  # Verificação obrigatória (testes, typecheck, auditoria e builds de verificação).
+  # P1 (ADR 0005, L6): este job executa código de teste e, por isso, NÃO produz o
+  # artefato publicado. O artefato vem de `build-pages-artifact`, num runner novo,
+  # com checkout limpo e sem executar testes. O nome deste job é mantido porque é
+  # check obrigatório na proteção da main.
   verify-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -39,10 +52,38 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: apps/dashboard/package-lock.json
+          cache-dependency-path: |
+            apps/dashboard/package-lock.json
+            apps/runtime/package-lock.json
 
-      - name: Contract, security baseline and encoding tests
-        run: node --test scripts/contract.test.mjs scripts/security-baseline.test.mjs scripts/encoding.test.mjs
+      - name: Repository tests (contracts, baseline, encoding, catalog, adapters)
+        # Em Linux os testes de links simbólicos de arquivo do gerador também rodam
+        # (no Windows sem privilégio eles são pulados). M3 (ADR 0005): os testes do
+        # verificador de escopo (agent-scope-check.test.mjs) rodam só no job
+        # scope-checker-tests, sem duplicação aqui; governance.test.mjs fica aqui.
+        run: >-
+          node --test
+          scripts/contract.test.mjs
+          scripts/security-baseline.test.mjs
+          scripts/encoding.test.mjs
+          scripts/agent-catalog.test.mjs
+          scripts/agent-adapters.test.mjs
+          scripts/contracts-package.test.mjs
+          scripts/observability-contracts.test.mjs
+          scripts/chat-contract.test.mjs
+          scripts/governance.test.mjs
+          scripts/secret-scan.test.mjs
+          scripts/execution-contract.test.mjs
+
+      - name: Secret scan (tracked files)
+        # Formatos de credenciais conhecidos em todos os arquivos rastreados; valores nunca são
+        # impressos. Complementa (não substitui) a varredura e a proteção de push do GitHub.
+        run: node scripts/secret-scan.mjs
+
+      - name: Agent adapters parity
+        # Os adaptadores (.codex/agents e o catálogo do dashboard) precisam ser
+        # idênticos aos gerados pelo catálogo neutro.
+        run: node scripts/generate-agent-adapters.mjs --check
 
       - name: Install dependencies
         working-directory: apps/dashboard
@@ -57,6 +98,125 @@ jobs:
       - name: Typecheck
         working-directory: apps/dashboard
         run: npm run typecheck
+
+      - name: Lint (TypeScript and React, all packages)
+        # Promessas não aguardadas, hooks do React, eval e igualdade frouxa; zero avisos tolerados.
+        working-directory: apps/dashboard
+        run: npm run lint
+
+      - name: Typecheck shared packages
+        # Reutiliza o TypeScript instalado no dashboard (sem duplicar o compilador).
+        run: |
+          node apps/dashboard/node_modules/typescript/bin/tsc -p packages/contracts/tsconfig.json
+          node apps/dashboard/node_modules/typescript/bin/tsc -p packages/agent-catalog/tsconfig.json
+          node apps/dashboard/node_modules/typescript/bin/tsc -p packages/orchestrator/tsconfig.json
+
+      - name: Install runtime dev dependencies
+        # Somente @types/node (desenvolvimento); scripts de instalação desativados.
+        working-directory: apps/runtime
+        run: npm ci --ignore-scripts
+
+      - name: Runtime dependency audit
+        working-directory: apps/runtime
+        run: npm audit --audit-level=high
+
+      - name: Runtime typecheck
+        working-directory: apps/runtime
+        run: npm run typecheck
+
+      - name: Runtime tests
+        working-directory: apps/runtime
+        run: npm test
+
+      - name: Orchestrator tests
+        # Roteador determinístico do chat (5A); os tipos dos testes são verificados
+        # pelo typecheck do runtime (inclui packages/orchestrator/test).
+        run: node --test packages/orchestrator/test/matrix.test.ts packages/orchestrator/test/properties.test.ts
+
+      - name: Publisher typecheck and tests
+        # Sem dependências próprias: usa o TypeScript do dashboard e o @types/node
+        # do runtime. Os testes usam diretórios temporários e o runtime em processo;
+        # nada é publicado e nenhum comando git é executado.
+        working-directory: apps/publisher
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Dashboard observability tests
+        # Provedores DEMO/LOCAL/PUBLICADO, leitor SSE, reconexão, estado offline e
+        # integração com o runtime real (em processo). Typecheck dos testes com o
+        # @types/node do runtime.
+        working-directory: apps/dashboard
+        run: |
+          npm run typecheck:test
+          npm test
+
+      - name: Build dashboard (verification only, never uploaded)
+        # Este build só é verificado. O build publicado é refeito em
+        # build-pages-artifact, num runner novo, sem executar testes.
+        working-directory: apps/dashboard
+        run: npm run build
+
+      - name: Verify CSP meta tag in build output
+        # O Vite escreve as aspas simples da política como &#39; no HTML gerado.
+        working-directory: apps/dashboard
+        run: |
+          grep -q 'http-equiv="Content-Security-Policy"' dist/index.html
+          grep -q "script-src &#39;self&#39;;" dist/index.html
+          grep -q "object-src &#39;none&#39;;" dist/index.html
+          if grep -q "unsafe-inline\|unsafe-eval" dist/index.html; then
+            echo "CSP contém unsafe-inline ou unsafe-eval" >&2
+            exit 1
+          fi
+
+      - name: Verify bundle (DEMO)
+        # Sem proxy local, loopback ou nome/valor de token no bundle; connect-src 'self'.
+        working-directory: apps/dashboard
+        run: node scripts/check-bundle.mjs --dist dist --mode demo
+
+      - name: Verify published-mode build (verification only, never uploaded)
+        # Confere que o modo PUBLICADO compila e que a CSP só libera a origem dos
+        # dados. URL fictícia (.invalid); saída fora de dist/, que não é enviada ao Pages.
+        working-directory: apps/dashboard
+        env:
+          VITE_AGENTES_PUBLIC_DATA_URL: https://example.invalid/agentes-data
+        run: |
+          npx vite build --mode published --outDir "$RUNNER_TEMP/dist-published" --emptyOutDir
+          node scripts/check-bundle.mjs --dist "$RUNNER_TEMP/dist-published" --mode published --data-origin https://example.invalid
+
+  # P1 (ADR 0005, L6): constrói o artefato PUBLICADO num runner novo, com checkout
+  # limpo do mesmo commit, SEM executar testes nem código de teste e sem cache de
+  # dependências compartilhado com o job de testes. Só roda depois da verificação.
+  # Permissões: as do workflow (contents: read), sem token persistido no checkout.
+  build-pages-artifact:
+    needs: verify-and-build
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository (clean)
+        # actions/checkout v7.0.1 (Node 24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js (no shared cache)
+        # actions/setup-node v7.1.0 (Node 24). Sem `cache:` de propósito: nada é
+        # restaurado de um cache que o job de testes possa ter gravado. F7: o cache
+        # automático do gerenciador de pacotes também é desligado explicitamente (antes
+        # dependia de não haver `packageManager` no package.json).
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        # Igual ao job de verificação (npm ci pelo package-lock.json). Sem
+        # `--ignore-scripts`: o esbuild (dependência do Vite) tem script de
+        # instalação; desativá-lo exige demonstrar antes que o build não depende dele.
+        working-directory: apps/dashboard
+        run: npm ci
 
       - name: Build dashboard
         working-directory: apps/dashboard
@@ -74,20 +234,107 @@ jobs:
             exit 1
           fi
 
+      - name: Verify bundle (DEMO, the published artifact)
+        # Sem proxy local, loopback ou nome/valor de token no bundle; connect-src 'self'.
+        working-directory: apps/dashboard
+        run: node scripts/check-bundle.mjs --dist dist --mode demo
+
       - name: Upload Pages artifact
+        # Não envia o artefato em pull_request: o PR só verifica e nunca publica.
+        if: github.event_name != 'pull_request'
         # actions/upload-pages-artifact v5.0.0 (composta; fixa upload-artifact v7 por SHA, Node 24).
         # v4+ exclui arquivos ocultos do artefato; o dist/ não contém nenhum.
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         with:
           path: apps/dashboard/dist
 
+  # Testes do verificador de escopo (agent-scope-check): ferramenta auxiliar de
+  # detecção, NÃO barreira de segurança. Job separado e fora do `needs` do deploy
+  # até a execução em Linux ser comprovadamente estável; uma falha aqui fica
+  # visível, mas não bloqueia a publicação.
+  scope-checker-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        # actions/checkout v7.0.1 (Node 24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        # actions/setup-node v7.1.0 (Node 24)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+
+      - name: Scope checker tests
+        run: node --test scripts/agent-scope-check.test.mjs
+
+  # Varreduras de segurança (2026-12-23). Fora do `needs` do deploy até se mostrarem estáveis
+  # (mesma política do scope-checker-tests): uma falha fica visível sem bloquear a publicação.
+  # Nenhuma delas executa código do repositório além do próprio detector.
+  secret-scan-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (full history)
+        # actions/checkout v7.0.1 (Node 24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        # actions/setup-node v7.1.0 (Node 24), sem cache.
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Secret scan (tracked files and full history)
+        run: node scripts/secret-scan.mjs --history
+
+  # SAST: CodeQL para JavaScript/TypeScript (consultas padrão + security-extended).
+  # Só este job recebe `security-events: write`, necessário para enviar os resultados ao
+  # code scanning; em PRs de forks o GitHub reduz o token a somente leitura. Sem build
+  # (análise de código-fonte), sem instalar dependências, sem executar código do repositório.
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        # actions/checkout v7.0.1 (Node 24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        # github/codeql-action v4.39.7 (tag v4, commit verificado de 2026-12-14)
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+
+      - name: Analyze
+        # github/codeql-action v4.39.7
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          category: /language:javascript-typescript
+
   deploy:
-    needs: verify-and-build
+    needs: [verify-and-build, build-pages-artifact]
     # Só executa se a verificação passou (success() explícito) e se a execução
     # é da main. Defesa em profundidade: além da regra do environment
     # github-pages (somente main), o próprio workflow só publica a partir da
-    # main, inclusive em workflow_dispatch disparado em outra branch.
-    if: success() && github.ref == 'refs/heads/main'
+    # main, inclusive em workflow_dispatch disparado em outra branch, e nunca
+    # em pull_request (exclusão explícita, além da checagem de ref).
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
