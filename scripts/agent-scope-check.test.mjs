@@ -453,6 +453,10 @@ test("integração N2: alteração de mesmo tamanho com data restaurada e altera
   const repo = makeRepo(t);
   const file = path.join(repo.dir, "apps/x.ts");
   // Data antiga + refresh: o índice fica mais novo que o arquivo, sem a reverificação "racy" do Git.
+  // `core.trustctime=false` (configurável pelo próprio agente): no Linux o Git também compara o
+  // ctime em segundos, que `writeFileSync`/`utimesSync` alteram; sem isto a pré-condição dependia
+  // de o snapshot terminar no mesmo segundo do refresh (falhou no CI em 2026-12-23).
+  gitIn(repo.dir, "config", "core.trustctime", "false");
   const old = new Date(Date.now() - 3_600_000);
   utimesSync(file, old, old);
   gitIn(repo.dir, "update-index", "--refresh");
