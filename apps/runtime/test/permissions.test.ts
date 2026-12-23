@@ -194,7 +194,7 @@ test("RV-A-L4: exclusão '!' do writeScope vale em qualquer caixa (lado restriti
 
 test("leitura de segredos e dependências é negada; leitura comum é permitida", () => {
   // RV-A-L1 (2026-12-23): credenciais de ferramentas que faltavam na lista.
-  const rvAL1 = ["keys/server.ppk", ".pypirc", "ops/.htpasswd", "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "home/.config/gh/hosts.yml", ".vault-token", ".yarnrc", "apps/x/.yarnrc.yml", ".envrc", "home/.dockercfg", "KEYS/SERVER.PPK"];
+  const rvAL1 = ["keys/server.ppk", ".pypirc", "ops/.htpasswd", "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "home/.config/gh/hosts.yml", ".vault-token", ".yarnrc", "apps/x/.yarnrc.yml", ".envrc", "home/.dockercfg", "KEYS/SERVER.PPK", "home/.terraformrc", "infra/prod.tfvars", "terraform.rc"];
   for (const p of [".env", "apps/runtime/.env.local", "certs/server.pem", "a/b.key", "home/.npmrc", "apps/dashboard/node_modules/x/index.js", "config/credentials.json", ...rvAL1]) {
     assert.equal(production.evaluate("code-reviewer", { kind: "read", path: p }).rule, "secret-path", p);
   }

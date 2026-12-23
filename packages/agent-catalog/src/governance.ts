@@ -135,6 +135,9 @@ const DATA = {
     "**/.yarnrc.yml",
     "**/.envrc",
     "**/.dockercfg",
+    "**/.terraformrc",
+    "**/terraform.rc",
+    "**/*.tfvars",
     "**/credentials*",
     "**/secrets*",
     "**/*.secret",
@@ -145,6 +148,9 @@ const DATA = {
     "**/*token*.txt",
     "**/*.sqlite",
     "**/*.sqlite3",
+    "**/*.sqlite-*",
+    "**/*.sqlite.replaced-*",
+    "**/*.sqlite.manifest.json",
     "**/*.db",
     "**/node_modules/**"
   ]
