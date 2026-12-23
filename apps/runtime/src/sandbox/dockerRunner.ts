@@ -377,6 +377,20 @@ async function docker(args: readonly string[], timeoutMs = 60_000): Promise<Proc
   return runProcess(binary, [...global, ...args], { timeoutMs });
 }
 
+/**
+ * Para o lançador do laço em contêiner (Adendo 4): o MESMO cliente Docker endurecido
+ * (binário resolvido no PATH absoluto, configuração vazia, contexto `default`, ambiente
+ * mínimo). `null` = motor indisponível (falha fechada).
+ */
+export async function dockerClient(): Promise<{ readonly binary: string; readonly global: readonly string[]; readonly env: Record<string, string> } | null> {
+  const binary = resolveDockerBinary();
+  const global = binary === null ? null : await dockerGlobal();
+  return binary === null || global === null ? null : Object.freeze({ binary, global, env: dockerEnv() });
+}
+
+/** Chamada curta ao motor com o cliente endurecido (tempo-limite obrigatório). */
+export const dockerCall = (args: readonly string[], timeoutMs: number): Promise<ProcessResult> => docker(args, timeoutMs);
+
 /** O motor está disponível e a imagem fixada existe localmente (sem pull). */
 export async function sandboxAvailable(image: string): Promise<boolean> {
   if (!IMAGE_PATTERN.test(image)) return false;
