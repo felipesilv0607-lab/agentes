@@ -56,8 +56,12 @@ export interface JournalHead {
 
 export interface Journal extends JournalCommitter {
   readonly file: string;
-  /** Operações de todas as linhas, em ordem, lidas e conferidas na abertura. */
-  readonly ops: readonly JournalOp[];
+  /**
+   * Operações de todas as linhas, em ordem, lidas e conferidas na abertura. Entregues UMA
+   * vez (B4, alternativa A): depois da reprodução na inicialização o journal não retém o
+   * histórico em memória; uma segunda chamada lança `ops-already-taken`.
+   */
+  takeOps(): readonly JournalOp[];
   head(): JournalHead;
   close(): void;
 }
@@ -300,7 +304,7 @@ export function openJournal(dataDir: string, options: OpenJournalOptions = {}): 
   if (!assertPlainFileOrAbsent(file) && (existsSync(`${file}-wal`) || existsSync(`${file}-shm`))) throw new JournalError("orphan-wal");
   const db = openDatabase(file, false);
   let head: JournalHead;
-  let ops: JournalOp[];
+  let ops: JournalOp[] | null;
   try {
     checkIntegrity(db);
     migrate(db, false, now);
@@ -314,7 +318,12 @@ export function openJournal(dataDir: string, options: OpenJournalOptions = {}): 
 
   return Object.freeze({
     file,
-    ops: Object.freeze(ops),
+    takeOps(): readonly JournalOp[] {
+      if (ops === null) throw new JournalError("ops-already-taken");
+      const taken = Object.freeze(ops);
+      ops = null;
+      return taken;
+    },
     head: () => head,
     commit(entries: readonly JournalOp[], apply: () => void): void {
       if (closed) throw new JournalError("closed");

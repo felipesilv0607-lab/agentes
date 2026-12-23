@@ -431,7 +431,24 @@ test("ROLLBACK real do SQLite: exceção dentro da transação não grava a linh
   journal.close();
   const reopened = openJournal(dir);
   t.after(() => reopened.close());
-  assert.deepEqual([reopened.head(), reopened.ops.length], [head, 1]);
+  assert.deepEqual([reopened.head(), reopened.takeOps().length], [head, 1]);
+});
+
+test("B4 (alternativa A): as operações da abertura são entregues uma vez e não ficam retidas no journal", (t) => {
+  const dir = tempDir(t);
+  const journal = openJournal(dir);
+  assert.deepEqual(journal.takeOps(), []);
+  journal.commit([{ op: "conversation", dto: { schemaVersion: "1.0", id: "conv_77777777-7777-4777-8777-777777777777", title: null, createdAt: "2026-12-23T12:00:00Z", updatedAt: "2026-12-23T12:00:00Z", messageCount: 0, lastTaskId: null } }], () => {});
+  // Segunda entrega recusada: nada do histórico continua acessível pelo objeto de vida longa.
+  assert.throws(() => journal.takeOps(), (error: unknown) => error instanceof JournalError && error.code === "ops-already-taken");
+  assert.equal(Object.hasOwn(journal, "ops"), false, "nenhuma propriedade expõe o histórico");
+  journal.close();
+  const reopened = openJournal(dir);
+  t.after(() => reopened.close());
+  const ops = reopened.takeOps();
+  assert.equal(ops.length, 1);
+  assert.ok(Object.isFrozen(ops));
+  assert.throws(() => reopened.takeOps(), /ops-already-taken/);
 });
 
 test("bloqueio exclusivo entre PROCESSOS reais", async (t) => {
