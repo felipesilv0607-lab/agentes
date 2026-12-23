@@ -143,11 +143,11 @@ export function parseHistoryAllowList(text) {
 function loadHistoryAllowed() {
   let text;
   try {
-    text = readFileSync(new URL("./secret-scan-history-allow.txt", import.meta.url), "utf8");
+    text = readFileSync(new URL("./secret-scan-history-allow.sha256", import.meta.url), "utf8");
   } catch {
-    return fail("secret-scan-history-allow.txt ausente");
+    return fail("secret-scan-history-allow.sha256 ausente");
   }
-  return parseHistoryAllowList(text) ?? fail("secret-scan-history-allow.txt fora do formato");
+  return parseHistoryAllowList(text) ?? fail("secret-scan-history-allow.sha256 fora do formato");
 }
 
 function loadAllowed() {

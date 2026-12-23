@@ -123,7 +123,7 @@ test("exceções do histórico: presas a commit, impressão digital, regra e má
     `${c} ${h} private-key 1 motivo longo o bastante\n${c} ${h} private-key 1 motivo longo o bastante`,
   ]) assert.equal(parseHistoryAllowList(bad), null, bad);
   // O arquivo real só contém exceções de commits completos (nada vale para a árvore).
-  const real = parseHistoryAllowList(readFileSync(new URL("./secret-scan-history-allow.txt", import.meta.url), "utf8"));
+  const real = parseHistoryAllowList(readFileSync(new URL("./secret-scan-history-allow.sha256", import.meta.url), "utf8"));
   assert.ok(real !== null && real.size <= 4);
 });
 
