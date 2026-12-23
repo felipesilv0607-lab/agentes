@@ -87,8 +87,15 @@ test("wrapper: agente com saída descartada, tempo-limite por SIGKILL, encerrame
     "read -r n </proc/sys/kernel/random/uuid || exit 71",
     "printf 'AGENTES-BEGIN %s\\n' \"$n\"",
     "tar -c -C /workspace -f - . || exit 70",
-    "printf '\\nAGENTES-END %s %s\\n' \"$n\" \"$code\"",
+    "printf '\\nAGENTES-END %s %s %s\\n' \"$n\" \"$code\" \"$to\"",
   ]);
+  // RV-B-L2: permissões devolvidas e indicador de tempo-limite calculado pelo PID 1, ambos depois do kill e antes do nonce.
+  const between = lines.slice(kill + 1, read);
+  assert.ok(between.includes("chmod -R u+rwX /workspace 2>/dev/null"));
+  assert.ok(between.some((line) => line.startsWith("to=0; [ \"$code\" = 137 ]")));
+  const t0 = lines.indexOf("read -r u0 _ </proc/uptime || exit 73");
+  const t1 = lines.indexOf("read -r u1 _ </proc/uptime || exit 73");
+  assert.ok(t0 > 0 && t0 < t1 && t1 < kill && lines[t0 + 1]?.startsWith("timeout -s KILL"));
   assert.ok(!/AGENTES-EXIT|>&2/.test(WRAPPER), "nenhum marcador em stderr");
 });
 
@@ -97,7 +104,7 @@ test("enquadramento: só aceita saída que começa e termina com o MESMO nonce; 
   const other = "11111111-2222-4333-8444-555555555555";
   const tar = Buffer.concat([Buffer.from("conteudo"), Buffer.alloc(1024)]);
   const frame = (begin: string, code: string, end = begin): Buffer =>
-    Buffer.concat([Buffer.from(`AGENTES-BEGIN ${begin}\n`), tar, Buffer.from(`\nAGENTES-END ${end} ${code}\n`)]);
+    Buffer.concat([Buffer.from(`AGENTES-BEGIN ${begin}\n`), tar, Buffer.from(`\nAGENTES-END ${end} ${code} 0\n`)]);
   const ok = parseFramedOutput(frame(n, "5"));
   assert.ok(ok);
   assert.equal(ok.exitCode, 5);
@@ -114,6 +121,12 @@ test("enquadramento: só aceita saída que começa e termina com o MESMO nonce; 
   assert.equal(parseFramedOutput(Buffer.from(`AGENTES-BEGIN ${n}\n`)), null, "sem trailer");
   assert.equal(parseFramedOutput(Buffer.alloc(0)), null);
   assert.equal(parseFramedOutput(frame(n.toUpperCase(), "0")), null);
+  // RV-B-L2: indicador de tempo-limite obrigatório e só 0/1.
+  assert.equal(ok.timedOut, false);
+  const flagged = (flag: string): Buffer => Buffer.concat([Buffer.from(`AGENTES-BEGIN ${n}\n`), tar, Buffer.from(`\nAGENTES-END ${n} 137 ${flag}\n`)]);
+  assert.equal(parseFramedOutput(flagged("1"))?.timedOut, true);
+  assert.equal(parseFramedOutput(flagged("2")), null);
+  assert.equal(parseFramedOutput(Buffer.concat([Buffer.from(`AGENTES-BEGIN ${n}\n`), tar, Buffer.from(`\nAGENTES-END ${n} 137\n`)])), null, "trailer antigo sem indicador");
 });
 
 test("runProcess: nunca bloqueia o event loop, derruba no tempo-limite, limita a saída e falha fechada", async () => {
@@ -184,14 +197,16 @@ interface FakeOptions {
   readonly killCloses?: boolean;
   /** Resposta de `docker inspect`; ausente = trava. */
   readonly inspect?: string;
+  /** `Config.Volumes` da imagem em JSON; ausente = `null` (sem volumes). */
+  readonly volumes?: string;
 }
 
 async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: FakeChild) => void, options: FakeOptions = {}): Promise<{ runner: typeof import("../src/sandbox/dockerRunner.ts"); fake: FakeDocker }> {
   const fake: FakeDocker = { calls: [], signals: [], start: null, files: [], prefixes: [] };
   const fakeSpawn = (file: string, args: readonly string[]): FakeChild => {
     fake.files.push(file);
-    fake.prefixes.push(args.slice(0, 2).join(" "));
-    const cmd = args.slice(2); // depois de `--context default`
+    fake.prefixes.push(`${args[0]} ${path.basename(String(args[1])).replace(/[^-]+$/, "")} ${args[2]} ${args[3]}`);
+    const cmd = args.slice(4); // depois de `--config <vazio> --context default`
     fake.calls.push(cmd);
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }) as FakeChild;
     child.kill = (signal?: string) => {
@@ -204,7 +219,7 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
       child.stderr.end();
       child.emit("close", code);
     });
-    if (cmd[0] === "image") reply("sha256:imagem\n", 0);
+    if (cmd[0] === "image") reply(cmd.includes("{{json .Config.Volumes}}") ? `${options.volumes ?? "null"}\n` : "sha256:imagem\n", 0);
     else if (cmd[0] === "create") reply(`${CONTAINER_ID}\n`, 0);
     else if (cmd[0] === "rm") reply("", 0);
     else if (cmd[0] === "inspect" && options.inspect !== undefined) reply(`${options.inspect}\n`, 0);
@@ -251,13 +266,24 @@ async function loadRunnerWithFakeDocker(t: TestContext, startBehavior: (child: F
   t.after(() => {
     // Toda chamada usou o cliente por caminho absoluto no diretório falso e o contexto fixo.
     assert.ok(fake.files.length > 0 && fake.files.every((file) => file === path.join(binDir, process.platform === "win32" ? "docker.exe" : "docker")));
-    assert.ok(fake.prefixes.every((prefix) => prefix === "--context default"));
+    assert.ok(fake.prefixes.every((prefix) => prefix === "--config agentes-docker-config- --context default"));
   });
   return { runner, fake };
 }
 
 const settle = async (rounds = 20): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+/**
+ * Espera o cliente de `start` existir. O runner cria o diretório de configuração vazio
+ * (RV-B-L3) com E/S real, que os relógios simulados não controlam: número fixo de voltas
+ * falhava sob carga (suíte completa). Teto de 5 s de tempo real (Date não é simulado).
+ */
+const untilStarted = async (fake: { start: unknown }): Promise<void> => {
+  const deadline = Date.now() + 5_000;
+  while (fake.start === null && Date.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
+  await settle();
 };
 
 function fakeRequest(limits = DEFAULT_SANDBOX_LIMITS) {
@@ -280,7 +306,7 @@ test("D6: saída acima do teto, docker kill travado e cliente que ignora SIGKILL
     settled = true;
     return result;
   });
-  await settle();
+  await untilStarted(fake);
   assert.ok(fake.start, "o cliente de `start` deve ter sido criado");
   assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start", "kill"], "estouro de saída dispara `docker kill` imediatamente");
   assert.deepEqual(fake.calls[3], ["kill", CONTAINER_ID]);
@@ -310,7 +336,7 @@ test("D6: cliente mudo além do tempo do agente + 30 s → docker kill; sem resp
     settled = true;
     return result;
   });
-  await settle();
+  await untilStarted(fake);
   assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start"]);
   t.mock.timers.tick(30_999);
   await settle();
@@ -338,6 +364,7 @@ test("D6 (caminho feliz): o cliente fecha após docker kill → output-too-large
     settled = true;
     return result;
   });
+  await untilStarted(fake);
   await settle(40);
   assert.equal(settled, true, "termina sem avançar o relógio: a guarda de 15 s não é necessária");
   const result = await pending;
@@ -345,4 +372,11 @@ test("D6 (caminho feliz): o cliente fecha após docker kill → output-too-large
   assert.equal(result.output, null);
   assert.ok(!fake.signals.includes("start:SIGKILL"), "o cliente local não é derrubado");
   assert.deepEqual(fake.calls.map((c) => c[0]), ["image", "create", "start", "kill", "inspect", "rm"]);
+});
+
+test("auditoria de 2026-12-23: imagem com VOLUME declarado é recusada (volume anônimo gravável apesar de --read-only)", async (t) => {
+  const { runner, fake } = await loadRunnerWithFakeDocker(t, () => {}, { volumes: '{"/data":{}}' });
+  assert.equal(await runner.sandboxAvailable(IMAGE), false);
+  await assert.rejects(runner.runInSandbox(fakeRequest()), (error: unknown) => error instanceof runner.SandboxError && error.code === "image-unavailable");
+  assert.ok(fake.calls.every((call) => call[0] === "image"), "nenhum contêiner é criado");
 });

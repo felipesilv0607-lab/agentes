@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -22,7 +22,7 @@ import { DEFAULT_REPO_ROOT } from "../src/config.ts";
 import { createPermissionEngine } from "../src/permissions/engine.ts";
 import { collectChangesetFromTar, validateChangeset } from "../src/workspace/changeset.ts";
 import { resolveCommit } from "../src/workspace/gitTree.ts";
-import { createWorkspace, removeTree } from "../src/workspace/workspaceManager.ts";
+import { exportWorkspaceArchive } from "../src/workspace/workspaceManager.ts";
 
 import { DEFAULT_SANDBOX_LIMITS, removeOrphanSandboxes, runInSandbox, SANDBOX_LABEL, sandboxAvailable } from "../src/sandbox/dockerRunner.ts";
 import type { SandboxLimits, SandboxResult } from "../src/sandbox/dockerRunner.ts";
@@ -40,6 +40,7 @@ r() { printf '%s=%s\n' "$1" "$2" >> "$out"; }
 r uid "$(id -u)"
 r capeff "$(awk '/CapEff/{print $2}' /proc/self/status)"
 r nnp "$(awk '/NoNewPrivs/{print $2}' /proc/self/status)"
+r yama "$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo absent)"
 r seccomp "$(awk '/^Seccomp:/{print $2}' /proc/self/status)"
 r ifaces "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | tr '\n' ',')"
 r dns "$(node -e 'require("dns").lookup("example.com",(e)=>console.log(e?"blocked":"resolved"))')"
@@ -96,6 +97,8 @@ test("I01–I04, I11–I13: sem rede, sem socket, dispositivos mínimos, sem pri
   assert.equal(r.uid, "10001");
   assert.equal(r.capeff, "0000000000000000");
   assert.equal(r.nnp, "1");
+  // Z14 (uid compartilhado) depende de Yama >= 1: com 0, o agente poderia escrever na memória do PID 1 (auditoria de 2026-12-23).
+  assert.ok(["1", "2", "3"].includes(r.yama ?? ""), `ptrace_scope=${r.yama}`);
   assert.equal(r.seccomp, "2");
   assert.equal(r.ifaces, "lo,");
   assert.equal(r.dns, "blocked");
@@ -205,11 +208,7 @@ test("limites padrão da ADR 0004 são aceitos pelo motor real", async () => {
 
 test("ponta a ponta (sem modelo): commit-base → workspace → contêiner → tar → changeset validado pelo Permission Engine", async (t) => {
   const repo = mkdtempSync(path.join(tmpdir(), "sbx-repo-"));
-  const parent = mkdtempSync(path.join(tmpdir(), "sbx-parent-"));
-  t.after(() => {
-    removeTree(parent);
-    rmSync(repo, { recursive: true, force: true });
-  });
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args: string[]): void => {
     const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true });
     assert.equal(result.status, 0, result.stderr);
@@ -225,21 +224,52 @@ test("ponta a ponta (sem modelo): commit-base → workspace → contêiner → t
   git("add", "-f", "-A");
   git("commit", "-q", "-m", "base");
   const engine = createPermissionEngine(loadRuntimeCatalog(DEFAULT_REPO_ROOT).agents, { isolationEnabled: true });
-  const ws = createWorkspace({ repoRoot: repo, baseCommit: resolveCommit(repo, "HEAD"), agentId: "documentation-engineer", engine, parentDir: realpathSync.native(parent) });
+  // RV-B-M1: tar de entrada montado dos objetos Git em memória (sem disco), como em produção.
+  const ws = exportWorkspaceArchive({ repoRoot: repo, baseCommit: resolveCommit(repo, "HEAD"), agentId: "documentation-engineer", engine });
   assert.ok(!ws.manifest.entries.some((entry) => entry.path === ".env"), "segredo não exportado");
   // O "agente" (ferramenta determinística) altera docs, tenta governança e cria link.
   const tool = "echo novo > docs/a.md; echo x > standards/p.md; ln -s /etc/passwd docs/lnk";
-  const files = ws.manifest.entries.map((entry) => ({ path: entry.path, data: readFileSync(path.join(ws.dir, entry.path)), executable: entry.executable }));
-  const result = await runInSandbox({ enabled: true, image: SANDBOX_TEST_IMAGE, input: writeTar(files), command: ["sh", "-c", tool], limits: SMALL, maxOutputBytes: 2 * 1024 * 1024, readLimits: READ_LIMITS });
+  const result = await runInSandbox({ enabled: true, image: SANDBOX_TEST_IMAGE, input: ws.archive, command: ["sh", "-c", tool], limits: SMALL, maxOutputBytes: 2 * 1024 * 1024, readLimits: READ_LIMITS });
   assert.equal(result.status, "completed");
   assert.ok(result.output);
   const validation = validateChangeset(collectChangesetFromTar(ws.manifest, result.output), engine);
   assert.equal(validation.ok, false);
   assert.deepEqual(validation.violations.map((item) => `${item.path}:${item.reason}`).sort(), ["docs/lnk:link", "standards/p.md:governance-path"]);
   // Só a alteração legítima, sem as tentativas hostis: changeset válido.
-  const clean = await runInSandbox({ enabled: true, image: SANDBOX_TEST_IMAGE, input: writeTar(files), command: ["sh", "-c", "echo novo > docs/a.md"], limits: SMALL, maxOutputBytes: 2 * 1024 * 1024, readLimits: READ_LIMITS });
+  const clean = await runInSandbox({ enabled: true, image: SANDBOX_TEST_IMAGE, input: ws.archive, command: ["sh", "-c", "echo novo > docs/a.md"], limits: SMALL, maxOutputBytes: 2 * 1024 * 1024, readLimits: READ_LIMITS });
   assert.ok(clean.output);
   const cleanSet = collectChangesetFromTar(ws.manifest, clean.output);
   assert.deepEqual(cleanSet.changes.map((change) => [change.path, change.op]), [["docs/a.md", "modified"]]);
   assert.deepEqual(validateChangeset(cleanSet, engine), { ok: true, violations: [] });
+});
+
+test("RV-B-L2: chmod 000 no workspace não vira engine-failed; exit 137 do próprio agente não vira timeout", async () => {
+  for (const cmd of ["chmod 000 README.md; exit 0", "mkdir d; echo x > d/f; chmod 000 d; exit 0", "chmod 000 /workspace; exit 0"]) {
+    const result = await runCmd(cmd);
+    assert.equal(result.status, "completed", cmd);
+    assert.ok(result.output?.files.has("README.md"), cmd);
+  }
+  for (const cmd of ["exit 137", "kill -9 $$"]) {
+    const result = await runCmd(cmd);
+    assert.equal(result.status, "agent-failed", cmd);
+    assert.equal(result.agentExitCode, 137, cmd);
+    assert.ok(result.output, cmd);
+  }
+});
+
+test("RV-B-L3: proxies do config.json do usuário não entram no ambiente do contêiner", async (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), "sbx-home-"));
+  mkdirSync(path.join(home, ".docker"));
+  writeFileSync(path.join(home, ".docker", "config.json"), JSON.stringify({ proxies: { default: { httpProxy: "http://canary.invalid:3128", noProxy: "CANARY" } } }));
+  const saved = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+  process.env.USERPROFILE = home;
+  process.env.HOME = home;
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const result = await runCmd("env > env.txt; exit 0");
+  assert.equal(result.status, "completed");
+  const env = result.output?.files.get("env.txt")?.data.toString("utf8") ?? "";
+  assert.doesNotMatch(env, /canary|CANARY|_proxy=|_PROXY=/);
 });

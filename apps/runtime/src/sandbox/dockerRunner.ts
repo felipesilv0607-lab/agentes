@@ -21,6 +21,8 @@
 
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { validExecutionLimits } from "./limits.ts";
@@ -95,8 +97,10 @@ export const WRAPPER = [
   "cd /workspace",
   "set +e",
   't="$1"; shift',
+  "read -r u0 _ </proc/uptime || exit 73",
   'timeout -s KILL "$t" "$@" </dev/null >/tmp/agent.log 2>&1',
   "code=$?",
+  "read -r u1 _ </proc/uptime || exit 73",
   "kill -9 -1 2>/dev/null",
   // SIGKILL é assíncrono: espera todo processo do agente virar zumbi (descritores
   // já fechados) antes de abrir o quadro, para que nenhuma escrita já em curso no
@@ -114,22 +118,26 @@ export const WRAPPER = [
   "  i=$((i+1)); [ \"$i\" -gt 100 ] && exit 72",
   "  sleep 0.05",
   "done",
+  // RV-B-L2: o agente (mesmo uid) pode ter tirado a leitura; o dono sempre a devolve.
+  "chmod -R u+rwX /workspace 2>/dev/null",
+  // RV-B-L2: `timeout` só se o `timeout` do wrapper disparou (centésimos de /proc/uptime lidos pelo PID 1).
+  'to=0; [ "$code" = 137 ] && [ $(( ${u1%.*}${u1#*.} - ${u0%.*}${u0#*.} )) -ge $(( t * 100 )) ] && to=1',
   "read -r n </proc/sys/kernel/random/uuid || exit 71",
   "printf 'AGENTES-BEGIN %s\\n' \"$n\"",
   "tar -c -C /workspace -f - . || exit 70",
-  "printf '\\nAGENTES-END %s %s\\n' \"$n\" \"$code\"",
+  "printf '\\nAGENTES-END %s %s %s\\n' \"$n\" \"$code\" \"$to\"",
 ].join("\n");
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const FRAME_BEGIN = new RegExp(`^AGENTES-BEGIN (${UUID})\\n`);
-const FRAME_END = new RegExp(`\\nAGENTES-END (${UUID}) (\\d{1,3})\\n$`);
+const FRAME_END = new RegExp(`\\nAGENTES-END (${UUID}) (\\d{1,3}) ([01])\\n$`);
 
 /**
  * Valida o enquadramento da saída do wrapper (função pura). Devolve `null` se
  * houver qualquer byte antes do início, nonce diferente entre início e fim,
  * trailer ausente ou código fora de 0–255.
  */
-export function parseFramedOutput(stdout: Buffer): { readonly exitCode: number; readonly tar: Buffer } | null {
+export function parseFramedOutput(stdout: Buffer): { readonly exitCode: number; readonly timedOut: boolean; readonly tar: Buffer } | null {
   // latin1: um caractere por byte, então os índices do texto são índices do buffer.
   const begin = FRAME_BEGIN.exec(stdout.subarray(0, 64).toString("latin1"));
   const end = FRAME_END.exec(stdout.subarray(Math.max(0, stdout.length - 96)).toString("latin1"));
@@ -139,7 +147,7 @@ export function parseFramedOutput(stdout: Buffer): { readonly exitCode: number; 
   const start = begin[0].length;
   const stop = stdout.length - end[0].length;
   if (stop <= start) return null;
-  return Object.freeze({ exitCode, tar: stdout.subarray(start, stop) });
+  return Object.freeze({ exitCode, timedOut: end[3] === "1", tar: stdout.subarray(start, stop) });
 }
 
 /** RV-B-M2 (c): mesmos tetos e regras da aprovação (`./limits.ts`). */
@@ -198,6 +206,30 @@ function dockerEnv(): Record<string, string> {
  * sandbox para outro motor, inclusive remoto.
  */
 const DOCKER_GLOBAL = ["--context", "default"] as const;
+
+/**
+ * RV-B-L3: configuração VAZIA do cliente Docker, criada pelo runtime. O
+ * `config.json` do usuário poderia injetar `proxies` no ambiente do contêiner
+ * (provado em 2026-12-23), além de hooks de plugins e `credsStore`.
+ */
+let configDir: Promise<string> | undefined;
+export function dockerGlobalArgs(dir: string): string[] {
+  return ["--config", dir, ...DOCKER_GLOBAL];
+}
+/**
+ * Falha ao criar o diretório → `null` (falha fechada: nenhuma chamada ao motor
+ * sem a configuração vazia) e nova tentativa na próxima chamada. Um diretório
+ * vazio por processo fica no TEMP (sem conteúdo; risco residual aceito).
+ */
+async function dockerGlobal(): Promise<string[] | null> {
+  configDir ??= mkdtemp(path.join(tmpdir(), "agentes-docker-config-"));
+  try {
+    return dockerGlobalArgs(await configDir);
+  } catch {
+    configDir = undefined;
+    return null;
+  }
+}
 
 export interface ProcessResult {
   /** Código de saída; `null` = falha ao iniciar, tempo-limite ou encerrado por sinal. */
@@ -292,13 +324,18 @@ function resolveDockerBinary(): string | null {
 async function docker(args: readonly string[], timeoutMs = 60_000): Promise<ProcessResult> {
   const binary = resolveDockerBinary();
   if (binary === null) return Object.freeze({ status: null, stdout: "", timedOut: false });
-  return runProcess(binary, [...DOCKER_GLOBAL, ...args], { timeoutMs });
+  const global = await dockerGlobal();
+  if (global === null) return Object.freeze({ status: null, stdout: "", timedOut: false });
+  return runProcess(binary, [...global, ...args], { timeoutMs });
 }
 
 /** O motor está disponível e a imagem fixada existe localmente (sem pull). */
 export async function sandboxAvailable(image: string): Promise<boolean> {
   if (!IMAGE_PATTERN.test(image)) return false;
-  return (await docker(["image", "inspect", "--format", "{{.Id}}", image])).status === 0;
+  // Auditoria de 2026-12-23: imagem com `VOLUME` ganharia volume anônimo gravável apesar de
+  // `--read-only` e fora do limite do tmpfs. Só imagem sem volumes declarados é aceita.
+  const inspected = await docker(["image", "inspect", "--format", "{{json .Config.Volumes}}", image]);
+  return inspected.status === 0 && inspected.stdout.trim() === "null";
 }
 
 /** S18: remove contêineres do sandbox que sobraram (reinício do runtime). Retorna quantos. */
@@ -324,13 +361,14 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
   if (created.status !== 0 || !/^[0-9a-f]{64}$/.test(id)) throw new SandboxError("engine-failed");
 
   try {
+    const global = await dockerGlobal();
     const run = await new Promise<{ stdout: Buffer; overflow: boolean; timedOut: boolean; spawnFailed: boolean; forced: boolean }>((resolve) => {
       const binary = resolveDockerBinary();
-      if (binary === null) {
+      if (binary === null || global === null) {
         resolve({ stdout: Buffer.alloc(0), overflow: false, timedOut: false, spawnFailed: true, forced: false });
         return;
       }
-      const child = spawn(binary, [...DOCKER_GLOBAL, "start", "--attach", "--interactive", id], { env: dockerEnv(), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(binary, [...global, "start", "--attach", "--interactive", id], { env: dockerEnv(), windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let size = 0;
       let overflow = false;
@@ -395,6 +433,8 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
     if (oomText === "true") return done("memory-limit");
     if (run.overflow) return done("output-too-large");
     if (run.timedOut) return done("timeout");
+    // 70 = `tar -c` falhou no workspace deixado pelo agente: causa atribuível ao agente, não ao motor.
+    if (exitText === "70") return done("invalid-output");
     if (exitText !== "0") return done("engine-failed");
     // Enquadramento com nonce: prefixo injetado pelo agente ou trailer ausente → saída inválida.
     const framed = parseFramedOutput(run.stdout);
@@ -407,8 +447,8 @@ export async function runInSandbox(request: SandboxRequest): Promise<SandboxResu
       if (error instanceof TarError) return done("invalid-output");
       throw error;
     }
-    // 137 = encerrado por SIGKILL do `timeout` interno (limite de tempo do agente).
-    if (agentExitCode === 137) return done("timeout");
+    // `timeout` só pelo indicador do PID 1 (o agente consegue sair com 137 sozinho).
+    if (framed.timedOut) return done("timeout");
     return done(agentExitCode === 0 ? "completed" : "agent-failed", output);
   } finally {
     // Remoção sempre tentada; se o motor não responder, o contêiner rotulado é removido depois por removeOrphanSandboxes (S18).
