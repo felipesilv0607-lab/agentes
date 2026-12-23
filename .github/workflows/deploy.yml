@@ -72,6 +72,12 @@ jobs:
           scripts/observability-contracts.test.mjs
           scripts/chat-contract.test.mjs
           scripts/governance.test.mjs
+          scripts/secret-scan.test.mjs
+
+      - name: Secret scan (tracked files)
+        # Formatos de credenciais conhecidos em todos os arquivos rastreados; valores nunca são
+        # impressos. Complementa (não substitui) a varredura e a proteção de push do GitHub.
+        run: node scripts/secret-scan.mjs
 
       - name: Agent adapters parity
         # Os adaptadores (.codex/agents e o catálogo do dashboard) precisam ser
@@ -91,6 +97,11 @@ jobs:
       - name: Typecheck
         working-directory: apps/dashboard
         run: npm run typecheck
+
+      - name: Lint (TypeScript and React, all packages)
+        # Promessas não aguardadas, hooks do React, eval e igualdade frouxa; zero avisos tolerados.
+        working-directory: apps/dashboard
+        run: npm run lint
 
       - name: Typecheck shared packages
         # Reutiliza o TypeScript instalado no dashboard (sem duplicar o compilador).
@@ -191,10 +202,13 @@ jobs:
 
       - name: Setup Node.js (no shared cache)
         # actions/setup-node v7.1.0 (Node 24). Sem `cache:` de propósito: nada é
-        # restaurado de um cache que o job de testes possa ter gravado.
+        # restaurado de um cache que o job de testes possa ter gravado. F7: o cache
+        # automático do gerenciador de pacotes também é desligado explicitamente (antes
+        # dependia de não haver `packageManager` no package.json).
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Install dependencies
         # Igual ao job de verificação (npm ci pelo package-lock.json). Sem
@@ -256,6 +270,61 @@ jobs:
 
       - name: Scope checker tests
         run: node --test scripts/agent-scope-check.test.mjs
+
+  # Varreduras de segurança (2026-12-23). Fora do `needs` do deploy até se mostrarem estáveis
+  # (mesma política do scope-checker-tests): uma falha fica visível sem bloquear a publicação.
+  # Nenhuma delas executa código do repositório além do próprio detector.
+  secret-scan-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (full history)
+        # actions/checkout v7.0.1 (Node 24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        # actions/setup-node v7.1.0 (Node 24), sem cache.
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Secret scan (tracked files and full history)
+        run: node scripts/secret-scan.mjs --history
+
+  # SAST: CodeQL para JavaScript/TypeScript (consultas padrão + security-extended).
+  # Só este job recebe `security-events: write`, necessário para enviar os resultados ao
+  # code scanning; em PRs de forks o GitHub reduz o token a somente leitura. Sem build
+  # (análise de código-fonte), sem instalar dependências, sem executar código do repositório.
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        # actions/checkout v7.0.1 (Node 24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        # github/codeql-action v4.39.7 (tag v4, commit verificado de 2026-12-14)
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+
+      - name: Analyze
+        # github/codeql-action v4.39.7
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          category: /language:javascript-typescript
 
   deploy:
     needs: [verify-and-build, build-pages-artifact]
