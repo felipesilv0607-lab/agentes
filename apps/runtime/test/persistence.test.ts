@@ -448,3 +448,22 @@ test("bloqueio exclusivo entre PROCESSOS reais", async (t) => {
   await new Promise((resolve) => child.on("exit", resolve));
   openJournal(dir).close();
 });
+
+test("B1 (revisão de persistência): relógio que VOLTA (1 s, 1 h) não impede reiniciar; validade limitada a um TTL a partir de agora; recuo absurdo continua recusado", async (t) => {
+  const key = "POST /api/conversations\u000066666666-6666-4666-8666-666666666666";
+  for (const back of [1_000, 60 * 60 * 1000]) {
+    const dir = tempDir(t);
+    forge(dir, [{ op: "idempotency", key, hash: "a".repeat(64), response: {}, expiresAt: clock + 15 * 60 * 1000 }]);
+    const saved = clock;
+    clock -= back;
+    try {
+      const runtime = await start(dir);
+      await runtime.close();
+    } finally {
+      clock = saved;
+    }
+  }
+  const absurd = tempDir(t);
+  forge(absurd, [{ op: "idempotency", key, hash: "a".repeat(64), response: {}, expiresAt: clock + 15 * 60 * 1000 + 25 * 60 * 60 * 1000 }]);
+  await assert.rejects(start(absurd), RangeError);
+});
