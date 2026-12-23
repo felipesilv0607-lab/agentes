@@ -15,7 +15,7 @@ import { createChatService } from "../src/chat/chatService.ts";
 import type { ChatEvent } from "../src/chat/chatService.ts";
 import { createConversationStore, MAX_CONVERSATIONS, MAX_MESSAGES_PER_CONVERSATION, MAX_TEXT_BYTES_TOTAL } from "../src/chat/conversationStore.ts";
 import type { ConversationStore } from "../src/chat/conversationStore.ts";
-import { createIdempotencyStore, IDEMPOTENCY_TTL_MS, MAX_IDEMPOTENCY_ENTRIES } from "../src/chat/idempotency.ts";
+import { createIdempotencyStore, IDEMPOTENCY_CLOCK_SKEW_MS, IDEMPOTENCY_TTL_MS, MAX_IDEMPOTENCY_ENTRIES } from "../src/chat/idempotency.ts";
 import type { IdempotencyStore } from "../src/chat/idempotency.ts";
 import { createRateLimiter, RATE_LIMITS, WRITE_CEILING_PER_MINUTE } from "../src/chat/rateLimit.ts";
 import { DEFAULT_REPO_ROOT } from "../src/config.ts";
@@ -626,4 +626,14 @@ describe("núcleo do chat: determinismo", () => {
     };
     assert.deepEqual(run(), run());
   });
+});
+
+it("B1: semente com validade além do TTL (relógio recuou) é aceita e LIMITADA a um TTL a partir de agora; além da tolerância, recusada", () => {
+  const now = 1_000_000_000;
+  const entry = { key: "POST /api/conversations\u000077777777-7777-4777-8777-777777777777", hash: "b".repeat(64), response: { ok: true }, expiresAt: now + IDEMPOTENCY_TTL_MS + 60 * 60 * 1000 };
+  const store = createIdempotencyStore({ entries: [entry], nowMs: now });
+  assert.equal(store.lookup("POST /api/conversations", "77777777-7777-4777-8777-777777777777", "b".repeat(64), now + IDEMPOTENCY_TTL_MS - 1).kind, "hit");
+  assert.equal(store.lookup("POST /api/conversations", "77777777-7777-4777-8777-777777777777", "b".repeat(64), now + IDEMPOTENCY_TTL_MS).kind, "miss", "nunca além de um TTL a partir de agora");
+  assert.throws(() => createIdempotencyStore({ entries: [{ ...entry, expiresAt: now + IDEMPOTENCY_TTL_MS + IDEMPOTENCY_CLOCK_SKEW_MS + 1 }], nowMs: now }), RangeError);
+  assert.throws(() => createIdempotencyStore({ entries: [{ ...entry, expiresAt: Number.MAX_SAFE_INTEGER }], nowMs: now }), RangeError);
 });
