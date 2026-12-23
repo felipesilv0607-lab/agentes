@@ -1,4 +1,6 @@
-> **Estado: PROPOSTA, NÃO IMPLEMENTADA.** A persistência (Bloco 7) segue a ADR 0007, que continua
+> **Atualização de 2026-12-23 (plano §0.6):** a alternativa **A foi implementada** (`5eb6088`, `takeOps()`), sem mudar formato nem arquitetura. C e D continuam pendentes de decisão. O texto abaixo é preservado como a proposta original.
+>
+> **Estado original: PROPOSTA, NÃO IMPLEMENTADA.** A persistência (Bloco 7) segue a ADR 0007, que continua
 > **proposta**, e a retenção e a compactação dependem de decisão humana. Nada aqui foi alterado no código.
 
 # Proposta B4: operações do journal retidas em memória

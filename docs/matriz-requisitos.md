@@ -67,6 +67,8 @@ Regressão local depois da correção do Publisher (2026-12-19, sobre `0b4a87a`)
 | RQ-70 | Imagem mínima própria (Z15) | 0006 §5 | — | PENDENTE | — | — | Sem ferramentas de rede, por digest | Download/build não autorizados | Sim |
 | RQ-71 | Execução real | 0004 S20 | `execution/gate.ts` | BLOQUEADO POR DECISÃO (ADR aceita; portão fechado; produção sem lançador, sandbox e comandos) | `executionGate.test.ts`, 423 no runtime real | — | Portão SR-8 (revisão humana) | autorização específica + aceite da emenda de isolamento (RQ-69/RQ-72) + revisão humana | Sim |
 | RQ-72 | O laço não consegue encerrar nem sinalizar o runtime (vulnerabilidade Alta, Adendo 4 §2) | 0004 R9, plano §0.4 | `sandbox/loopContainer.ts` | **CORRIGIDO no lançador em contêiner** (namespace de PIDs: o runtime não existe para o laço). Processo local continua BLOQUEADO | `loopContainer.docker.ts` (reprodução: processo local mata o runtime descartável; contêiner: runtime sobrevive), `killHarness.ts` | OK | Runtime vivo após a tentativa; `process.kill(pid do host)` = ESRCH; adversário que mata todo pid visível não escapa do teto | Lançador não montado pela produção (S20) | Sim
+| RQ-73 | Isolamento do lançador MEDIDO no ambiente, não declarado por constante | 0004 R9, plano §0.6 | `sandbox/loopContainer.ts` (`probeLoopIsolation`, `parseIsolationProbe`) | **IMPLEMENTADO e TESTADO** (lançador fora da produção) | `loopContainer.test.ts` (parser estrito), `loopContainer.docker.ts` (endurecido = isolado; `--network bridge`, `--pid host` e sem `--read-only` reprovados) | OK | Medição em "e" com o teto; saída fora do formato = nada isolado | Integração à produção depende da emenda de isolamento e da S20 | Sim
+| RQ-74 | Preparo dos módulos do laço sem TOCTOU | 0004 R9, plano §0.6 | `sandbox/loopContainer.ts` (`stageLoopModules`) | **CORRIGIDO** (residual: troca dupla no Windows sem `openat`) | `loopContainer.test.ts` (junção, hardlink, não-arquivo, destino exclusivo) | OK | Recusa e remoção do preparo parcial | — | Sim
 
 ## Persistência e produção (Bloco 7)
 
@@ -76,6 +78,7 @@ Regressão local depois da correção do Publisher (2026-12-19, sobre `0b4a87a`)
 | RQ-81 | Migrações, backup e restauração testados | 0007 (proposta) | `storage/journal.ts`, `storage/cli.ts` | IMPLEMENTADO + TESTADO (local) | `persistence.test.ts` | OK; WAL órfão, TOCTOU, caminho real (junção/UNC/8.3) recusados | Restauração verificada | Backup exige runtime parado; sem migração de esquema antigo (só v1 existe) | Sim |
 | RQ-82 | Segredos fora do repositório, rotação | SECURITY-BASELINE | — | PARCIAL (sem segredos no repositório; varredura no diff) | varredura | OK | Cofre do SO | — | Sim |
 | RQ-83 | Configuração e exposição de produção (TLS, usuário real) | idem | — | NÃO EXECUTADO | — | — | Revisão de segurança humana | — | Sim |
+| RQ-84 | O journal não retém o histórico em memória depois da inicialização (B4, alternativa A) | 0007 (proposta), plano §0.6 | `storage/journal.ts` (`takeOps`) | **IMPLEMENTADO e TESTADO** | `persistence.test.ts` (entrega única; reabertura reproduz o estado) | OK | Segunda entrega recusada (`ops-already-taken`) | Compactação (C) e execuções no journal (D) dependem de retenção e da ADR 0007 | Não
 
 ## Revisão independente de 2026-12-18 (Fase 2)
 

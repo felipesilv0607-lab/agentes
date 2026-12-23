@@ -403,6 +403,98 @@ O comando complementar do usuário pediu para avançar nas pendências independe
 - enviar `feat/block-5b-pendencias` (ou incorporá-la por avanço rápido em `feat/block-5b`);
 - as já listadas no §0.4 (emenda de isolamento, Z15, CI Docker/G4, S20 + SR-8, ADRs 0005–0007, criptografia, retenção, G3, Z9, I29, SR-1, userns-remap/seccomp, revisão humana das PRs #3 e #4, liberação de produção).
 
+### 0.6 Retomada do comando mestre (2026-12-23, noite) — Adendo 5 incorporado; B4-A, TOCTOU e isolamento medido; S20 continua FECHADA
+
+O usuário pediu para retomar o comando mestre, incorporar o Adendo 5 (§0.5) e continuar as frentes independentes. Execução feita por IA (Claude), sem revisão humana.
+
+**Incorporação do Adendo 5:**
+- `feat/block-5b` era ancestral direta de `feat/block-5b-pendencias` (zero divergência, zero conflito);
+- avanço rápido **local** de `feat/block-5b` para `3c6e6e6`, sem merge, rebase nem cherry-pick;
+- F10 preservado; as propostas do 404 e do B4 entraram no planejamento;
+- a worktree `feat/block-5b-pendencias` foi mantida, sem trabalho novo;
+- **nada enviado ao remoto**: o push da branch nova depende de autorização, e `feat/block-5b` fica à frente de `origin` sem push.
+
+**Avaliações:**
+- **Contrato 404:** a recomendação (alternativa A) é mantida. **Continua NÃO aplicada**, porque é uma decisão de contrato reservada ao usuário. Única lacuna conhecida: falta teste para o ramo `"unavailable"`.
+- **B4, alternativa A: IMPLEMENTADA e TESTADA** (`5eb6088`):
+  - `journal.ops` deu lugar a `takeOps()`, que entrega uma vez e libera; a segunda chamada dá `ops-already-taken`;
+  - formato, cadeia, gravação e semântica não mudaram, então não há mudança de arquitetura;
+  - as alternativas C (compactação) e D (execuções no journal) continuam dependentes de decisão (retenção e ADR 0007);
+  - mutação: 2 falhas, morta.
+
+**TOCTOU no preparo: CORRIGIDO, com residual documentado** (`stageLoopModules`, em `sandbox/loopContainer.ts`):
+- origem conferida em sequência: `lstat`, abertura, `fstat` com o mesmo dev/ino, um único vínculo e ino diferente de zero;
+- caminho real exatamente igual a `<raiz real>/<módulo>`; no Linux, o caminho do descritor também é conferido via `/proc/self/fd`;
+- conteúdo lido do descritor; destino criado com `wx` em diretório conferido;
+- testes:
+  - junção intermediária recusada;
+  - hardlink recusado;
+  - não-arquivo, nome inválido e destino repetido recusados;
+  - preparo parcial removido;
+- mutações (sem `realpath`, sem `wx`, sem `nlink`): 3 de 3 mortas;
+- **residual:** no Windows, uma troca dupla de componente intermediário entre abrir e resolver o caminho ainda passa, porque o Node não tem `openat`. O ataque exige escrita nos fontes do runtime pelo mesmo usuário.
+
+**Isolamento declarado por constante: CORRIGIDO no lançador; o lançador continua fora da produção:**
+- **antes:** a fábrica do lançador em contêiner declarava a constante;
+- **agora:** ela declara o resultado de `probeLoopIsolation`. A sondagem roda num contêiner efêmero com o **mesmo** endurecimento (`LOOP_HARDENING_ARGS`, compartilhado com o `create` do laço) e o resultado passa por "e" com o teto `CONTAINER_LAUNCHER_ISOLATION`;
+- o que a sondagem mede:
+  - interfaces ativas além de `lo`;
+  - CapEff, NoNewPrivs e modo seccomp;
+  - socket do Docker;
+  - uid;
+  - PID próprio igual a 1;
+  - opção `ro` da montagem `/`;
+- parser estrito: falha fechada com chave ausente, repetida, desconhecida ou valor vazio;
+- o Coordinator já recusa lançador que não esteja completamente isolado (`isolation-unavailable`);
+- a governança por AST passou a proibir também `probeLoopIsolation` em produção;
+- **controles reais desta etapa** (Docker Desktop/WSL2):
+
+  | Configuração | Resultado da sondagem |
+  |---|---|
+  | endurecido | tudo isolado |
+  | `--network bridge` | `network=false` |
+  | `--pid host` | `signals=false`, `childProcesses=false` |
+  | sem `--read-only` | `filesystem=false` |
+
+**Revisão independente, feita por IA (subagente, não humana), das mudanças de staging e sondagem:**
+
+| Achado | Severidade | Situação |
+|---|---|---|
+| A sondagem media a permissão do usuário, não a montagem: `touch /` falha para o uid 10001 mesmo sem `--read-only` (falso positivo) | Alta | **Corrigido:** passa a ler a opção da montagem em `/proc/self/mounts`. O controle "sem `--read-only`" agora reprova |
+| O teste trocava também o `none` do `--ipc` | Alta | **Corrigido.** A execução anterior da suíte Docker falhou exatamente por isso (`invalid IPC mode: bridge`), e a falha fica registrada |
+| Interfaces de reserva do kernel contadas | Média | **Corrigido:** só contam interfaces ativas (IFF_UP) |
+| `/proc/net/dev` ilegível dava 0 (falha aberta) | Média | **Corrigido:** ilegível gera valor vazio, que significa não isolado |
+| TOCTOU residual maior do que o comentário dizia | Baixa | **Corrigido:** comentário honesto e conferência do descritor no Linux |
+| Hardlink não detectado | Baixa | **Corrigido**, com teste |
+| `ino` igual a 0 anulava a comparação | Baixa | **Corrigido** |
+| Contêiner da sondagem podia sobrar no tempo-limite | Baixa | Documentado: `--rm`, script curto e falha fechada |
+| A sondagem não monta `/loop` e roda uma vez por fábrica | Nit | Documentado |
+
+**Riscos do Docker Desktop:** a classificação do §0.5 se mantém. Mitigado, com residual dependente de decisão humana: sem userns-remap e sem AppArmor, e com a VM compartilhada que enxerga as unidades do host. A sondagem nova também passa a recusar o lançador onde o endurecimento não for efetivo.
+
+**Evidências locais desta etapa** (`e0afa92`):
+- runtime `npm test`: 347 testes (346 passaram, 1 pulado, 0 falhas); typecheck rc 0;
+- `test:sandbox` (Docker real): 27/27, sem contêineres sobrando. A execução anterior teve 26/27, com a falha do teste corrigida (achado 2), e fica registrada;
+- scripts: 245 (243 passaram, 2 pulados);
+- secret-scan da árvore ok (291 arquivos);
+- patches de proposta: a cópia de trabalho deles era convertida para CRLF pelo `core.autocrlf` e deixava de aplicar. A versão versionada estava íntegra. Correção: `.gitattributes` com `docs/propostas/*.patch text eol=lf`. Depois disso, `git apply --check` rc 0 no 404 e `--cached` rc 0 no CI Docker;
+- dashboard não alterado nesta etapa: a última evidência é a do §0.5 (87/87);
+- **CI remoto não executado**: nada foi enviado.
+
+**Decisões do usuário (sem mudança de escopo):**
+- push de `feat/block-5b`, agora à frente de `origin` com 7 commits, e/ou da `feat/block-5b-pendencias`;
+- contrato 404;
+- B4 C/D (retenção, ADR 0007);
+- emenda de isolamento e integração do lançador (agora com isolamento medido) à produção;
+- Z15;
+- CI Docker (G4);
+- S20 + SR-8;
+- ADRs 0005–0007;
+- criptografia, identidade do aprovador, G3, Z9, I29, SR-1;
+- userns-remap/seccomp;
+- revisão humana das PRs #3 e #4;
+- produção.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
