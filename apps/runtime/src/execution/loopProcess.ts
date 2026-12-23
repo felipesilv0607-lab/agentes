@@ -154,62 +154,106 @@ export function createProcessLauncher(programPath: string, parentEnv: Readonly<R
         shell: false,
         windowsHide: true,
       });
-      const lineListeners: ((line: string | null) => void)[] = [];
-      const exitListeners: ((code: number | null) => void)[] = [];
-      let buffer = "";
-      let overflowed = false;
-      let exited = false;
-      child.stdout!.setEncoding("utf8");
-      child.stdout!.on("data", (chunk: string) => {
-        if (overflowed) return;
-        buffer += chunk;
-        let newline = buffer.indexOf("\n");
-        while (newline !== -1) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          if (Buffer.byteLength(line, "utf8") > MAX_CHILD_MESSAGE_BYTES) {
-            overflowed = true;
-            for (const listener of lineListeners) listener(null);
-            return;
-          }
-          for (const listener of lineListeners) listener(line);
-          newline = buffer.indexOf("\n");
-        }
-        // Linha incompleta já acima do limite: corta sem esperar o fim.
-        if (Buffer.byteLength(buffer, "utf8") > MAX_CHILD_MESSAGE_BYTES) {
-          overflowed = true;
-          for (const listener of lineListeners) listener(null);
-        }
+      return wireLoopChild(child, () => {
+        child.stdin!.destroy();
+        child.kill("SIGKILL");
       });
-      const finish = (code: number | null): void => {
-        if (exited) return;
-        exited = true;
-        for (const listener of exitListeners) listener(code);
-      };
-      // `close` (não `exit`): só depois de o stdout esvaziar, então uma última linha
-      // (ex.: `done`) escrita antes de sair sempre é entregue antes do fim (revisão, achado 2).
-      child.on("close", (code) => finish(code));
-      child.on("error", () => finish(null));
-      // Escrita num filho que já morreu: o erro do pipe não derruba o runtime.
-      child.stdin!.on("error", () => {});
-      return Object.freeze({
-        pid: child.pid,
-        send(message: ParentToChild): void {
-          if (exited || child.stdin!.destroyed) return;
-          child.stdin!.write(`${JSON.stringify(message)}\n`);
-        },
-        onLine(listener: (line: string | null) => void): void {
-          lineListeners.push(listener);
-        },
-        onExit(listener: (code: number | null) => void): void {
-          exitListeners.push(listener);
-        },
-        kill(): void {
-          if (exited) return;
-          child.stdin!.destroy();
-          child.kill("SIGKILL");
-        },
-      });
+    },
+  });
+}
+
+/** Prazo para o `close` chegar depois do `exit` (stdio esvaziando); depois, o fim é forçado. */
+export const EXIT_DRAIN_MS = 2_000;
+
+/** O mínimo de um processo filho que o canal do laço usa (permite testes determinísticos). */
+export interface LoopChild {
+  readonly pid?: number | undefined;
+  readonly stdin: { write(chunk: string): unknown; destroy(): unknown; readonly destroyed: boolean; on(event: "error", listener: () => void): unknown } | null;
+  readonly stdout: { setEncoding(encoding: "utf8"): unknown; on(event: "data", listener: (chunk: string) => void): unknown; destroy(): unknown } | null;
+  on(event: "close" | "exit", listener: (code: number | null) => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+
+/**
+ * Canal do laço sobre um processo filho (usado pelo lançador local e pelo de contêiner).
+ * Garantias (Adendo 4, §4 — corrida close/exit, demonstradas por teste determinístico):
+ * - o fim (`onExit`) é entregue UMA vez e SEMPRE depois de todas as linhas completas
+ *   recebidas: vem do `close` (stdio esvaziado); nenhuma linha é entregue depois do fim;
+ * - `exit` sem `close` (pipe preso): fim forçado depois de `EXIT_DRAIN_MS`, com o stdout
+ *   destruído (linhas que chegariam depois são descartadas, nunca entregues após o fim);
+ * - `error` de um processo que CHEGOU a iniciar (ex.: falha do `kill`) NÃO é tratado como
+ *   fim: o processo pode estar vivo; só a falha de criação (sem pid) encerra o canal;
+ * - linha final sem `\n` não é mensagem (descartada); linha acima do limite: sinal `null`.
+ */
+export function wireLoopChild(child: LoopChild, kill: () => void): LoopHandle {
+  const lineListeners: ((line: string | null) => void)[] = [];
+  const exitListeners: ((code: number | null) => void)[] = [];
+  let buffer = "";
+  let overflowed = false;
+  let exited = false;
+  let drain: ReturnType<typeof setTimeout> | null = null;
+  const deliver = (line: string | null): void => {
+    if (exited) return;
+    for (const listener of lineListeners) listener(line);
+  };
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk: string) => {
+    if (overflowed || exited) return;
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline !== -1) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (Buffer.byteLength(line, "utf8") > MAX_CHILD_MESSAGE_BYTES) {
+        overflowed = true;
+        deliver(null);
+        return;
+      }
+      deliver(line);
+      newline = buffer.indexOf("\n");
+    }
+    // Linha incompleta já acima do limite: corta sem esperar o fim.
+    if (Buffer.byteLength(buffer, "utf8") > MAX_CHILD_MESSAGE_BYTES) {
+      overflowed = true;
+      deliver(null);
+    }
+  });
+  const finish = (code: number | null): void => {
+    if (exited) return;
+    exited = true;
+    if (drain !== null) clearTimeout(drain);
+    buffer = "";
+    for (const listener of exitListeners) listener(code);
+  };
+  child.on("close", (code) => finish(code));
+  child.on("exit", (code) => {
+    if (exited || drain !== null) return;
+    drain = setTimeout(() => {
+      child.stdout!.destroy();
+      finish(code);
+    }, EXIT_DRAIN_MS);
+    drain.unref?.();
+  });
+  child.on("error", () => {
+    if (child.pid === undefined) finish(null);
+  });
+  // Escrita num filho que já morreu: o erro do pipe não derruba o runtime.
+  child.stdin!.on("error", () => {});
+  return Object.freeze({
+    pid: child.pid,
+    send(message: ParentToChild): void {
+      if (exited || child.stdin!.destroyed) return;
+      child.stdin!.write(`${JSON.stringify(message)}\n`);
+    },
+    onLine(listener: (line: string | null) => void): void {
+      lineListeners.push(listener);
+    },
+    onExit(listener: (code: number | null) => void): void {
+      exitListeners.push(listener);
+    },
+    kill(): void {
+      if (exited) return;
+      kill();
     },
   });
 }
