@@ -12,6 +12,16 @@ import { readFileSync } from "node:fs";
 import { decodeForScan, fingerprint, parseAllowList, parseHistoryAllowList, RULES, scanText } from "./secret-scan.mjs";
 
 const j = (...parts) => parts.join("");
+
+test("revisão da PR #3, A1: private-key nunca entra na lista geral; cabeçalhos RSA/OPENSSH/genérico sempre detectados com a lista real", () => {
+  assert.equal(parseAllowList(`${fingerprint(j("-----BEGIN ", "RSA PRIVATE KEY-----"))} private-key valor fictício do teste\n`), null);
+  const real = parseAllowList(readFileSync(new URL("./secret-scan-allow.sha256", import.meta.url), "utf8"));
+  assert.ok(real !== null, "lista real no formato");
+  for (const kind of ["", "RSA ", "EC ", "DSA ", "OPENSSH ", "PGP ", "ENCRYPTED "]) {
+    const header = j("-----BEGIN ", kind, "PRIVATE KEY-----");
+    assert.deepEqual(scanText(`${header}\nMIIEow`, real).map((hit) => hit.rule), ["private-key"], kind || "genérico");
+  }
+});
 const SAMPLES = {
   "private-key": j("-----BEGIN ", "PRIVATE KEY-----"),
   "aws-access-key-id": j("AKIA", "Q7RZ3MXK2WPLN5VD"),
