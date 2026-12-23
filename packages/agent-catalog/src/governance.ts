@@ -95,6 +95,7 @@ const DATA = {
     "scripts/agent-scope-check.mjs",
     "scripts/agent-scope-check.test.mjs",
     "scripts/contract.test.mjs",
+    "scripts/execution-contract.test.mjs",
     "scripts/generate-agent-adapters.mjs",
     "scripts/governance.test.mjs",
     "scripts/secret-scan*",

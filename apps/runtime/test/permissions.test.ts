@@ -113,7 +113,9 @@ test("escopos dos papéis restritos (com isolamento ativo)", () => {
     ["developer", "apps/runtime/.eslintrc.json", false],
     // Varredura de segredos (2026-12-23): detector, teste e lista de valores fictícios.
     ["qa-engineer", "scripts/secret-scan.test.mjs", false],
-    ["qa-engineer", "scripts/secret-scan.allow.json", false],
+    ["qa-engineer", "scripts/secret-scan-allow.sha256", false],
+    // Guarda "sem consumidor" do contrato de execução do 5B (ADR 0004 não aceita).
+    ["qa-engineer", "scripts/execution-contract.test.mjs", false],
     ["developer", "scripts/secret-scan.mjs", false],
     ["qa-engineer", "scripts/novo.test.mjs", true],
     ["developer", "apps/runtime/test/novo.test.ts", true],
