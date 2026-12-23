@@ -10,7 +10,8 @@
  * - Tempo real: `chat.message` e `task.updated` do stream SSE já aberto pelo provedor de
  *   observabilidade, validados e filtrados por `conversationId`; tarefa nunca regride de versão.
  * - Reinicialização do runtime (troca de `startedAt`): o estado em cache é descartado e um
- *   aviso explica que o histórico anterior não existe mais (tudo fica em memória no runtime).
+ *   aviso explica que, sem persistência configurada no runtime, o histórico anterior não existe mais
+ *   (com `AGENTES_RUNTIME_DATA_DIR`, as conversas voltam na próxima listagem).
  * - Erros viram textos fixos: o texto da pessoa nunca aparece em mensagens de erro.
  */
 
@@ -120,7 +121,7 @@ export function chatErrorMessage(error: unknown): string {
     case "message-capacity-exceeded":
     case "event-capacity-exceeded":
     case "idempotency-capacity-exceeded":
-      return "Capacidade do chat em memória atingida. Reiniciar o runtime libera espaço, mas apaga o histórico.";
+      return "Capacidade do chat atingida. Sem persistência, reiniciar o runtime libera espaço e apaga o histórico; com persistência em disco, o espaço só volta com uma política de retenção (ainda não disponível).";
     case "storage-inconsistent":
       return "O chat do runtime entrou em falha fechada por inconsistência. Reinicie o runtime.";
     case "generation-failed":
@@ -274,7 +275,7 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       // envio pendente, cuja chave não existe no runtime novo).
       this.#generation += 1;
       this.#pending.clear();
-      this.state = { ...initialChatState("local", "connecting"), notice: "O runtime foi reiniciado: o histórico anterior não existe mais (o chat fica só em memória)." };
+      this.state = { ...initialChatState("local", "connecting"), notice: "O runtime foi reiniciado: a tela foi recarregada. Sem persistência configurada, o histórico anterior não existe mais." };
     }
     if (health.startedAt !== null) this.#startedAt = health.startedAt;
     const availability = !health.online ? "offline" : health.startedAt === null ? "connecting" : !health.chatEnabled ? "disabled" : health.failClosed ? "offline" : "available";
