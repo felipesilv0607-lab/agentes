@@ -253,7 +253,7 @@ O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
 | Adversarial geral (S20) | A1 Média: guardas por regex contornáveis (`!false`, apelido, espalhamento; reproduzido); A2/A3/A4/A5 Baixas; nenhuma Crítica nem Alta; aprovação não reutilizável | A1–A3 **corrigidos** (guardas pela AST; os 3 ataques falham), A4 testado, A5 parcial (vírgula/aspas recusadas) |
 | Persistência | B1 Média (relógio que volta derrubava a inicialização); B2 (contrato contradiz a tabela); B3 (journal aberto em falha); B4 (ops em memória) | B1, B2 e B3 **corrigidos** com teste e mutação; B4 documentado |
 | Backend (E2E por HTTP) | Bug 1: cancelar a tarefa não encerrava a execução aguardando aprovação; Bug 2: 409 em vez de 404 para tarefa inexistente | Bug 1 **corrigido** (unidade + HTTP + mutação); Bug 2 **pendente** (muda o contrato da API) |
-| Frontend | F1–F10 (texto do 423 falso, regressão de estado no empate, cancelamento sem releitura, a11y) | F1–F9 **corrigidos** com testes; `revision` monotônica no contrato. F10 (jargão) e a releitura após reconexão do SSE (F4) estão pendentes |
+| Frontend | F1–F10 (texto do 423 falso, regressão de estado no empate, cancelamento sem releitura, a11y) | F1–F9 **corrigidos** com testes; `revision` monotônica no contrato; F4 (releitura após reconexão do SSE) **corrigido** em `254683c` (mutação: as duas pontas mortas). F10 (jargão) está pendente |
 | CI/CD | Proposta e patch do job opcional com Docker | `docs/propostas/ci-sandbox-docker.md` e `.patch` (**não aplicado**: G4) |
 | Governança | Recomendações para ADR 0005/0006/0007, G3, Z9, Z15, I29, Z22/SR-1 | Somente recomendações; **nada aceito** (seção 7) |
 | Documentação | Incoerências entre o plano, a matriz e as ADRs | Matriz atualizada (RQ-69, RQ-71, RQ-72, RQ-45); runbook novo (`docs/operacao-runbook.md`); o restante está listado como pendência abaixo |
@@ -277,7 +277,12 @@ O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
 - `npm audit`: 0 no runtime e 0 no dashboard;
 - secret-scan: árvore e histórico ok, 286 arquivos.
 
-**Evidência REMOTA:** ver o registro do push e da run logo abaixo. O CI não roda o Docker real, e o job que faria isso está só proposto.
+**Evidência REMOTA:**
+- `feat/block-5b` foi enviada sem force (`64a1a41..91d877f`, avanço rápido).
+- CI `51422248828` (`workflow_dispatch`) sobre `91d877f`: verify-and-build, scope-checker-tests, codeql, secret-scan-history e build-pages-artifact com sucesso; deploy pulado (só em main). Vale para `91d877f`.
+- O commit seguinte, `254683c` (F4), tem a evidência própria registrada no fim desta seção.
+- O CI não roda o Docker real; o job que faria isso está só proposto.
+- CI verde não é aprovação de segurança, e o CI da PR #4 não aprova a PR #3.
 
 #### Riscos pendentes (nenhum tratado como aprovado)
 
@@ -289,7 +294,7 @@ O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
 3. **Linux nativo não testado:** o job de CI está proposto, não aplicado.
 4. **TOCTOU do preparo:** junção em diretório intermediário. A entrada vem do operador, não do modelo.
 5. **Bug 2 do backend:** 409 em vez de 404.
-6. **Frontend:** F4 (releitura após reconexão) e F10 (jargão).
+6. **Frontend:** F10 (jargão e formatos de data).
 7. **Persistência:** B4 (`journal.ops` em memória). Execuções continuam em memória, porque a ADR 0007 não foi aceita.
 8. **Aprovador:** a sessão local `local-user` (SR-1 pendente).
 9. **Revisão humana das PRs #3 e #4:** pendente. CI verde da #4 não é aprovação da #3.
@@ -300,7 +305,7 @@ O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
   - a aplicação do patch de CI (G4);
   - as ADRs 0005, 0006 e 0007, a criptografia, a retenção, G3, Z9, I29 e SR-1;
   - a revisão humana das PRs #3 e #4.
-- **Técnico, independente de decisão:** Bug 2 (com mudança de contrato a confirmar), F4/F10 e B4.
+- **Técnico, independente de decisão:** Bug 2 (com mudança de contrato a confirmar), F10 e B4.
 
 ## 1. Onde o produto está
 
