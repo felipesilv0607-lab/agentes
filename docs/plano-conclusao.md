@@ -482,7 +482,7 @@ O usuário pediu para retomar o comando mestre, incorporar o Adendo 5 (§0.5) e 
 - **CI remoto não executado**: nada foi enviado.
 
 **Decisões do usuário (sem mudança de escopo):**
-- push de `feat/block-5b`, agora à frente de `origin` com 7 commits, e/ou da `feat/block-5b-pendencias`;
+- push de `feat/block-5b`, agora à frente de `origin` com 9 commits (`d314343`…`12c190d` e este registro), e/ou da `feat/block-5b-pendencias`;
 - contrato 404;
 - B4 C/D (retenção, ADR 0007);
 - emenda de isolamento e integração do lançador (agora com isolamento medido) à produção;
