@@ -1,6 +1,6 @@
 # Agente.s — Plano de conclusão e prontidão (2026-12-18)
 
-**Natureza:** documento de planejamento redigido pelo mesmo modelo que implementou o código. **Não é decisão, não aceita nenhuma ADR e não autoriza implementação.** As ADRs 0004, 0005 e 0006 continuam **propostas**. Cada etapa abaixo exige autorização humana própria (Z20).
+**Natureza:** documento de planejamento redigido pelo mesmo modelo que implementou o código. **Não é decisão, não aceita nenhuma ADR e não autoriza implementação.** As ADRs 0004, 0005 e 0006 continuam **propostas**. *(Atualização de 2026-12-23: a ADR 0004 rev. 2 foi ACEITA por Felipe, com a S20 atrás de portão próprio, fechado; ver §0.2. As ADRs 0005, 0006 e 0007 continuam propostas. O texto original desta frase é preservado como registro histórico.)* Cada etapa abaixo exige autorização humana própria (Z20).
 
 Legenda: **IMPLEMENTADO** (código existe), **TESTADO** (teste automatizado com evidência local), **VERIFICADO** (conferido por procedimento reproduzível), **DOCUMENTADO**, **PENDENTE**, **HIPÓTESE**, **BLOQUEADO** (depende de decisão ou de outra etapa), **NÃO EXECUTADO**. "Local" nunca significa CI remoto.
 
@@ -159,6 +159,148 @@ Continuam **pendentes de decisão humana** (não tratadas como aprovadas): ADRs 
 2. CI por `workflow_dispatch`.
 3. PR em rascunho do 5B para main (sem merge).
 4. Decisões humanas: proposta de isolamento, revisão humana da PR, ADRs 0005/0006/0007, criptografia, retenção, G3, Z9, Z15, I29 e SR-1.
+
+### 0.4 Adendo 4 (2026-12-23, tarde) — vulnerabilidade Alta corrigida por contêiner; S20 continua FECHADA
+
+**Estado inicial** (inspeção): `feat/block-5b` em `64a1a41`, igual ao remoto, árvore limpa; PR #4 (draft, `feat/block-5b` → `feat/block-5a`, empilhada) e PR #3 (draft, `feat/block-5a` → main, REVIEW_REQUIRED). Evidência REMOTA anterior: CI `51405018803` sobre `c9241b0`. Ela **não** vale para os commits abaixo.
+
+**S20:** continua fechada. Nenhum commit deste adendo abre o portão. A produção continua montando `S20_GATE`, `launcher: null`, `sandbox: null` e nenhum comando, e a aprovação responde 423. **O lançador em contêiner NÃO é montado pela produção**: o F5 mantém `sandbox/` inalcançável a partir dos pontos de entrada, e as guardas da AST proíbem importá-lo. Testes verdes não autorizam a execução real.
+
+**Commits** (`64a1a41..HEAD`, só locais até o push registrado abaixo):
+- `946986d` corrida close/exit;
+- `ec1cf7d` laço em contêiner;
+- `016ebe9` fronteira de E/S;
+- `eb1cbbd` relógio que volta (B1);
+- `2e0bdff` cancelar a tarefa encerra as execuções dela;
+- `15daed7` dashboard (F1–F9) e `revision` no contrato;
+- `9a24b87` mutantes sobreviventes;
+- `94f29fe` guardas da S20 pela AST;
+- `85376ea` journal fechado em falha (B3) e `stateAfterRestart` (B2);
+- `04e101b` endurecimento do contêiner (M1/M2 da revisão);
+- `26519a7` proposta do CI com Docker.
+
+#### Vulnerabilidade Alta — o processo do agente podia encerrar o runtime
+
+- **Mecanismo** (medido no Node 24.15, Windows 11): `process.kill(pid)` chama `uv_kill`, que faz `OpenProcess(PROCESS_TERMINATE)` e depois `TerminateProcess`. Funciona porque o filho roda com o **mesmo token de usuário**, e a DACL padrão dos processos da conta dá esse acesso ao dono.
+  - **Não é** herança de handle nem o pipe.
+  - Um Job Object limita os processos do job, mas não impede abrir processos de fora dele.
+  - O `--permission` do Node não cobre sinais nem rede.
+  - Conclusão: não existe correção honesta dentro do Node. A garantia precisa vir de fora.
+- **Reprodução controlada:** `test/fixtures/killHarness.ts` monta um "runtime" descartável. O laço (`loopKillParent.ts`) executa `process.kill(process.ppid, "SIGKILL")`.
+  - Com o processo local, o runtime morre e `runtime-vivo` não aparece.
+  - Em contêiner, o runtime sobrevive (status 0) e o laço conclui.
+- **Correção real:** `sandbox/loopContainer.ts`, com um contêiner por execução:
+  - rede e processos: `--network none`, namespaces de PID e IPC próprios;
+  - privilégios: `--cap-drop ALL`, `no-new-privileges`, uid 10001;
+  - sistema de arquivos: raiz só leitura, e o único mount é uma cópia somente leitura dos módulos do laço (sem repositório, socket, perfil ou segredos);
+  - limites: 32 pids, 256 MiB sem swap, 1 CPU, 256 descritores, `core=0`;
+  - motor: `--pull never`, `--no-healthcheck`, `--log-driver none`, hostname opaco, nenhuma variável do host;
+  - dentro do contêiner, o Node roda com `--permission`, que lê só `/loop`.
+- **Ciclo de vida:**
+  - `docker create` devolve o id, e só então vem `start --attach`;
+  - `kill` vai direcionado ao id e é repetido;
+  - o fim só é informado depois de o motor confirmar que o contêiner não existe. Sem confirmação, o fim nunca é informado e o Coordinator fecha como `stop-unconfirmed`;
+  - teto de vida fora do Node: o PID 1 é um `sh` supervisor que mata o laço com SIGKILL no teto (orçamento Z23 + 2 min).
+- **Medido:** o `timeout` do BusyBox **não** serve, porque o vigia é um processo comum e o laço o mata. O PID 1 não recebe sinais do próprio namespace, e matar os `sleep` da contagem só antecipa o teto.
+- **Comparação das alternativas** (Adendo 4 §3; análise da revisão de Docker, feita por IA):
+
+| Alternativa | Avaliação |
+| --- | --- |
+| Processo local com Node `--permission` | **Insuficiente:** mesmo token do usuário; não cobre sinais nem rede. Continua bloqueado (`isolation-unavailable`). |
+| Contêiner sem rede | Namespaces medidos, sem capabilities, seccomp e fim confirmado pelo motor. A base confiável inclui o motor, o kernel WSL2 compartilhado e o 9p de `C:\`. |
+| Conta Windows restrita | Fronteira nativa do SO, mas exige criar uma conta, configurar o firewall por conta (WFP) e um Job Object/serviço. É mudança global sensível, difícil de testar no CI. |
+| **Híbrida: contêiner + `--permission` dentro (ESCOLHIDA)** | Defesa em profundidade: o `--permission` cobre o que o contêiner deixa ver (o mountinfo mostra o caminho do host). Os dois limites são testados separadamente. |
+
+- **Registro arquitetural:** isto é uma **proposta de emenda** à ADR 0004 (R9) e à ADR 0006: o laço roda no motor de contêiner, e não como processo local. Está implementada e testada em ambiente controlado, mas **não foi aceita**: depende de decisão humana, assim como a imagem do laço (Z15). Não substitui a revisão humana.
+
+#### Isolamento demonstrado (Docker Desktop 29.9.2 / WSL2; `loopContainer.docker.ts` 8/8)
+
+- **Rede:** usa um controle POSITIVO, em que um contêiner com rede alcança o servidor de teste do host. Já o laço falha em TCP para os mesmos alvos e em DNS, e só vê a interface `lo`.
+- **Sinais:** o pid do processo de teste dá `ESRCH`; o laço só enxerga pids do próprio namespace.
+- **Disco e descendentes:** `/etc`, `/proc/self/mountinfo`, `/proc/1`, `/tmp` e `/loop`, além de spawn e worker, dão `ERR_ACCESS_DENIED`.
+- **Identidade:** nenhum marcador do host (conta, home, hostname) aparece em argv, cwd, env ou hostname; o uid é 10001.
+- **Cancelamento:** o contêiner é removido antes de o fim ser informado. Kill repetido é idempotente. Kill imediato, durante a criação, repetido 3×, não deixa sobra, também conferido 5 s depois.
+- **Teto de vida:** encerra um laço parado e um adversário que tenta matar todo pid visível.
+- **Ponta a ponta:** o Coordinator, com o portão aberto **só no teste**, completa uma execução com esse lançador.
+- **Não garantido:**
+  - o kernel da VM é compartilhado, e um exploit de kernel ou runc chega à VM e ao 9p de `C:\`;
+  - não há AppArmor nem userns-remap: o uid 10001 é o mesmo na VM;
+  - o digest garante o conteúdo da imagem, não a segurança dela;
+  - não foi reproduzido em Linux nativo; o CI com Docker é proposto, não aplicado.
+
+#### Corrida close/exit (§4)
+
+Resolvida **por construção**: `wireLoopChild` termina o canal SOMENTE no `close`, exatamente uma vez. O `exit` arma um prazo de esvaziamento (`EXIT_DRAIN_MS`); se o `close` não vier, o fim é forçado. `error` só encerra quando não há pid (falha de spawn); um erro de kill com o processo vivo deixou de parecer fim (bug novo, corrigido).
+
+Os testes são determinísticos, com filho falso e relógio simulado, em `loopChannel.test.ts`. Cobrem:
+- exit antes de close e close antes de exit;
+- close ausente e exit ausente;
+- erro com o processo vivo;
+- linha parcial e o limite exato (L3);
+- pedaços multibyte divididos no meio da linha;
+- kill e send depois do fim;
+- fim duplo.
+
+O mutante `close`→`exit`, que sobrevivia no Adendo 3, agora morre.
+
+#### Revisões independentes (subagentes; são IA, NÃO revisão humana nem aprovação)
+
+| Revisão | Achados | Destino |
+| --- | --- | --- |
+| Processos (adversarial, Docker) | M1 Média: contêiner criado depois do fim informado (reproduzido 3/3); M2 Média: contêiner sobrevivia à morte do runtime; B1/B2/B3 Baixas | M1, M2 e B1 **corrigidos** com teste em Docker real; B2 (TOCTOU do preparo, entrada do operador) e B3 (isolamento declarado estático) **documentados** como residuais |
+| Docker e endurecimento | Média: sem `--pull never`; Baixas: mountinfo revela o caminho do host (comentário falso), `core=0`, preparo em `%TEMP%`, sem userns-remap/AppArmor | Flags aplicadas, comentário corrigido e teste de mountinfo. userns-remap/ECI e seccomp próprio exigem **decisão humana** (configuração global) |
+| Testes e mutação | 29 mutantes, 13 sobreviventes; D3 (falha de conexão vira remoção confirmada) é lacuna de segurança | D3, D4, D5, D7, D8, C5, C6, C8 e L3 agora **morrem** com testes novos; equivalentes: C9, L1, L4, L5 (D2 quase equivalente) |
+| Adversarial geral (S20) | A1 Média: guardas por regex contornáveis (`!false`, apelido, espalhamento; reproduzido); A2/A3/A4/A5 Baixas; nenhuma Crítica nem Alta; aprovação não reutilizável | A1–A3 **corrigidos** (guardas pela AST; os 3 ataques falham), A4 testado, A5 parcial (vírgula/aspas recusadas) |
+| Persistência | B1 Média (relógio que volta derrubava a inicialização); B2 (contrato contradiz a tabela); B3 (journal aberto em falha); B4 (ops em memória) | B1, B2 e B3 **corrigidos** com teste e mutação; B4 documentado |
+| Backend (E2E por HTTP) | Bug 1: cancelar a tarefa não encerrava a execução aguardando aprovação; Bug 2: 409 em vez de 404 para tarefa inexistente | Bug 1 **corrigido** (unidade + HTTP + mutação); Bug 2 **pendente** (muda o contrato da API) |
+| Frontend | F1–F10 (texto do 423 falso, regressão de estado no empate, cancelamento sem releitura, a11y) | F1–F9 **corrigidos** com testes; `revision` monotônica no contrato. F10 (jargão) e a releitura após reconexão do SSE (F4) estão pendentes |
+| CI/CD | Proposta e patch do job opcional com Docker | `docs/propostas/ci-sandbox-docker.md` e `.patch` (**não aplicado**: G4) |
+| Governança | Recomendações para ADR 0005/0006/0007, G3, Z9, Z15, I29, Z22/SR-1 | Somente recomendações; **nada aceito** (seção 7) |
+| Documentação | Incoerências entre o plano, a matriz e as ADRs | Matriz atualizada (RQ-69, RQ-71, RQ-72, RQ-45); runbook novo (`docs/operacao-runbook.md`); o restante está listado como pendência abaixo |
+
+**Mutação deste adendo:**
+- **Mortos:**
+  - fora do Docker: exit em vez de close; error sempre encerra; sem fim forçado; tarefa cancelada ignorada; relógio sem limite; D3, D4, D5, D7, D8; C5, C6, C8; L3; B3; os três ataques A1/A2;
+  - em Docker real: sem `--network none` (6 falhas) e supervisor sem SIGKILL.
+- **Equivalentes:**
+  - "kill durante o create ignorado": a checagem depois do start para e confirma o mesmo contêiner;
+  - uma das duas guardas `exited` do canal;
+  - C9, L1, L4 e L5.
+
+**Evidência local** (Windows 11, Node 24.15, Docker Desktop 29.9.2, sobre `26519a7`; separada da remota):
+- runtime: 339 testes, 338 passando, 1 pulado e 0 falhas; typecheck com 0 erros;
+- `test:sandbox` (Docker real, `sandbox.docker.ts` + `loopContainer.docker.ts`): **26/26**; 0 contêineres `agentes.sandbox=1` sobrando; 0 diretórios de preparo sobrando;
+- scripts: 245 testes, 243 passando e 2 pulados (links simbólicos no Windows);
+- dashboard: 85/85; typecheck e typecheck:test com 0 erros; lint (`--max-warnings 0`) rc 0; build rc 0;
+- `check-bundle` demo e published: ok, 5 arquivos cada;
+- contrato: tsc com 0 erros; adaptadores: os 10 idênticos;
+- `npm audit`: 0 no runtime e 0 no dashboard;
+- secret-scan: árvore e histórico ok, 286 arquivos.
+
+**Evidência REMOTA:** ver o registro do push e da run logo abaixo. O CI não roda o Docker real, e o job que faria isso está só proposto.
+
+#### Riscos pendentes (nenhum tratado como aprovado)
+
+1. **A emenda de isolamento não foi aceita.** O lançador em contêiner existe só em testes. Antes de abrir a S20, o isolamento declarado precisa vir de uma sondagem do ambiente (B3 da revisão de processos), não de uma constante.
+2. **Base confiável do Docker Desktop:**
+   - o kernel é compartilhado e o 9p dá acesso a todo `C:\`;
+   - não há AppArmor nem userns-remap;
+   - mitigações adicionais (seccomp próprio, ECI) dependem de decisão humana.
+3. **Linux nativo não testado:** o job de CI está proposto, não aplicado.
+4. **TOCTOU do preparo:** junção em diretório intermediário. A entrada vem do operador, não do modelo.
+5. **Bug 2 do backend:** 409 em vez de 404.
+6. **Frontend:** F4 (releitura após reconexão) e F10 (jargão).
+7. **Persistência:** B4 (`journal.ops` em memória). Execuções continuam em memória, porque a ADR 0007 não foi aceita.
+8. **Aprovador:** a sessão local `local-user` (SR-1 pendente).
+9. **Revisão humana das PRs #3 e #4:** pendente. CI verde da #4 não é aprovação da #3.
+
+**Próximo passo exato:**
+- **Para a pessoa responsável:** decidir sobre
+  - a emenda de isolamento (contêiner híbrido) e a imagem do laço (Z15);
+  - a aplicação do patch de CI (G4);
+  - as ADRs 0005, 0006 e 0007, a criptografia, a retenção, G3, Z9, I29 e SR-1;
+  - a revisão humana das PRs #3 e #4.
+- **Técnico, independente de decisão:** Bug 2 (com mudança de contrato a confirmar), F4/F10 e B4.
 
 ## 1. Onde o produto está
 
