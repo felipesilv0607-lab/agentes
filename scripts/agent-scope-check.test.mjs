@@ -404,10 +404,12 @@ test("integração F1: alteração em arquivos de governança é violação mesm
   writeIn(repo.dir, "apps/dashboard/src/types/agent.ts", "// alterado\n");
   writeIn(repo.dir, "standards/AI-AGENT-POLICY.md", "politica alterada\n");
   writeIn(repo.dir, ".codex/agents/novo.toml", 'name = "x"\n');
-  writeIn(repo.dir, "apps/runtime/src/x.ts", "alteração legítima do developer\n");
+  // 2026-12-23 (achado 1): `apps/runtime/src/**` passou a ser governança; a alteração legítima do developer fica no dashboard.
+  writeIn(repo.dir, "apps/runtime/src/x.ts", "código novo no processo dos tokens\n");
+  writeIn(repo.dir, "apps/dashboard/src/components/x.ts", "alteração legítima do developer\n");
   const r = await check(repo, "developer", snap);
   assert.equal(r.code, EXIT_VIOLATION, r.text);
-  assert.deepEqual(paths(r), [".codex/agents/novo.toml", "apps/dashboard/src/types/agent.ts", "standards/AI-AGENT-POLICY.md"]);
+  assert.deepEqual(paths(r), [".codex/agents/novo.toml", "apps/dashboard/src/types/agent.ts", "apps/runtime/src/x.ts", "standards/AI-AGENT-POLICY.md"]);
 });
 
 test("integração N1: git replace do verificador e do catálogo não engana o check nem executa código", async (t) => {
@@ -934,4 +936,11 @@ test("G4 (integração): devops altera workflow → código 1; snapshot com conc
   // Piso fixo: mesmo com a lista do commit-base vazia, .github/** continua restrito.
   const floor = checkScope({ agent: agentById("devops-engineer"), changes: changes(".github/workflows/x.yml"), protectedPaths: LISTS.protectedPaths, restrictedPaths: [] });
   assert.match(floor.violations[0].reason, /caminho restrito sem concessão consumida/);
+});
+
+test("2026-12-23 (achado 2): nomes curtos 8.3, ':', dispositivos, ponto/espaço final e invisíveis são caminhos inseguros", () => {
+  for (const p of ["docs/ARCHIT~1/adr-0099.md", "apps/runtime/src/PERMIS~1/engine.ts", "docs/a.md:x", "docs/nul.txt", "docs/a.", "docs/a ", "docs/-x", "docs/a*b", "docs/\u202ex.md", "docs/a\u00a0b.md"]) {
+    assert.notEqual(unsafePathReason(p), null, JSON.stringify(p));
+  }
+  for (const p of ["docs/a~b.md", "docs/ação.md", "docs/a b.md", "docs/a-b.md"]) assert.equal(unsafePathReason(p), null, p);
 });

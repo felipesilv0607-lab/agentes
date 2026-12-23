@@ -19,7 +19,7 @@ import * as changesetModule from "../src/workspace/changeset.ts";
 import { collectChangesetFromTar, validateChangeset } from "../src/workspace/changeset.ts";
 // Coleta do workspace no HOST só existe como auxiliar de teste (V-I10): a produção coleta pelo tar.
 import { collectChangesetFromHostForTests as collectChangeset } from "./sandboxHostCollector.ts";
-import { GitTreeError, listTree, resolveCommit } from "../src/workspace/gitTree.ts";
+import { GitTreeError, listTree, resolveCommit, resolveGitBinary } from "../src/workspace/gitTree.ts";
 import { createWorkspace, exportWorkspaceArchive, removeTree, sha256Hex, WorkspaceError } from "../src/workspace/workspaceManager.ts";
 import type { Workspace } from "../src/workspace/workspaceManager.ts";
 
@@ -184,15 +184,21 @@ test("changeset: sem alteração não há mudanças; alterações legítimas do 
   const ws = create(fx);
   const empty = collectChangeset(ws);
   assert.deepEqual([empty.changes, empty.violations], [[], []]);
-  writeFileSync(path.join(ws.dir, "apps/runtime/src/x.ts"), "export const x = 2;\n");
+  // 2026-12-23 (achado 1): `apps/runtime/src/**` é governança; a modificação legítima passa a ser em `docs/`.
+  writeFileSync(path.join(ws.dir, "docs/a.md"), "alterado\n");
   writeFileSync(path.join(ws.dir, "docs/novo.md"), "novo\n");
   unlinkSync(path.join(ws.dir, "README.md"));
   const changeset = collectChangeset(ws);
   assert.deepEqual(changeset.violations, []);
   assert.deepEqual(changeset.changes.map((change) => [change.path, change.op]), [
-    ["README.md", "deleted"], ["apps/runtime/src/x.ts", "modified"], ["docs/novo.md", "added"],
+    ["README.md", "deleted"], ["docs/a.md", "modified"], ["docs/novo.md", "added"],
   ]);
   assert.deepEqual(validateChangeset(changeset, isolated), { ok: true, violations: [] });
+  // O mesmo changeset com alteração em `apps/runtime/src/` é recusado.
+  writeFileSync(path.join(ws.dir, "apps/runtime/src/x.ts"), "export const x = 2;\n");
+  const governed = validateChangeset(collectChangeset(ws), isolated);
+  assert.equal(governed.ok, false);
+  assert.ok(governed.violations.some((v) => v.path === "apps/runtime/src/x.ts"), JSON.stringify(governed.violations));
 });
 
 test("changeset: governança, caminho restrito, fora do escopo, caixa e papel somente leitura são recusados", (t) => {
@@ -362,4 +368,27 @@ test("V-I10: produção coleta só pelo tar; a coleta do host é exclusiva de te
   const changesetSource = readFileSync(path.join(srcRoot, "workspace", "changeset.ts"), "utf8");
   assert.doesNotMatch(changesetSource, /from\s+["']node:fs["']/);
   assert.doesNotMatch(changesetSource, /export\s+function\s+collectChangeset\b(?!FromTar)/);
+});
+
+test("RV-B-I2: o git é resolvido só em diretório absoluto do PATH; entrada relativa ou vazia é ignorada", (t) => {
+  const name = process.platform === "win32" ? "git.exe" : "git";
+  const sep = process.platform === "win32" ? ";" : ":";
+  const cwd = process.cwd();
+  const dir = mkdtempSync(path.join(tmpdir(), "agentes-git-"));
+  t.after(() => {
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(dir, name), "");
+  process.chdir(dir);
+  // Um git plantado no diretório atual não é achado por entradas relativas.
+  assert.equal(resolveGitBinary(["", ".", "./", "bin"].join(sep)), null);
+  assert.equal(resolveGitBinary(""), null);
+  // Diretório absoluto: caminho absoluto devolvido.
+  const found = resolveGitBinary(["relativo", dir].join(sep));
+  assert.equal(found, path.join(dir, name));
+  assert.ok(found !== null && path.isAbsolute(found));
+  // O processo real encontra um git absoluto (o CI e a máquina local têm git).
+  const real = resolveGitBinary();
+  assert.ok(real !== null && path.isAbsolute(real));
 });

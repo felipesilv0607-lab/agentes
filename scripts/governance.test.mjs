@@ -17,8 +17,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CATALOG_PATH, CHECKER_PATH, GOVERNANCE_FILE, PROTECTED_PATHS, ScopeCheckError, checkScope, effectiveProtectedPaths, globToRegExp, parseGovernanceSource } from "./agent-scope-check.mjs";
-import { compileScope as engineCompileScope } from "../apps/runtime/src/permissions/paths.ts";
+import { CATALOG_PATH, CHECKER_PATH, GOVERNANCE_FILE, PROTECTED_PATHS, ScopeCheckError, checkScope, effectiveProtectedPaths, globToRegExp, parseGovernanceSource, unsafePathReason as checkerUnsafe } from "./agent-scope-check.mjs";
+import { compileScope as engineCompileScope, unsafePathReason as engineUnsafe } from "../apps/runtime/src/permissions/paths.ts";
 import * as governance from "../packages/agent-catalog/src/governance.ts";
 import { createPermissionEngine, GOVERNANCE_GLOBS, READ_DENY_GLOBS, RESTRICTED_WRITE_GLOBS } from "../apps/runtime/src/permissions/engine.ts";
 import { loadRuntimeCatalog } from "../apps/runtime/src/catalog.ts";
@@ -206,4 +206,22 @@ test("G8: **/.lfsconfig e **/.husky/** são governança, com o mesmo resultado n
   }
   const violations = checkScope({ agent: loadRuntimeCatalog(ROOT).agents.find((a) => a.id === "developer"), changes: [{ path: "docs/.husky/x", source: "árvore de trabalho" }], protectedPaths: checkerGlobs, restrictedPaths: [...RESTRICTED_WRITE_GLOBS] }).violations;
   assert.match(violations[0].reason, /governança/);
+});
+
+test("2026-12-23 (achado 2): verificador e motor recusam os mesmos caminhos (nomes curtos ~N, ':', reservados, ponto/espaço final, invisíveis)", () => {
+  const corpus = [
+    "docs/ARCHIT~1/adr-0099.md", "apps/runtime/src/PERMIS~1/engine.ts", "apps/runtime/src/WORKSP~1/gitTree.ts", "GIT~1/config", "x~9.md",
+    "docs/a.md:stream", "docs/a.md::$DATA", "docs/nul", "docs/CON.txt", "docs/com1", "docs/lpt¹.md", "docs/conin$",
+    "docs/a.", "docs/a ", "docs./x.md", "docs/-rf", "docs/a*b.md", "docs/a?.md", "docs/a|b", "docs/\"a\"",
+    "docs/\u202eevil.md", "docs/a\u200b.md", "docs/a\u00a0b.md", "docs/a\u3000b.md", "docs/\ud800.md", "docs/a\u0085b.md", "a".repeat(1025),
+    "../x", "/abs", "C:/x", "a\\b", "a//b", "./a", ".git/config", ".GIT/x",
+    "README.md", "docs/architecture/adr-0001-runtime-proprio.md", "apps/runtime/src/state/agentState.ts", "docs/a~b.md", "docs/ação.md", "docs/a b.md", "docs/a-b.md", ".github/workflows/deploy.yml",
+  ];
+  for (const p of corpus) {
+    assert.equal(checkerUnsafe(p) === null, engineUnsafe(p) === null, `divergência em ${JSON.stringify(p)}: verificador=${checkerUnsafe(p)} motor=${engineUnsafe(p)}`);
+  }
+  // Os nomes curtos reais do repositório são recusados pelos dois.
+  for (const p of corpus.slice(0, 3)) assert.notEqual(checkerUnsafe(p), null, p);
+  // Nenhum arquivo rastreado hoje é recusado pelas regras novas.
+  assert.equal(checkerUnsafe("apps/dashboard/src/App.tsx"), null);
 });

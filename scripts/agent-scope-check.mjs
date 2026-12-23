@@ -254,8 +254,25 @@ export function unsafePathReason(repoPath) {
   const segments = repoPath.split("/");
   if (segments.some((segment) => segment === "..")) return "path traversal (..)";
   if (segments.some((segment) => segment === "" || segment === ".")) return "segmento de caminho vazio ou '.'";
+  // 2026-12-23 (auditoria adversarial, achado 2, Média): as regras abaixo replicam as do motor
+  // (`apps/runtime/src/permissions/paths.ts`). Sem elas, `docs/ARCHIT~1/x.md` (nome curto 8.3 de
+  // `docs/architecture`) passava no verificador, e `git reset --hard` sobrescrevia o arquivo
+  // governado no Windows. Equivalência conferida em `scripts/governance.test.mjs`.
+  if (repoPath.length > 1024) return "caminho longo demais";
+  if (/[\uD800-\uDFFF]/u.test(repoPath)) return "caminho com surrogate UTF-16 isolado";
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|[^\P{Zs} ]/u.test(repoPath)) return "caminho com caractere invisível de formatação (bidi/Cf)";
+  if (/[*?<>|"]/.test(repoPath)) return "caminho com curinga ou caractere reservado do Windows";
+  if (repoPath.includes(":")) return "caminho com ':' (fluxo alternativo ou unidade)";
+  for (const segment of segments) {
+    if (segment.startsWith("-")) return "segmento iniciado por '-'";
+    if (/[. ]$/.test(segment)) return "segmento terminado em ponto ou espaço (alias no Windows)";
+    if (/~\d/.test(segment)) return "nome curto do Windows (~N)";
+    if (WINDOWS_RESERVED.test(segment)) return "nome de dispositivo reservado do Windows";
+  }
   return null;
 }
+
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\..*)?$/i;
 
 /** Interpreta `git diff --name-status -z`. Falha diante de qualquer formato inesperado. */
 export function parseNameStatusZ(output, source) {

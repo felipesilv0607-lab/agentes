@@ -100,7 +100,13 @@ test("escopos dos papéis restritos (com isolamento ativo)", () => {
     ["documentation-engineer", "AGENTS.md", false],
     // developer/coordinator: lista explícita (ADR 0005, G3); superfícies sensíveis são governança.
     ["developer", "apps/runtime/src/http/server.ts", false],
-    ["developer", "apps/runtime/src/version.ts", true],
+    // 2026-12-23 (auditoria adversarial, achado 1): todo `apps/runtime/src/**` é governança;
+    // `state/**` e `version.ts` rodavam no processo dos tokens sem proteção.
+    ["developer", "apps/runtime/src/version.ts", false],
+    ["developer", "apps/runtime/src/state/agentState.ts", false],
+    ["coordinator", "apps/runtime/src/state/agentState.ts", false],
+    ["developer", "apps/runtime/src/novo/modulo.ts", false],
+    ["developer", "apps/dashboard/src/components/Novo.tsx", true],
     ["developer", "apps/runtime/test/novo.test.ts", true],
     ["developer", "apps/dashboard/src/App.tsx", true],
     ["developer", "packages/orchestrator/src/intent.ts", false],
@@ -187,7 +193,9 @@ test("RV-A-L4: exclusão '!' do writeScope vale em qualquer caixa (lado restriti
 });
 
 test("leitura de segredos e dependências é negada; leitura comum é permitida", () => {
-  for (const p of [".env", "apps/runtime/.env.local", "certs/server.pem", "a/b.key", "home/.npmrc", "apps/dashboard/node_modules/x/index.js", "config/credentials.json"]) {
+  // RV-A-L1 (2026-12-23): credenciais de ferramentas que faltavam na lista.
+  const rvAL1 = ["keys/server.ppk", ".pypirc", "ops/.htpasswd", "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "home/.config/gh/hosts.yml", ".vault-token", ".yarnrc", "apps/x/.yarnrc.yml", ".envrc", "home/.dockercfg", "KEYS/SERVER.PPK"];
+  for (const p of [".env", "apps/runtime/.env.local", "certs/server.pem", "a/b.key", "home/.npmrc", "apps/dashboard/node_modules/x/index.js", "config/credentials.json", ...rvAL1]) {
     assert.equal(production.evaluate("code-reviewer", { kind: "read", path: p }).rule, "secret-path", p);
   }
   for (const p of ["README.md", "apps/dashboard/src/App.tsx", "packages/agent-catalog/agents.json", ".github/workflows/deploy.yml"]) {
