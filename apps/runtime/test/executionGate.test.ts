@@ -65,7 +65,7 @@ test("S20/Z15: a montagem do runtime usa S20_GATE, sem lançador, sem sandbox e 
 // ---------------------------------------------------------------------------
 
 /** Lançadores reais e a declaração de isolamento: nunca importados por código de produção. */
-const LAUNCHERS = new Set(["createProcessLauncher", "createContainerLauncher", "CONTAINER_LAUNCHER_ISOLATION", "probeLoopIsolation"]);
+const LAUNCHERS = new Set(["createProcessLauncher", "createContainerLauncher", "CONTAINER_LAUNCHER_ISOLATION", "probeLoopIsolation", "sweepContainers"]);
 const DEFINERS = new Set(["apps/runtime/src/execution/loopProcess.ts", "apps/runtime/src/sandbox/loopContainer.ts"]);
 
 function walk(node: TsNode, visit: (node: TsNode) => void): void {
@@ -133,4 +133,80 @@ test("S20 (AST): a montagem do Coordinator é um objeto literal sem espalhamento
     if (ts.isImportSpecifier(node) && node.name.getText(source) === "S20_GATE") imports.push(`${node.propertyName?.getText(source) ?? "S20_GATE"}@${(node.parent.parent.parent.moduleSpecifier as import("../../dashboard/node_modules/typescript/lib/typescript.js").StringLiteral).text}`);
   });
   assert.deepEqual(imports, ["S20_GATE@./execution/gate.ts"]);
+});
+
+// ---------------------------------------------------------------------------
+// Revisão cruzada (IA, 2026-12-23 noite, M2): chaves entre aspas, computadas com literal, acessores
+// e métodos escapavam das guardas; e só app.ts era conferido como montagem do Coordinator.
+// ---------------------------------------------------------------------------
+
+type Node = import("../../dashboard/node_modules/typescript/lib/typescript.js").Node;
+
+/** Nome resolvido de um membro de objeto/classe: identificador, literal ou computado com literal. */
+function memberName(node: Node): string | null {
+  const name = (node as { name?: Node }).name;
+  if (name === undefined) return null;
+  if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) return name.text;
+  if (ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name) || ts.isNumericLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) {
+    const expr = name.expression;
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+    return "<computado>";
+  }
+  return null;
+}
+
+type SourceFile = import("../../dashboard/node_modules/typescript/lib/typescript.js").SourceFile;
+const GUARDED = new Set(["realExecution", "s20Stage"]);
+
+/** Detector ÚNICO (usado no src e no controle positivo): campos do portão só como literal fechado. */
+function scanGateMembers(source: SourceFile, rel: string): string[] {
+  const offenders: string[] = [];
+  walk(source, (node) => {
+    const isMember = ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+    if (!isMember) return;
+    const name = memberName(node);
+    if (name === "<computado>" && node.parent !== undefined && ts.isObjectLiteralExpression(node.parent)) {
+      // Chave computada não literal ao lado de um campo do portão: não dá para provar o nome.
+      if (node.parent.properties.some((property) => GUARDED.has(memberName(property) ?? ""))) offenders.push(`${rel}: chave computada junto do portão`);
+    }
+    if (name === null || !GUARDED.has(name)) return;
+    if (!ts.isPropertyAssignment(node)) {
+      offenders.push(`${rel}: ${name} como acessor/método/abreviação`);
+      return;
+    }
+    const init = ts.isAsExpression(node.initializer) ? node.initializer.expression : node.initializer;
+    const ok = name === "realExecution" ? init.kind === ts.SyntaxKind.FalseKeyword : ts.isStringLiteral(init) && init.text === "closed";
+    if (!ok) offenders.push(`${rel}: ${name} = ${node.initializer.getText(source)}`);
+  });
+  return offenders;
+}
+
+test("S20 (AST, M2): em TODO o src, campos do portão só com literal fechado (nome resolvido; sem acessor, método nem chave computada); Coordinator só montado em app.ts", () => {
+  const offenders: string[] = [];
+  for (const file of sources(SRC)) {
+    const rel = path.relative(DEFAULT_REPO_ROOT, file).split(path.sep).join("/");
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    offenders.push(...scanGateMembers(source, rel));
+    if (rel === "apps/runtime/src/app.ts" || rel === "apps/runtime/src/execution/coordinator.ts") continue;
+    walk(source, (node) => {
+      if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && (node.propertyName ?? node.name).getText(source) === "createExecutionCoordinator") offenders.push(`${rel}: importa createExecutionCoordinator`);
+      if (ts.isImportDeclaration(node) && node.importClause?.namedBindings !== undefined && ts.isNamespaceImport(node.importClause.namedBindings) && /execution\/coordinator/.test((node.moduleSpecifier as import("../../dashboard/node_modules/typescript/lib/typescript.js").StringLiteral).text)) offenders.push(`${rel}: import * do Coordinator`);
+    });
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test("S20 (AST, M2): o MESMO detector pega as formas de contorno apontadas na revisão (controle positivo) e aceita o literal fechado", () => {
+  const bypasses = [
+    `const g = { ["s20Stage"]: "write", realExecution: false };`,
+    `const g = { "realExecution": true };`,
+    `const g = { realExecution: false, get s20Stage() { return "write"; } };`,
+    "const g = { realExecution: false, [`s20Stage`]: `write` };",
+    `const k = "s20Stage"; const g = { realExecution: false, [k]: "write" };`,
+    `const g = { realExecution: !false, s20Stage: "closed" };`,
+  ];
+  for (const text of bypasses) assert.notDeepEqual(scanGateMembers(ts.createSourceFile("p.ts", text, ts.ScriptTarget.Latest, true), "p.ts"), [], text);
+  const closed = `const g = Object.freeze({ realExecution: false as const, s20Stage: "closed" as const });`;
+  assert.deepEqual(scanGateMembers(ts.createSourceFile("p.ts", closed, ts.ScriptTarget.Latest, true), "p.ts"), []);
 });

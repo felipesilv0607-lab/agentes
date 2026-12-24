@@ -159,10 +159,17 @@ type DockerCall = typeof dockerCall;
  * "ainda não criado", não "removido". Leitura que falha ou com saída inesperada nunca confirma.
  */
 export async function sweepContainers(filters: readonly string[], call: DockerCall = dockerCall, timeoutMs = CONFIRM_TIMEOUT_MS, quietMs = 2_000, pauseMs = 250): Promise<boolean> {
+  // Revisão cruzada (M1): nunca uma varredura ampla. Só com o rótulo DESTA instância ou com o nome
+  // EXATO de uma sondagem; filtro vazio ou alheio removeria contêineres de outras instâncias.
+  const ownInstance = filters.includes(`label=${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`);
+  const exactProbe = filters.length === 1 && /^name=\^agentes-loop-probe-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$$/.test(filters[0] ?? "");
+  if (!ownInstance && !exactProbe) throw new LoopLaunchError("varredura de contêineres sem escopo desta instância");
   const deadline = Date.now() + timeoutMs;
   let emptySince: number | null = null;
   while (Date.now() < deadline) {
-    const listed = await call(["ps", "--all", "--quiet", "--no-trunc", ...filters.flatMap((filter) => ["--filter", filter])], timeoutMs);
+    // L4: cada chamada usa no máximo o tempo que resta (o motor travado não estica a varredura).
+    const left = (): number => Math.max(1, deadline - Date.now());
+    const listed = await call(["ps", "--all", "--quiet", "--no-trunc", ...filters.flatMap((filter) => ["--filter", filter])], left());
     const lines = listed.stdout.split(/\r?\n/).filter((line) => line !== "");
     if (listed.status !== 0 || listed.timedOut || !lines.every((line) => /^[0-9a-f]{64}$/.test(line))) {
       emptySince = null;
@@ -171,7 +178,7 @@ export async function sweepContainers(filters: readonly string[], call: DockerCa
       if (Date.now() - emptySince >= quietMs) return true;
     } else {
       emptySince = null;
-      for (const id of lines) await call(["rm", "--force", id], timeoutMs);
+      for (const id of lines) await call(["rm", "--force", id], left());
     }
     await new Promise((resolve) => setTimeout(resolve, pauseMs));
   }
@@ -183,7 +190,9 @@ export async function probeLoopIsolation(image: string): Promise<LoopIsolation> 
   const name = `agentes-loop-probe-${randomUUID()}`;
   if (/[",]/.test(tmpdir())) return NOT_ISOLATED;
   // Sobras de uma sondagem anterior DESTA instância (só o rótulo desta instância; nunca de outra).
-  await sweepContainers(["label=agentes.role=loop-probe", `label=${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`], dockerCall, CONFIRM_TIMEOUT_MS, 0);
+  // L3: só sondagens PARADAS (created/exited; o Docker faz OU entre valores de status e E entre chaves):
+  // uma sondagem concorrente em andamento neste processo não é derrubada.
+  await sweepContainers(["label=agentes.role=loop-probe", `label=${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`, "status=created", "status=exited"], dockerCall, CONFIRM_TIMEOUT_MS, 0);
   const dir = stageLoopModules(path.dirname(fileURLToPath(import.meta.url)), [], tmpdir());
   const result = await dockerCall([
     "run", "--rm", "--pull", "never",

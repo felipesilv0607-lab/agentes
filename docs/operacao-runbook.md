@@ -44,7 +44,7 @@ Fonte das variáveis: os cabeçalhos de `apps/runtime/src/config.ts`, `apps/runt
 | 503 `intervention-required` | Uma parada **não foi confirmada** (`stop-unconfirmed` ou `sandbox-stop-unconfirmed`). O processo do laço ou um contêiner podem estar vivos. | Seção 3. Depois, reinicie o runtime. |
 | 503 `runtime-closing` | O runtime está encerrando. | Aguarde e inicie de novo. |
 | 409 `binding-changed` / `task-not-planned` | O plano ou os parâmetros mudaram desde que foram exibidos. | Confira e prepare de novo. |
-| Terminal: "código de aprovação … OMITIDO" | A saída do runtime não é um terminal interativo (redirecionada para arquivo, serviço ou pipe). O código nunca vai para log (Z22). | Para aprovar, inicie o runtime num terminal interativo. |
+| Terminal: "código de aprovação … OMITIDO" | A saída do runtime não é um terminal interativo (redirecionada para arquivo, serviço ou pipe). O código nunca vai para log (Z22). | Para aprovar, inicie o runtime num terminal interativo (PowerShell, Windows Terminal, cmd). No Git Bash (mintty) sem `winpty`, o Node vê um pipe e o código também é omitido. Um terminal que grava o histórico (`script`, `tmux pipe-pane`, log de rolagem) ainda guarda o código: risco residual. |
 
 ## 3. Parada não confirmada: verificação manual
 

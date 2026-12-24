@@ -124,26 +124,35 @@ const fakeCall = (script: Array<{ status: number | null; stdout: string; timedOu
   return { calls, call: call as never };
 };
 const ID = "a".repeat(64);
+const PROBE = "name=^agentes-loop-probe-0123abcd-0000-4000-8000-0123456789ab$";
+
+test("revisão cruzada M1: sweepContainers recusa filtro vazio, amplo ou de outra instância (nada é listado nem removido)", async () => {
+  for (const filters of [[], ["label=agentes.sandbox=1"], ["label=agentes.role=loop-probe"], ["label=agentes.instance=outra"], ["name=^agentes-loop-probe-.*$"], [PROBE, "label=agentes.role=loop"]]) {
+    const fake = fakeCall([{ status: 0, stdout: `${ID}\n` }]);
+    await assert.rejects(sweepContainers(filters, fake.call, 100, 0, 10), /sem escopo/, JSON.stringify(filters));
+    assert.equal(fake.calls.length, 0, "nenhuma chamada ao motor");
+  }
+});
 
 test("P8: contêiner que aparece DEPOIS de uma leitura vazia (create atrasado) é removido antes de confirmar", async () => {
   const fake = fakeCall([{ status: 0, stdout: "" }, { status: 0, stdout: `${ID}\n` }, { status: 0, stdout: "" }]);
-  assert.equal(await sweepContainers(["name=^x$"], fake.call, 2_000, 60, 10), true);
+  assert.equal(await sweepContainers([PROBE], fake.call, 2_000, 60, 10), true);
   assert.deepEqual(fake.calls.filter((args) => args[0] === "rm"), [["rm", "--force", ID]]);
 });
 
 test("P8: leitura que falha, expira ou traz saída inesperada nunca confirma a ausência", async () => {
   for (const step of [{ status: 1, stdout: "" }, { status: null, stdout: "", timedOut: true }, { status: 0, stdout: "Cannot connect to the Docker daemon" }]) {
     const fake = fakeCall([step]);
-    assert.equal(await sweepContainers(["name=^x$"], fake.call, 120, 20, 10), false, JSON.stringify(step));
+    assert.equal(await sweepContainers([PROBE], fake.call, 120, 20, 10), false, JSON.stringify(step));
     assert.equal(fake.calls.some((args) => args[0] === "rm"), false, "nada removido às cegas");
   }
 });
 
 test("P8: ausência estável confirma; sem período de quietude basta uma leitura vazia", async () => {
   const stable = fakeCall([{ status: 0, stdout: "" }]);
-  assert.equal(await sweepContainers(["name=^x$"], stable.call, 2_000, 30, 10), true);
+  assert.equal(await sweepContainers([PROBE], stable.call, 2_000, 30, 10), true);
   assert.ok(stable.calls.length >= 2, "mais de uma leitura antes de confirmar");
   const once = fakeCall([{ status: 0, stdout: "" }]);
-  assert.equal(await sweepContainers(["name=^x$"], once.call, 2_000, 0, 10), true);
+  assert.equal(await sweepContainers([PROBE], once.call, 2_000, 0, 10), true);
   assert.equal(once.calls.length, 1);
 });
