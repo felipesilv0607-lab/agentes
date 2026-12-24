@@ -134,7 +134,8 @@ test("exceções do histórico: presas a commit, impressão digital, regra e má
   ]) assert.equal(parseHistoryAllowList(bad), null, bad);
   // O arquivo real só contém exceções de commits completos (nada vale para a árvore).
   const real = parseHistoryAllowList(readFileSync(new URL("./secret-scan-history-allow.sha256", import.meta.url), "utf8"));
-  assert.ok(real !== null && real.size <= 4);
+  // Contagem EXATA (L-1 somou 4 de mensagens do A1): crescer exige mexer aqui, de propósito.
+  assert.ok(real !== null && real.size === 8, String(real?.size));
 });
 
 test("CLI --history: o mesmo valor fictício em OUTRO commit continua reprovando", (t) => {
@@ -223,4 +224,21 @@ test("revisão da PR #3, B3: merge sem conteúdo novo não gera achado repetido 
   assert.equal(git("merge", "-q", "--no-edit", "lado"), 0);
   const run = history();
   assert.equal(run.status, 0, run.stderr);
+});
+
+test("revisão cruzada, L-1: --history vê mensagem de commit, mensagem de tag anotada e nome de arquivo", (t) => {
+  const header = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const cases = [
+    ["mensagem do commit", (dir, git) => { writeFileSync(path.join(dir, "a.txt"), "a\n"); git("add", "a.txt"); assert.equal(git("commit", "-q", "-m", `texto ${header}`), 0); }],
+    ["mensagem da tag", (dir, git) => { writeFileSync(path.join(dir, "a.txt"), "a\n"); git("add", "a.txt"); assert.equal(git("commit", "-q", "-m", "a"), 0); assert.equal(git("tag", "-a", "v1", "-m", `texto ${header}`), 0); }],
+    ["caminho", (dir, git) => { const name = SAMPLES["aws-access-key-id"]; writeFileSync(path.join(dir, name), "a\n"); git("add", name); assert.equal(git("commit", "-q", "-m", "a"), 0); git("rm", "-q", name); assert.equal(git("commit", "-q", "-m", "remove"), 0); }],
+  ];
+  for (const [label, build] of cases) {
+    const { dir, git, history } = historyRepo(t);
+    build(dir, git);
+    const run = history();
+    assert.equal(run.status, 1, `${label}: ${run.stdout}`);
+    assert.ok(run.stderr.includes(label), `${label}: ${run.stderr}`);
+    assert.ok(!run.stderr.includes(SAMPLES["aws-access-key-id"]) && !run.stderr.includes("BEGIN"), "sem o valor no log");
+  }
 });
