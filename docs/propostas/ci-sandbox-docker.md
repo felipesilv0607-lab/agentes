@@ -132,3 +132,9 @@ Adotar a **alternativa A**. O caminho:
 6. A promoção a check obrigatório fica para decisão humana posterior, depois de algumas runs estáveis.
 
 Observação de ambiente: durante esta análise, a árvore de trabalho tinha alterações não commitadas de outra frente: `apps/runtime/src/execution/loopProcess.ts` e `apps/runtime/src/sandbox/dockerRunner.ts` (acréscimo de `dockerClient`/`dockerCall`), além de dois fixtures novos em `apps/runtime/test/fixtures/`. Elas não afetam esta análise, porque as funções analisadas (`resolveDockerBinary`, `dockerGlobalArgs`, `dockerEnv`) não mudaram, e não foram tocadas.
+
+## Atualização de 2026-12-23 (noite): lições da suíte Docker local e do Linux
+
+- **Lentidão do motor (P8, observada).** Uma rodada local teve 26/27. A sondagem de isolamento passou de 15 s, falhou fechada (correto), e o `rm` único rodou antes de o motor criar o contêiner, que ficou "Created". Corrigido em `34c09f1` com `sweepContainers`, que só confirma a ausência depois de 2 s de leituras vazias. Num runner lento do CI, o mesmo tempo-limite pode deixar o job vermelho. Essa é uma falha segura, não um bug: não aumentar o tempo-limite para "passar".
+- **Linux (sem Docker no Linux).** As suítes unitárias rodaram em Linux, dentro da imagem fixada (Node 24/Alpine, kernel WSL2, uid 1000, sem rede, repositório só leitura). Os testes só POSIX rodaram: 0 pulados, inclusive o do preparo 0755 (P3). As falhas restantes são de testes que exigem `git`, que a imagem não tem: 16 no runtime e 47 nos scripts. O runner `ubuntu-latest` tem `git` e Docker nativos: este job é o caminho para a evidência D4.
+- **Pré-requisitos inalterados:** decisão e revisão humanas para `.github/**` (G4); job opcional, não obrigatório, até haver histórico estável.
