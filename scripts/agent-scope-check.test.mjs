@@ -108,6 +108,8 @@ test("qa-engineer: rejeita testes de governança, código, CI, docs, políticas 
     "scripts/encoding.test.mjs", "scripts/chat-contract.test.mjs", "scripts/contracts-package.test.mjs", "scripts/observability-contracts.test.mjs",
     // M5: arquivos do dashboard que decidem o provedor (e o que entra no bundle publicado).
     "apps/dashboard/src/services/chat/selectChatProvider.ts", "apps/dashboard/src/services/observability/providerFactory.ts",
+    // Revisão cruzada, L-2: a CSP do vercel.json e o teste do check-bundle também decidem o bundle.
+    "apps/dashboard/vercel.json", "apps/dashboard/test/checkBundle.test.ts",
     "apps/dashboard/src/App.tsx", "scripts/a.test.mjs.bak", ".github/workflows/deploy.yml", "docs/a.md", "README.md",
     "standards/AI-AGENT-POLICY.md", "AGENTS.md", ".codex/agents/qa-engineer.toml", "apps/dashboard/package.json"];
   assert.deepEqual(violatedPaths("qa-engineer", ...forbidden), forbidden);

@@ -60,6 +60,8 @@ const DATA = {
     "apps/dashboard/index.html",
     "apps/dashboard/proxyGuard.ts",
     "apps/dashboard/vite.config.ts",
+    "apps/dashboard/vercel.json",
+    "apps/dashboard/test/checkBundle.test.ts",
     "apps/dashboard/scripts/**",
     "apps/dashboard/src/data/agentCatalog.ts",
     "apps/dashboard/src/types/agent.ts",
