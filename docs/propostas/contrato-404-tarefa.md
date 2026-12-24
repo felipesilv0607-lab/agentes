@@ -1,6 +1,6 @@
 > **Estado: PROPOSTA, NÃO APLICADA.** Mudança de contrato HTTP. Aplicar exige a decisão do
 > responsável (Felipe). Patch versionado: `docs/propostas/contrato-404-tarefa.patch`
-> (`git apply --check` rc=0 sobre `feat/block-5b-pendencias` em `87cfbb8`, 2026-12-23; regenerado depois da revisão independente feita por IA).
+> (`git apply --check` rc=0 sobre `feat/block-5b` em `34c09f1`, 2026-12-23 à noite; regenerado com o teste de falha de armazenamento e a extração `readTaskInfo`).
 
 # Proposta: preparar execução de tarefa inexistente responde 404 `task-not-found`, não 409
 
@@ -43,7 +43,7 @@ Consequências:
 - `coordinator.ts` ganha o código `task-not-found` → 404. Em `prepare`, `null` passa a gerar
   `task-not-found`, e uma tarefa que existe fora de `planned` continua gerando `task-not-planned` (409).
   O comentário de `taskInfo` fixa o significado de `null` ("não existe").
-- `app.ts` faz o `taskInfo` devolver `null` **só** para `ChatError` com status 404. Qualquer outra
+- `app.ts` passa a usar `readTaskInfo` (novo `apps/runtime/src/execution/taskInfo.ts`, puro e testável), que devolve `null` **só** para `ChatError` com status 404. Qualquer outra
   falha, como armazenamento indisponível ou inconsistente, devolve uma tarefa com estado
   `"unavailable"`, sem agentes e sem hash. Isso continua **fail-closed** exatamente como hoje:
   `prepare` responde 409, e a aprovação e o passo do laço cancelam.
@@ -52,19 +52,21 @@ Consequências:
 - `docs/operacao-runbook.md` ganha uma linha 404 `task-not-found` na tabela de respostas.
 - Testes:
   - unitário do Coordinator: tarefa inexistente gera `task-not-found:404`, e a cancelada continua `task-not-planned:409`;
-  - HTTP real: conversa inexistente, tarefa inexistente e ID fora do formato geram 404 com `error: "task-not-found"`.
+  - HTTP real: conversa inexistente, tarefa inexistente e ID fora do formato geram 404 com `error: "task-not-found"`;
+  - falha de armazenamento (`ChatError` 503 `storage-inconsistent`/`storage-unavailable`, erro qualquer) gera `"unavailable"` e o `prepare` responde **409**, nunca 404.
 
 Nada muda no portão da S20, na aprovação (423 continua antes de tudo), nos tokens ou no `ExecutionDto`.
 
 ## 4. Evidências (locais, sobre o patch aplicado num branch temporário, 2026-12-23)
 
-- Runtime `npm test`: 339 testes, 338 passaram, 1 pulado, 0 falhas. Typecheck rc 0.
-- Dashboard `npm test`: 87/87. `typecheck` e `typecheck:test` rc 0. `lint` rc 0.
+- Reaplicado em 2026-12-23 à noite sobre `34c09f1` (worktree temporária): runtime `npm test` 358 testes, 356 passaram, 2 pulados, 0 falhas; typecheck rc 0. Dashboard 88/88, typecheck e lint rc 0.
+- Versão anterior (sobre `87cfbb8`): runtime 339 (338 ok, 1 pulado); dashboard 87/87.
 - Mutação:
   - Coordinator voltando a 409 → 2 falhas (morto).
   - `app.ts` sem distinguir o 404 → 1 falha (morto).
-- **Não testado:** o ramo `"unavailable"` (falha de armazenamento dentro do `taskInfo`) não tem
-  teste próprio. O comportamento dele é o mesmo de hoje (409), mas a cobertura é recomendada antes de aplicar.
+  - `readTaskInfo` tratando toda falha como "não existe" → 1 falha (morto).
+- **Testado agora:** o ramo `"unavailable"` (falha de armazenamento dentro do `taskInfo`) tem teste próprio: 409, nunca 404.
+- Conflito resolvido ao reaplicar: a linha do runbook convive com a nova linha do código omitido (P7).
 - O CI remoto **não** rodou este patch (ele não foi aplicado nem enviado).
 
 ## 5. Riscos e mitigação
