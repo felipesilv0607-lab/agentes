@@ -149,10 +149,41 @@ export function parseIsolationProbe(stdout: string): LoopIsolation {
   });
 }
 
+type DockerCall = typeof dockerCall;
+
+/**
+ * Remove os contêineres do filtro e só confirma depois de vê-los AUSENTES em leituras seguidas
+ * por pelo menos `quietMs`. Revisão da PR #4, P8 (observado em 2026-12-23): com o motor lento, o
+ * `docker run` da sondagem passou do tempo-limite, o `rm` único rodou ANTES de o motor criar o
+ * contêiner, e ele ficou "Created". "No such container" logo após um tempo-limite quer dizer
+ * "ainda não criado", não "removido". Leitura que falha ou com saída inesperada nunca confirma.
+ */
+export async function sweepContainers(filters: readonly string[], call: DockerCall = dockerCall, timeoutMs = CONFIRM_TIMEOUT_MS, quietMs = 2_000, pauseMs = 250): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  let emptySince: number | null = null;
+  while (Date.now() < deadline) {
+    const listed = await call(["ps", "--all", "--quiet", "--no-trunc", ...filters.flatMap((filter) => ["--filter", filter])], timeoutMs);
+    const lines = listed.stdout.split(/\r?\n/).filter((line) => line !== "");
+    if (listed.status !== 0 || listed.timedOut || !lines.every((line) => /^[0-9a-f]{64}$/.test(line))) {
+      emptySince = null;
+    } else if (lines.length === 0) {
+      emptySince ??= Date.now();
+      if (Date.now() - emptySince >= quietMs) return true;
+    } else {
+      emptySince = null;
+      for (const id of lines) await call(["rm", "--force", id], timeoutMs);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+  return false;
+}
+
 /** Roda a sondagem num contêiner efêmero com o MESMO endurecimento do laço. Falha → nada isolado. */
 export async function probeLoopIsolation(image: string): Promise<LoopIsolation> {
   const name = `agentes-loop-probe-${randomUUID()}`;
   if (/[",]/.test(tmpdir())) return NOT_ISOLATED;
+  // Sobras de uma sondagem anterior DESTA instância (só o rótulo desta instância; nunca de outra).
+  await sweepContainers(["label=agentes.role=loop-probe", `label=${INSTANCE_LABEL_KEY}=${SANDBOX_INSTANCE}`], dockerCall, CONFIRM_TIMEOUT_MS, 0);
   const dir = stageLoopModules(path.dirname(fileURLToPath(import.meta.url)), [], tmpdir());
   const result = await dockerCall([
     "run", "--rm", "--pull", "never",
@@ -173,9 +204,10 @@ export async function probeLoopIsolation(image: string): Promise<LoopIsolation> 
     }
   });
   if (result.status !== 0) {
-    // Tempo-limite ou erro: o contêiner pode ter ficado; remoção pelo nome EXATO (nunca prune).
-    // Removido antes de o motor criar? O --rm e o script curto encerram sozinhos; a falha fechada não depende disso.
-    await dockerCall(["rm", "--force", name], CONFIRM_TIMEOUT_MS);
+    // Tempo-limite ou erro: o contêiner pode ter ficado ou ainda vir a ser criado (P8). Remoção
+    // pelo nome EXATO (nunca prune), confirmada por ausência estável. A falha fechada não depende disso.
+    // Filtro sem a barra: medido no Docker 29 ("^/nome$" não casa).
+    await sweepContainers([`name=^${name}$`]);
     return NOT_ISOLATED;
   }
   return parseIsolationProbe(result.stdout);

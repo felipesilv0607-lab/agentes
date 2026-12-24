@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_EXECUTION_BUDGET } from "../../../packages/contracts/src/execution.ts";
-import { LOOP_CONTAINER_LIFETIME_SECONDS, parseIsolationProbe, stageLoopModules } from "../src/sandbox/loopContainer.ts";
+import { LOOP_CONTAINER_LIFETIME_SECONDS, parseIsolationProbe, stageLoopModules, sweepContainers } from "../src/sandbox/loopContainer.ts";
 
 test("teto de vida do contêiner = orçamento Z23 + 2 min (o Coordinator para antes; o teto é a reserva fora do Node)", () => {
   assert.equal(LOOP_CONTAINER_LIFETIME_SECONDS, DEFAULT_EXECUTION_BUDGET.wallClockMs / 1000 + 120);
@@ -108,4 +108,42 @@ test("sondagem do isolamento: saída fora do formato → NADA isolado (falha fec
   assert.deepEqual(parseIsolationProbe([...PROBE_OK, "extra=1"].join("\n")), NONE, "chave desconhecida");
   assert.deepEqual(parseIsolationProbe([...PROBE_OK, "aviso qualquer"].join("\n")), NONE, "linha estranha");
   assert.deepEqual(probe({ ifaces: "" }), { ...NONE, filesystem: true, childProcesses: true, workers: true, signals: true }, "contagem vazia não é zero");
+});
+
+// Revisão da PR #4, P8 (observado): "ausente" logo após um tempo-limite pode ser "ainda não criado".
+const fakeCall = (script: Array<{ status: number | null; stdout: string; timedOut?: boolean }>) => {
+  const calls: string[][] = [];
+  let index = 0;
+  const call = async (args: readonly string[]) => {
+    calls.push([...args]);
+    if (args[0] === "rm") return { status: 0, stdout: "", stderr: "", timedOut: false };
+    const step = script[Math.min(index, script.length - 1)]!;
+    index += 1;
+    return { status: step.status, stdout: step.stdout, stderr: "", timedOut: step.timedOut ?? false };
+  };
+  return { calls, call: call as never };
+};
+const ID = "a".repeat(64);
+
+test("P8: contêiner que aparece DEPOIS de uma leitura vazia (create atrasado) é removido antes de confirmar", async () => {
+  const fake = fakeCall([{ status: 0, stdout: "" }, { status: 0, stdout: `${ID}\n` }, { status: 0, stdout: "" }]);
+  assert.equal(await sweepContainers(["name=^x$"], fake.call, 2_000, 60, 10), true);
+  assert.deepEqual(fake.calls.filter((args) => args[0] === "rm"), [["rm", "--force", ID]]);
+});
+
+test("P8: leitura que falha, expira ou traz saída inesperada nunca confirma a ausência", async () => {
+  for (const step of [{ status: 1, stdout: "" }, { status: null, stdout: "", timedOut: true }, { status: 0, stdout: "Cannot connect to the Docker daemon" }]) {
+    const fake = fakeCall([step]);
+    assert.equal(await sweepContainers(["name=^x$"], fake.call, 120, 20, 10), false, JSON.stringify(step));
+    assert.equal(fake.calls.some((args) => args[0] === "rm"), false, "nada removido às cegas");
+  }
+});
+
+test("P8: ausência estável confirma; sem período de quietude basta uma leitura vazia", async () => {
+  const stable = fakeCall([{ status: 0, stdout: "" }]);
+  assert.equal(await sweepContainers(["name=^x$"], stable.call, 2_000, 30, 10), true);
+  assert.ok(stable.calls.length >= 2, "mais de uma leitura antes de confirmar");
+  const once = fakeCall([{ status: 0, stdout: "" }]);
+  assert.equal(await sweepContainers(["name=^x$"], once.call, 2_000, 0, 10), true);
+  assert.equal(once.calls.length, 1);
 });
