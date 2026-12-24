@@ -693,6 +693,60 @@ O relatório completo está em [`revisao-prs-3-4.md`](revisao-prs-3-4.md). É re
 - D10 e D11.
 - D9 é independente.
 
+### 0.9 Retomada do comando mestre (2026-12-23, madrugada) — revisões cruzadas processadas; S20 continua FECHADA
+
+Base: 5A `6aca531` e 5B `cb1a488`. Nada foi enviado; o remoto continua em `c216307` e `8b67528`. O guia da revisão humana está em [`revisao-prs-3-4.md` §7](revisao-prs-3-4.md). As seções 0.1 a 0.8 ficam como histórico.
+
+**Implementado e testado (local, com mutação morta em cada correção nova):**
+- **5A**
+  - homóglifos fora do mapa e preenchedores invisíveis (`2fe4e7e`);
+  - snapshot com data no futuro (`2076dd1`);
+  - governança da CSP e do teste do `check-bundle` (`fcb8123`);
+  - casos de borda do `readRegular` (`3afa826`; corridas sem teste determinístico);
+  - `--history` lê mensagens, tags e caminhos (`6aca531`).
+- **5B**
+  - P1, etapas por papel (`b3f7764`);
+  - P7, código só em TTY (`5c7e5e4`);
+  - P8, limpeza estável da sondagem (`34c09f1`);
+  - revisão cruzada da 5B: M1, M2, L3, L4 e Info 6 (`457cf96`).
+- Merge 5A→5B (`cb1a488`).
+
+**Verificado:**
+
+| Branch | Resultados |
+|---|---|
+| 5B | runtime 360 (358 ok); scripts 254 (252 ok); dashboard 89/89; Publisher 51/51; orquestrador 309/309; typecheck e lint ok; secret-scan (árvore e histórico) ok; adaptadores idênticos; builds DEMO e PUBLICADO com `check-bundle` ok |
+| 5A | runtime 261 (260 ok); scripts 254; dashboard 79/79; orquestrador 309/309; Publisher 51/51 |
+| Docker (`test:sandbox`) | 27/27 com a máquina ociosa; 24/27 sob carga paralela, falha fechada (registrado) |
+
+**Proposto, não aplicado:**
+- contrato 404 (`docs/propostas/contrato-404-tarefa.*`, com o teste de falha de armazenamento → 409);
+- job Docker do CI (`docs/propostas/ci-sandbox-docker.md`; exige alterar `.github/**`);
+- emenda da ADR 0003 sobre confusáveis (`docs/propostas/emenda-adr-0003-confusaveis.md`, atualizada);
+- Info 5: status mostrando a etapa;
+- serializar sondagens entre processos.
+
+**Depende de decisão sua:**
+1. Push das duas branches (o remoto não tem nenhuma destas correções).
+2. Ratificar a emenda da ADR 0003, inclusive o efeito em palavras de outras escritas.
+3. Ordem das etapas (Z12).
+4. Proposta 404.
+5. Job Docker do CI (`.github/**`).
+6. D8: persistência e retenção. A compactação da ADR 0007 §8, alternativa A, **não** foi implementada; o `takeOps` só evita reter o histórico em memória.
+7. Dispensas do CodeQL.
+8. `strict` na `main`.
+9. Identidade do aprovador.
+
+**Pendente de revisão humana:** PRs #3 e #4 inteiras. Revisão de IA não é aprovação.
+
+**Não executado:**
+- D4 (Linux nativo com `git` e Docker): na imagem, as suítes dependentes de `git` falharam por falta do binário;
+- CI remoto sobre estes commits (não há push).
+
+**Inerte, aceito como Info:** o bundle PUBLICADO contém a marcação do painel de execução, sem endpoint (`/api/executions` é proibido pelo `check-bundle`); o painel só renderiza com o chat local.
+
+A S20 permanece fechada e a execução real desabilitada até autorização expressa do usuário.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |

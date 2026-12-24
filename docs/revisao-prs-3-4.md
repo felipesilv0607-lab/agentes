@@ -110,3 +110,149 @@
 - Com o portão aberto, `prepare` de um agente de escrita na etapa 1 deve ser recusado (P1).
 - `test:sandbox` num Docker real em Linux (D4).
 - Uma chave RSA ou OPENSSH fictícia nova num arquivo qualquer gera achado (A1; já coberto em `secret-scan.test.mjs`).
+
+## 7. Guia para a revisão humana (atualização de 2026-12-23, retomada do comando mestre)
+
+> Redigido pela IA que implementou as correções. **Revisão de IA não é aprovação humana.** Nada abaixo foi enviado ao remoto: as PRs no GitHub ainda mostram `c216307` (#3) e `8b67528` (#4). Para o revisor ver estas mudanças é preciso um push, que depende de autorização do usuário.
+
+### 7.1 PR #3 — `feat/block-5a` (base `main`)
+
+**Objetivo.** Blocos 1 a 5A:
+- contratos, catálogo e governança dos agentes;
+- orquestrador determinístico, runtime com persistência local, Publisher;
+- dashboard (DEMO, LOCAL, PUBLICADO) e CI.
+
+Nenhuma execução real.
+
+**Arquitetura (onde olhar).**
+- `packages/contracts/src/*`: fronteiras validadas.
+- `packages/orchestrator/src/{normalize,route,index}.ts`: recusa de publicação e normalização.
+- `packages/agent-catalog/src/governance.ts`: o que nenhum agente escreve.
+- `apps/runtime/src/{app.ts,storage/*}`: REST/SSE, journal e idempotência.
+- `apps/publisher/src/store.ts`: `readRegular`.
+- `apps/dashboard/src/services/observability/*`: PUBLICADO e anti-retrocesso.
+- `scripts/secret-scan*.mjs`: árvore e histórico.
+
+**Correções locais desde `c216307`:** 20 commits, 30 arquivos, +728/−74.
+- **Alta**
+  - `6138607` (A1): a lista geral liberava toda chave RSA/OPENSSH. Base em `c7fae16` e `515fa2c`: exceções do histórico presas a commit.
+- **Médias**
+  - `73daeb8` e `2fe4e7e` (homóglifos): mapa de confusáveis, preenchedores invisíveis e "palavra suspeita → esclarecimento". Antes, num pedido misto a intenção de publicar sumia e saía um plano.
+  - `57418a8` e `fcb8123` (M4/M5 e L-2): mais arquivos sob governança, com redução de escopo apenas.
+  - `2076dd1` (M-2): um snapshot com data no futuro travava o PUBLICADO.
+- **Baixas**
+  - `a8a39c3` e `3afa826`: TOCTOU e casos de borda no `readRegular`.
+  - `13af897` e `6aca531`: o `--history` passa a ver merges, linhas `++`, mensagens, tags e caminhos.
+  - `69f2496`: escape no teste; CSP sem `data:`.
+  - `17a15f6`: grade de 5 min.
+  - `6f4eced`: anti-retrocesso.
+  - `3e5975a` e `c6b87a9`: limite em bytes UTF-8.
+- **Persistência (portes da 5B)**
+  - `c07ae06`: relógio que volta.
+  - `7017d6e`: B4 alternativa A, `takeOps` sem reter histórico.
+  - `c8cc9e5`: journal fechado em falha de inicialização.
+
+**Evidências locais** (worktree da 5A, Windows; não é o CI remoto):
+
+| Suíte | Resultado |
+|---|---|
+| orquestrador | 309/309, matriz de 234 linhas inalterada |
+| Publisher | 51/51 |
+| dashboard | 79/79, typecheck e lint ok |
+| testes de escopo e governança | 98/98 |
+| secret-scan | 13/13; árvore e `--history` ok |
+| runtime | 261 (260 ok, 1 pulado), typecheck ok |
+| scripts | 254 (252 ok, 2 pulados) |
+
+Mutações mortas em cada correção nova. Ao reproduzir os homóglifos, 5 de 6 variantes escapavam antes da primeira correção. A revisão cruzada (IA) achou mais 15 caracteres e 8 preenchedores que ainda escapavam; todos cobertos em `2fe4e7e`.
+
+**Riscos residuais.**
+1. O mapa de confusáveis é fechado. Uma palavra inteira feita só de letras de outra escrita, sem letra latina, fica apenas "não reconhecida": não gera plano nem recusa. Palavras russas, gregas ou com ß/æ/ø passam a pedir esclarecimento.
+2. As corridas do `readRegular` (FIFO, sumiço, crescimento) não têm teste determinístico.
+3. As 8 exceções do histórico cobrem apenas cabeçalhos fictícios. 4 delas são mensagens de commits ainda locais.
+4. Código ainda sem chamador e as ADRs 0005 a 0007 continuam propostas (B7).
+
+**Atenção especial.**
+- `normalize.ts`: `hasSuspiciousToken` é uma mudança de comportamento que ainda precisa ser ratificada na emenda da ADR 0003 (`docs/propostas/emenda-adr-0003-confusaveis.md`).
+- `scripts/secret-scan-history-allow.sha256`: confira cada exceção.
+- `governance.ts`: confirme que só reduz escopo.
+
+**Dependências.** Nenhuma. É a base da #4.
+
+### 7.2 PR #4 — `feat/block-5b` (base `feat/block-5a`)
+
+**Objetivo.** Bloco 5B, ADR 0004 rev. 2 aceita:
+- Coordinator de execução;
+- aprovação com código de uso único, preso à tarefa e ao hash;
+- cancelamento só com término confirmado;
+- recuperação após reinício;
+- lançador em contêiner com isolamento **medido**.
+
+A S20 continua fechada: `realExecution: false` e etapa `"closed"`.
+
+**Arquitetura.**
+- `apps/runtime/src/execution/{gate,coordinator,announce}.ts`
+- `apps/runtime/src/sandbox/{loopContainer,containerLauncher}.ts`
+- `apps/runtime/src/app.ts`: montagem única, com `launcher`/`sandbox` nulos.
+- `apps/dashboard/src/features/chat/ExecutionPanel.tsx` e `services/execution/*`
+- `docs/operacao-runbook.md`
+
+**Correções locais desde `8b67528`:** 14 commits próprios e 2 merges da 5A (`fddff7d`, `cb1a488`), sem rebase nem force. São 45 arquivos, +1339/−139.
+- `c56f22c`: código de aprovação com `randomInt`.
+- `8b64738`: M1, M2, B1 e B3 da revisão da #4.
+- `b3f7764` (P1): etapas cumulativas `closed → read-only → docs → tests → write` no portão; a aprovação é recusada com 423 sem consumir o código.
+- `5c7e5e4` (P7): o código só aparece num terminal interativo.
+- `12e0bdc`: o cliente de execução do dashboard passa a ser governança.
+- `34c09f1` (P8): a limpeza da sondagem só confirma após ausência estável.
+- `457cf96`, achados da revisão cruzada:
+  - varredura sem escopo recusada;
+  - guardas da AST em todo o `src`, com chaves entre aspas, computadas e acessores;
+  - Coordinator importável só em `app.ts`;
+  - varredura só de sondagens paradas;
+  - prazos limitados.
+- Documentação: `a487a2e`, `61b4954` (proposta 404, **não aplicada**), `3433e7c` (proposta do job Docker, **não aplicada**), `79757ef`, `2591310`.
+
+**Evidências locais** (Windows, sobre `cb1a488`):
+
+| Suíte | Resultado |
+|---|---|
+| runtime | 360 (358 ok, 2 pulados) |
+| scripts | 254 (252 ok, 2 pulados) |
+| dashboard | 89/89 |
+| Publisher | 51/51 |
+| orquestrador | 309/309 |
+| typecheck e lint | ok |
+| secret-scan (árvore e histórico) | ok |
+| adaptadores | idênticos |
+| builds DEMO e PUBLICADO | ok, com `check-bundle` |
+
+Docker real (`test:sandbox`, sobre `457cf96`):
+- **27/27** com a máquina ociosa, sem sobras;
+- **24/27** com outra suíte rodando em paralelo. A sondagem passa de 15 s e **falha fechada**: o lançador se declara não isolado e os testes que dependem dele falham, sem fingir que passaram.
+
+Linux (imagem fixada, uid 1000, sem rede):
+- `loopContainer` 13/13;
+- runtime 341/357 e scripts 206/253. As falhas são todas por falta de `git` na imagem: **D4 continua não executado**.
+
+**Riscos residuais.**
+1. Isolamento medido apenas no Docker Desktop/WSL2; falta Docker nativo em Linux (D4).
+2. As guardas da AST são heurísticas. Um portão aberto por `JSON.parse` ou por reflexão continua fora do alcance; a proteção real é a montagem única em `app.ts` mais a revisão humana.
+3. O código de aprovação no terminal fica gravado em histórico de rolagem, `script` ou `tmux`. No Git Bash (mintty) sem `winpty`, a aprovação é impossível (documentado no runbook).
+4. O status `executionGate` mostra só `realExecution`, não a etapa (Info 5, proposto).
+5. A marcação do painel de execução vai inerte para o bundle PUBLICADO: sem endpoint, `/api/executions` é proibido pelo `check-bundle` e o painel só renderiza com o chat local.
+6. Sondagens concorrentes em processos diferentes da mesma instância ainda podem se cruzar e falham fechadas.
+
+**Atenção especial.**
+- `gate.ts`: a ordem das etapas (Z12) é decisão sua.
+- `coordinator.ts`, em `approve`: ordem das verificações e o que é consumido.
+- `loopContainer.ts`: filtros do Docker em `sweepContainers`, removendo só o que pertence a esta instância.
+- `executionGate.test.ts`: o detector único e o seu controle positivo.
+
+**Dependências.** Depende da #3; a 5B já contém a 5A inteira (merge `cb1a488`). Integrar a #3 primeiro e, em seguida, a #4, com CI sobre a combinação.
+
+### 7.3 Ordem sugerida para a sua revisão
+
+1. Push das duas branches, se você autorizar; depois, ver o CI.
+2. #3: `secret-scan*`, `normalize.ts` e `governance.ts`.
+3. #4: `gate.ts`, `coordinator.ts`, `loopContainer.ts` e o runbook.
+4. Decisões D1 a D11 (plano §0.7 e §0.9).
