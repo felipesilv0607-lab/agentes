@@ -209,6 +209,16 @@ function main(argv) {
     // visto no commit de origem). O cabeçalho vai de "diff " até o primeiro "@@": fora dele,
     // "+++..." é conteúdo, não o cabeçalho do arquivo.
     const log = git(["log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff", "--text", "--format=commit %H %P"]).toString("utf8");
+    const report = (where, text, lineLabel) => {
+      for (const hit of scanText(text.replace(/\0/g, ""), allowed)) {
+        const key = `${where}:${hit.fingerprint}:${hit.rule}`;
+        const max = historyAllowed.get(key) ?? 0;
+        const count = (used.get(key) ?? 0) + 1;
+        used.set(key, count);
+        if (count <= max) continue;
+        findings.push(`histórico ${where.slice(0, 12)} (${lineLabel}): ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
+      }
+    };
     let commit = "?";
     let parents = 1;
     let header = false;
@@ -223,6 +233,8 @@ function main(argv) {
         continue;
       }
       if (raw.startsWith("diff ")) {
+        // Revisão cruzada, L-1: nomes de arquivo (inclusive o antigo de um rename) também são vistos.
+        report(commit, raw, `caminho, linha ${line} do log`);
         header = true;
         continue;
       }
@@ -231,15 +243,14 @@ function main(argv) {
         continue;
       }
       if (header || raw.length < parents || raw.slice(0, parents) !== "+".repeat(parents)) continue;
-      for (const hit of scanText(raw.slice(parents).replace(/\0/g, ""), allowed)) {
-        const key = `${commit}:${hit.fingerprint}:${hit.rule}`;
-        const max = historyAllowed.get(key) ?? 0;
-        const count = (used.get(key) ?? 0) + 1;
-        used.set(key, count);
-        if (count <= max) continue;
-        findings.push(`histórico ${commit.slice(0, 12)} (linha ${line} do log): ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
-      }
+      report(commit, raw.slice(parents), `linha ${line} do log`);
     }
+    // Revisão cruzada, L-1: mensagens de commit e de tags anotadas também vão para o histórico
+    // público. Registros separados por NUL (o texto da mensagem não tem NUL).
+    const messages = git(["log", "--all", "--no-color", "--format=%H%x00%B%x00"]).toString("utf8").split("\0");
+    for (let index = 0; index + 1 < messages.length; index += 2) report(messages[index].trim(), messages[index + 1], "mensagem do commit");
+    const tags = git(["for-each-ref", "refs/tags", "--format=%(objectname)%00%(contents)%00"]).toString("utf8").split("\0");
+    for (let index = 0; index + 1 < tags.length; index += 2) report(tags[index].trim(), tags[index + 1], "mensagem da tag");
   }
   if (findings.length > 0) {
     process.stderr.write(`secret-scan: ${findings.length} possível(is) segredo(s) (valores omitidos):\n${findings.join("\n")}\n`);

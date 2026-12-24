@@ -40,6 +40,9 @@ export interface PublishedProviderOptions {
   staleAfterSeconds?: number;
 }
 
+/** Folga para o relógio do navegador atrás do Publisher (revisão cruzada, M-2). */
+const FUTURE_TOLERANCE_MS = 10 * 60_000;
+
 export class PublishedSnapshotProvider implements DashboardDataProvider {
   #state: DashboardData;
   readonly #listeners = new Set<() => void>();
@@ -127,7 +130,14 @@ export class PublishedSnapshotProvider implements DashboardDataProvider {
       const snapshot = parsePublicSnapshot(await this.#getJson("latest.json", MAX_PUBLIC_SNAPSHOT_BYTES), CATALOG_IDS);
       // Revisão da PR #3, B4: snapshot mais antigo que o já exibido (cache velho da CDN, reenvio)
       // não substitui o mais novo; o painel nunca volta no tempo.
-      if (this.#latest !== null && snapshot.publishedAt < this.#latest.publishedAt) {
+      // Revisão cruzada, M-2: data no futuro (relógio errado do Publisher, envio indevido) não é
+      // exibida nem guardada como "mais recente" (senão travaria o anti-retrocesso). Tolerância: 10 min.
+      if (Date.parse(snapshot.publishedAt) > this.#options.now() + FUTURE_TOLERANCE_MS) {
+        this.#update({
+          connection: this.#latest ? this.#connectionFor(this.#latest) : "offline",
+          message: "O snapshot publicado tem data no futuro e foi ignorado" + (this.#latest ? "; exibindo o último snapshot válido." : "."),
+        });
+      } else if (this.#latest !== null && snapshot.publishedAt < this.#latest.publishedAt) {
         this.#update({
           connection: this.#connectionFor(this.#latest),
           message: "O snapshot publicado recebido é mais antigo que o exibido; mantendo o mais recente.",

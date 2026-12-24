@@ -456,6 +456,22 @@ test("revisão da PR #3, B4: latest.json MAIS ANTIGO que o já exibido (cache ve
   assert.equal(provider.getState().message, null);
 });
 
+test("revisão cruzada, M-2: latest.json com data no FUTURO não é exibido nem trava o painel nos snapshots seguintes", async () => {
+  let current = "2099-12-31T23:55:00Z";
+  const data = fakeData({ "latest.json": () => json(snapshot(current)), "index.json": () => json(index([current])) });
+  const provider = new PublishedSnapshotProvider({ baseUrl: "https://x.io/d", fetch: data.fetchImpl, now: () => Date.parse("2026-11-24T10:12:00Z"), setTimer: manualTimers().setTimer });
+  await provider.refresh();
+  assert.equal(provider.getState().lastUpdatedAt, null, "o futuro não é exibido");
+  assert.match(provider.getState().message ?? "", /futuro/);
+  current = "2026-11-24T10:10:00Z";
+  await provider.refresh();
+  assert.equal(provider.getState().lastUpdatedAt, "2026-11-24T10:10:00Z", "o real seguinte é exibido");
+  // Tolerância de relógio: até 10 min à frente é aceito.
+  current = "2026-11-24T10:20:00Z";
+  await provider.refresh();
+  assert.equal(provider.getState().lastUpdatedAt, "2026-11-24T10:20:00Z");
+});
+
 // ---------------------------------------------------------------------------
 // Regressões das revisões independentes
 // ---------------------------------------------------------------------------

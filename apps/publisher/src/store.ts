@@ -12,7 +12,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -58,11 +58,20 @@ export function readRegular(file: string, maxBytes: number): string | null {
   }
   if (!before.isFile() || before.isSymbolicLink()) throw new PublisherError(`não é arquivo regular: ${path.basename(file)}`);
   if (before.size > BigInt(maxBytes)) throw new PublisherError(`arquivo grande demais: ${path.basename(file)}`);
-  const fd = openSync(file, "r");
+  // Revisão cruzada, L-3: O_NONBLOCK (onde existe) impede que um FIFO trocado no lugar trave a
+  // abertura; arquivo que some entre a conferência e a abertura continua "não existe" (null).
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
   try {
     const opened = fstatSync(fd, { bigint: true });
     if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new PublisherError(`arquivo trocado durante a leitura: ${path.basename(file)}`);
-    const buffer = Buffer.alloc(maxBytes + 1);
+    // Buffer do tamanho conferido (+1 para detectar crescimento), nunca maior que o limite.
+    const buffer = Buffer.alloc(Math.min(Number(opened.size) + 1, maxBytes + 1));
     let total = 0;
     while (total < buffer.length) {
       const read = readSync(fd, buffer, total, buffer.length - total, null);
@@ -70,6 +79,8 @@ export function readRegular(file: string, maxBytes: number): string | null {
       total += read;
     }
     if (total > maxBytes) throw new PublisherError(`arquivo grande demais: ${path.basename(file)}`);
+    // Cresceu depois da conferência (o buffer tem 1 byte de folga): recusado, nunca truncado.
+    if (total > Number(opened.size)) throw new PublisherError(`arquivo alterado durante a leitura: ${path.basename(file)}`);
     return buffer.subarray(0, total).toString("utf8");
   } finally {
     closeSync(fd);

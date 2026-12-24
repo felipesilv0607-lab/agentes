@@ -9,7 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { EXECUTION_UNAVAILABLE, NOTICES, RULES_VERSION, createOrchestrator, routeMessage, validateRules } from "../src/index.ts";
-import { normalizeText, tokenize } from "../src/normalize.ts";
+import { hasSuspiciousToken, normalizeText, tokenize } from "../src/normalize.ts";
 import { MARKERS, VOCABULARY } from "../src/rules.ts";
 import { loadCatalog } from "./helpers.ts";
 import { CASES } from "./cases.ts";
@@ -223,5 +223,34 @@ describe("revisão da PR #3, M1: confusáveis Unicode não escapam da recusa de 
     assert.equal(normalizeText("d\u0435pl\u043Ey"), "deploy");
     assert.equal(normalizeText("Publicação"), "publicacao");
     for (const entry of VOCABULARY) assert.equal(normalizeText(entry.term), entry.term, entry.term);
+  });
+});
+
+describe("revisão cruzada, M-1: confusáveis FORA do mapa nunca viram plano (pedido misto não perde a recusa em silêncio)", () => {
+  // Armênio, versaletes, IPA, cheroqui, lisu, copta, cirílico fora do mapa, latim estendido.
+  const lookalikes = ["\u0585", "\u057D", "\u1D05", "\u1D07", "\u1D18", "\u029F", "\u1D0F", "\u026A", "\u0269", "\u13AC", "\uA4D3", "\u2C9F", "\u04BD", "\u0461", "\u0263"];
+  for (const char of lookalikes) {
+    it(`U+${char.codePointAt(0)!.toString(16).toUpperCase()} dentro de "deploy" e "publique", sozinho e com outra intenção`, () => {
+      for (const text of [`faça o d${char}ploy do site`, `corrija o bug e publ${char}que no site`, `review the code and d${char}ploy it`]) {
+        const result = routeMessage(text);
+        assert.notEqual(result.outcome, "plan", text);
+        assert.equal(result.plan, null, text);
+      }
+    });
+  }
+  it("preenchedores invisíveis (Hangul, braile vazio, CGJ) somem: a palavra volta a ser recusada", () => {
+    for (const filler of ["\u115F", "\u1160", "\u3164", "\uFFA0", "\u2800", "\u034F", "\u17B4", "\u17B5"]) {
+      assert.equal(routeMessage(`revise o código e faça o de${filler}ploy`).reason, "publish-forbidden", `U+${filler.codePointAt(0)!.toString(16)}`);
+    }
+  });
+  it("palavra suspeita pede esclarecimento com texto próprio; frases comuns (com acentos) seguem planejando", () => {
+    const suspicious = routeMessage("revise o c\u1D0Fdigo do runtime");
+    assert.deepEqual([suspicious.outcome, suspicious.reason], ["clarification", "mixed-language"]);
+    assert.match(suspicious.reply, /outros alfabetos/);
+    for (const text of ["Corrija o bug do login", "Revise a documentação do Publisher", "Implemente a validação de e-mail no cadastro"]) assert.equal(routeMessage(text).outcome, "plan", text);
+    assert.equal(hasSuspiciousToken(normalizeText("Ação, publicação, coração")), false);
+    assert.equal(hasSuspiciousToken(normalizeText("文档 審查")), false, "escrita sem letras do mapa não é suspeita");
+    // Limite conhecido: palavra cirílica com letras do mapa vira mistura (esclarecimento, nunca plano).
+    assert.equal(hasSuspiciousToken(normalizeText("документация")), true);
   });
 });
