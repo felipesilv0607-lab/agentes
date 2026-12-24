@@ -10,10 +10,11 @@
  */
 
 import type { Outcome, OutcomeReason } from "../../contracts/src/chat.ts";
+import { hasSuspiciousToken, normalizeText } from "./normalize.ts";
 import type { Language } from "./normalize.ts";
 import { buildPlan } from "./plan.ts";
 import type { PlanDraft } from "./plan.ts";
-import { clarificationReply, forbiddenReply, planReply } from "./replies.ts";
+import { clarificationReply, forbiddenReply, planReply, SUSPICIOUS_TEXT_REPLY } from "./replies.ts";
 import { analyzeMessage } from "./route.ts";
 import { RULES_VERSION, validateRules } from "./rules.ts";
 
@@ -50,6 +51,9 @@ export function routeMessage(text: string): RouteResult {
     reply: clarificationReply(reason, agentCount, analysis.accepted.map((a) => a.intent)),
     plan: null,
   });
+  // Revisão cruzada (M-1): palavra suspeita (confusável fora do mapa) → esclarecimento, nunca plano.
+  // A recusa de publicação reconhecida continua ANTES (acima).
+  if (hasSuspiciousToken(normalizeText(text))) return { ...base, outcome: "clarification", reason: "mixed-language", reply: SUSPICIOUS_TEXT_REPLY, plan: null };
   const early = PRE_SCORE_REASONS.find((reason) => analysis.flags.has(reason));
   if (early) return clarify(early);
   // K3: sem pedido verbal ou sem intenção aceita → no-intent.

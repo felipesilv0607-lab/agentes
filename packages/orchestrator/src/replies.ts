@@ -46,3 +46,6 @@ export function clarificationReply(reason: OutcomeReason, agentCount: number | n
 export function forbiddenReply(): string {
   return "Publicação não é permitida pelo chat (deploy, push, commit, merge, release ou pull request). Nada foi criado; a publicação continua manual e humana.";
 }
+
+/** Revisão cruzada (M-1): palavra com letras de outro alfabeto ou que imitam letras. */
+export const SUSPICIOUS_TEXT_REPLY = "Não consegui interpretar o pedido com segurança: há palavras com letras de outros alfabetos ou caracteres que imitam letras. Reescreva o pedido só com letras comuns.";

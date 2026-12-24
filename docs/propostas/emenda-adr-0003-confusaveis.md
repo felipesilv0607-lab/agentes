@@ -34,3 +34,18 @@ O texto gravado e exibido não muda. A validação de payload da seção 5 (NFC,
 ## Decisão pedida
 
 Ratificar a emenda (texto da seção 7.3, item 1, e da linha de `rulesVersion` na seção 7.2), escolher a alternativa restritiva ou rejeitar (reverter o commit).
+
+## Atualização (revisão cruzada de IA, mesma noite): o mapa fechado não bastava
+
+A revisão independente achou confusáveis fora do mapa: armênio օ/ս, versaletes ᴅᴇᴘʟᴏɪ, IPA ɩ, cheroqui, lisu, copta, cirílico ҽ/ѡ e ɣ. Achou também preenchedores invisíveis: Hangul U+115F/U+1160/U+3164/U+FFA0 e braile vazio U+2800. Pior: num pedido misto ("corrija o bug e publɩque no site") a intenção de publicar sumia e saía um **plano** de correção.
+
+Mudança complementar:
+1. **Preenchedores invisíveis** (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+2800, U+3164, U+FFA0) são removidos junto com os Cf. A palavra volta a ser reconhecida e recusada.
+2. **Palavra suspeita → esclarecimento.** Uma palavra (depois da normalização) com letra latina não ASCII, ou que mistura ASCII com letra de outra escrita, faz a mensagem inteira pedir esclarecimento (`mixed-language`, com texto próprio sobre letras de outros alfabetos). Nunca sai plano. A recusa de publicação reconhecida continua antes. Não muda o contrato: o motivo já existe.
+
+Evidências: orquestrador **309/309**, com 17 testes novos e a matriz de 234 linhas sem mudança de resultado. Mutações mortas: sem a regra de palavra suspeita, 16 falhas; sem remover preenchedores, 1 falha.
+
+Limites aceitos:
+- palavra cirílica ou grega com letras do mapa (russo, por exemplo) também pede esclarecimento;
+- palavras com ß, æ, ø pedem esclarecimento;
+- uma palavra **inteira** escrita só com confusáveis de uma escrita fora do mapa e sem letra latina continua só "não reconhecida": não planeja, mas também não é recusada como publicação.
