@@ -291,3 +291,16 @@ Os três entram pela **PR #3**, não só pela #4, como este guia e o plano indic
 - Mudança de uso: `check` sem violações agora devolve 2. Só `run` devolve 0.
 - `ioBoundary.test.ts`: a lista de funções de arquivo permitidas ao journal cresceu.
 - O check do CodeQL da #3 não cobre 74 arquivos de código: [`codeql-cobertura.md`](propostas/codeql-cobertura.md).
+
+### 7.6 Atualização da finalização (2026-12-28, commits locais, sem push)
+
+Lista de commits, evidências, ordem de integração e conflitos: [plano §0.12](plano-conclusao.md).
+
+- **PR #3, novos:** `9c1fb20` (sobras de backup e restauração), `173ad6a` (instruções do Codex), `3c55686` (saída do `run`). **Ainda não estão na #4.**
+- **PR #4, novos:** `a915463` (cota para cancelar), `865f7c5` (alerta 8), `8e574d4` (estilo do painel), `139d92b` com `71b1cf2` (guardas de credencial). Os dois últimos só valem juntos.
+
+**Confira com atenção:**
+- `storage/leftovers.ts` (5A): apaga arquivos do diretório de dados. Veja as condições antes de cada `unlinkSync`.
+- `storage/journal.ts` (5A): o backup segura o banco com exclusividade do preparo à limpeza.
+- `chat/rateLimit.ts` (5B): os limites do chat não podem ter mudado.
+- As três guardas de credencial (5B): falso positivo recusa um changeset ou um envio a modelo.

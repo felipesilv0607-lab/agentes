@@ -6,6 +6,8 @@ Legenda: **IMPLEMENTADO** (código existe), **TESTADO** (teste automatizado com 
 
 Base: `feat/block-5a`. Redação original sobre `33168b0` (2026-12-18). **Atualizado em 2026-12-19:** último commit de código `0b4a87a` (correção do Publisher, RV-B-L1); documentação em `0e4f1bb`, `58b0804` e na correção documental F2/F3/F4/F8 da auditoria de 2026-12-19; nada enviado ao remoto. **Atualizado em 2026-12-21 (D-A):** a frase anterior deixou de valer no mesmo dia — `feat/block-5a` foi enviada (`ba1aa10`), a PR #3 (rascunho) foi aberta e a run `50422576393` teve sucesso no `pull_request`; commits posteriores a `ba1aa10` continuam só locais. ADR 0004 rev. 2 na branch `docs/adr-0004-rev2` (`0536cf0`, mais a atualização de R10 de 2026-12-19). Matriz de requisitos: [`matriz-requisitos.md`](matriz-requisitos.md).
 
+> **Estado vigente e plano único: [§0.12](#012-finalização-estado-atual-e-plano-único-2026-12-28--s20-continua-fechada).** O restante é histórico.
+
 ## 0. Registro central de continuidade — atualização de 2026-12-23
 
 Missão de conclusão integral (comando do usuário de 2026-12-23). Commits em `feat/block-5a`, enviados por avanço rápido (sem force) em 2026-12-23: `a8ed694` (RV-A-I3 token de leitura em `Secret`; RV-B-I2 git por caminho absoluto; SR-6 Publisher recusa todo o espaço `agentes:`), `97e4dc3` (RV-A-L1: `apps/runtime/src/**` e `state/**` fora da escrita do developer/coordinator; checker de escopo com as mesmas regras de caminho do motor, inclusive nomes curtos 8.3; readDeny ampliado), `dec4186` (RV-B-L2 indicador de tempo-limite do PID 1, RV-B-L3 `--config` isolado, recusa de imagem com `VOLUME`), `5857efd` + `c52e57c` (Bloco 7 e ADR 0007 **proposta**), `3427fc7` (readDeny de Terraform e do banco local), `2275728` (Yama conferido pelo PID 1 do wrapper, exit 74), `8fe4ff6` (revisão adversarial do Bloco 7: 1 Alta, 2 Médias e 2 Baixas corrigidas).
@@ -863,7 +865,7 @@ Sem dono no catálogo: `apps/publisher/**` e `packages/**`. Mudanças ali são h
 | CodeQL 6 e 7 | 5A | `bdba95b` | 5B `ed30564` | Sim | Sim |
 | AC-04, AC-05 (execução), AC-07 | 5B | `a7e4588`, `76f0304`, `f9c4c56` | Só 5B: o código não existe na 5A | Sim | Sim |
 
-Os pares AC foram levados com `cherry-pick -x`. O próximo merge 5A→5B, quando autorizado, encontra o mesmo conteúdo dos dois lados.
+Os pares AC foram levados com `cherry-pick -x`. *(Corrigido no §0.12: o merge 5A→5B tem cinco conflitos.)*
 
 **Verificado (local, Windows 11, Node 24.15):**
 
@@ -915,6 +917,202 @@ Os pares AC foram levados com `cherry-pick -x`. O próximo merge 5A→5B, quando
 - Windows sem privilégio não cria link simbólico de arquivo: esses casos só foram exercitados no Linux.
 
 A revisão adversarial foi feita pelo mesmo modelo que escreveu o código. **Não substitui revisão humana.**
+
+### 0.12 Finalização: estado atual e plano único (2026-12-28) — S20 continua FECHADA
+
+**Este é o estado vigente e o único plano ativo.** Substitui a tabela "Pendentes" do §0.10 e prevalece sobre os §0.1 a §0.11 e §1 a §8, que ficam como histórico.
+
+#### Estado das branches
+
+| Branch | No GitHub | Local, sem push |
+|---|---|---|
+| `feat/block-5a` (PR #3) | `fd74398` | `04b726e`, `bdba95b`, `9c1fb20`, `173ad6a`, `3c55686` |
+| `feat/block-5b` (PR #4) | `457dbec` | Tudo depois de `457dbec`; código até `71b1cf2` |
+
+As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são rascunhos. O repositório tem **um só colaborador, que é o autor**: hoje ninguém pode dar a aprovação que a `main` exige.
+
+#### O que mudou nesta etapa
+
+| Correção | Commit | Branch | Prova |
+|---|---|---|---|
+| Sobras de backup e restauração interrompidos têm limpeza segura | `9c1fb20` | só 5A | Processos mortos no meio; 12 mutações mortas |
+| Restauração interrompida fazia o runtime criar um banco vazio, sem aviso | `9c1fb20` | só 5A | Agora recusa iniciar |
+| Instruções do Codex mandavam usar `check`, que nunca devolve 0 (PD-14) | `173ad6a` | só 5A | Comandos reais num clone descartável |
+| `run` despejava XML do PowerShell no terminal | `3c55686` | só 5A | Teste do verificador |
+| Cancelar execução dividia a cota de taxa com outras rotas (PD-10) | `a915463` | só 5B | O teste falha no código antigo |
+| Alerta 8 do CodeQL (arquivo de teste) | `865f7c5` | só 5B | Suíte; falta nova análise |
+| Painel de execução aparecia sem estilo | `8e574d4` | só 5B | Visto antes e depois no Edge |
+| O Model Gateway aceitava 11 formatos de credencial que a varredura já conhecia; changeset e Publisher, quase o mesmo | `139d92b`, `71b1cf2` | só 5B | Teste de paridade falha com cada guarda antiga |
+
+O commit `139d92b` foi criado com o teste de custo falhando; `71b1cf2` corrige. Só o conjunto dos dois é válido.
+
+#### Testes sobre `71b1cf2` (5B)
+
+| Suíte | Windows 11 | Linux (contêiner descartável) |
+|---|---|---|
+| runtime | 367: 364 ok, 3 pulados | 367 ok |
+| scripts | 196: 194 ok, 2 pulados | 196 ok |
+| verificador de escopo | 73: 72 ok, 1 pulado | 73 ok |
+| orquestrador | 326 ok | 326 ok |
+| dashboard | 91 ok | 91 ok |
+| Publisher | 53: 52 ok, 1 pulado | 53 ok |
+| Docker (`test:sandbox`) | 27 ok, sobre `a915463` | não executado em Linux nativo |
+
+- **Pulados no Windows:** link simbólico sem privilégio, FIFO e permissões POSIX. Todos rodaram no Linux.
+- **O Linux rodou sem o seccomp padrão do Docker**, que proíbe os namespaces usados pelo `run`.
+- **Também ok no Windows:** typecheck, lint, builds DEMO e PUBLICADO, `check-bundle`, varredura de segredos (árvore e histórico) e `npm audit`.
+- **5A:** regressão completa no Windows em `9c1fb20`/`173ad6a`; no Linux, só persistência (31) e verificador (73).
+- **Falha intermitente:** `chat-guard.test.ts` do Publisher falhou uma vez, sem mensagem, com outras suítes em paralelo. Passou nas 61 repetições seguintes, 58 delas sob carga. Causa **não comprovada** (PD-19).
+
+#### Interface
+
+Inspecionada no Edge, sem tela visível, com runtime e snapshot reais. DEMO foi vista também em 390 px. Sem erro no console, sem rolagem horizontal, sem token na página, no armazenamento ou nos pedidos do navegador.
+
+- **LOCAL:** conversa → plano → preparar → aprovar (recusado pela S20) → cancelar → runtime derrubado, com o aviso de "último estado conhecido".
+- **PUBLICADO:** sem conversas e sem execução.
+- **Não verificado:** leitor de tela, outros navegadores, uso por uma pessoa.
+
+#### Alertas do CodeQL (8 abertos; nenhum dispensado)
+
+| Alerta | Severidade | Local | Classificação | Situação |
+|---|---|---|---|---|
+| 5 | Alta | `journal.ts:473` | Real | Corrigido localmente |
+| 6, 7 | Alta | `agent-scope-check.mjs:340`, `385` | Real | Corrigidos localmente; o alerta pode persistir, porque a regra não reconhece a conferência pelo descritor |
+| 8 | Alta | `execution-contract.test.mjs:38` | Teste que só lê o repositório | Corrigido localmente |
+| 3 | Alta | `catalog.ts:61` | Mitigado: `fstat`, mesma identidade, vínculo único | Decisão sua |
+| 11 | Alta | Publisher `store.ts:72` | Mitigado, com testes de corrida | Decisão sua |
+| 10 | Alta | `loopContainer.ts:266` | Mitigado. Residual no Windows: troca dupla de diretório por quem já escreve no código do runtime | Decisão sua |
+| 9 | Alta | `loopIsolationProbe.ts:34` | Teste que tenta escrever em `/tmp` de propósito, dentro do contêiner | Decisão sua |
+
+#### Agentes: o que o motor decide de fato
+
+Medido com o Permission Engine sobre os 297 arquivos rastreados em `a915463`. **Hoje nenhum agente escreve nada.** A coluna "Escreveria" supõe o isolamento ligado. Para todos: leitura dos arquivos do projeto permitida (segredos negados); comandos, rede, modelos e publicação negados; repositório original nunca é alterado.
+
+| Agente | Escreveria | Restrição ou divergência |
+|---|---|---|
+| coordinator | 79 arquivos | Mesmo escopo do developer, mas não deveria implementar (PD-05) |
+| developer | 79 arquivos | O catálogo cita `apps/runtime/src/**`; o motor recusa (PD-06) |
+| documentation-engineer | 20 arquivos | Coerente |
+| qa-engineer | 0 existentes; só testes novos em `scripts/` e `apps/dashboard/src/` | Não alcança `apps/dashboard/test/` nem `apps/runtime/test/` (PD-06) |
+| devops-engineer | 0 | `.github/**` só com concessão da tarefa |
+| code-reviewer, security-reviewer, architect, accessibility-ux-reviewer | 0 | Coerentes |
+
+#### Componentes
+
+| Componente | Estado | Falta para concluir |
+|---|---|---|
+| Catálogo, nove agentes e adaptadores | Testado. O catálogo é neutro | PD-05, PD-06 |
+| Orquestrador | Testado. É componente do runtime, não um décimo agente | PD-07 |
+| Model Gateway | Testado só com provedores simulados; desligado por padrão, sem rota | Decisão sobre provedores (Z9) |
+| Permission Engine | Testado; consultado antes de cada ferramenta de arquivo | Execução real |
+| Eventos, conversas, idempotência e journal | Testado; persistência desligada por padrão | PD-09, PD-16 |
+| Coordinator de execução, aprovação e laço | Testado com simuladores e com Docker | S20 (PD-03, PD-04) |
+| Workspace, changeset e sandbox | Testado no Docker Desktop | PD-04 |
+| Runtime REST/SSE | Testado | PD-08 |
+| Dashboard | Testado e inspecionado por IA | Inspeção humana |
+| Publisher | Testado em ensaio, sem token de escrita; nada publicado | Repositório de dados |
+| Verificador e governança | Testado | PD-15, PD-17 |
+| CI e proteção da `main` | Verificado no GitHub | PD-01, PD-02, PD-13 |
+
+#### Cenários de execução (simuladores, S20 fechada)
+
+| Cenário | Coberto em |
+|---|---|
+| Ciclo completo; código errado ou reutilizado; plano ou hash alterado; aprovação vencida; cinco tentativas | `executionCoordinator.test.ts`, `approval.test.ts` |
+| Orçamento e tempo-limite; cancelamento em cada estado; concorrência entre conclusão e cancelamento | `executionCoordinator.test.ts` |
+| Falha ou silêncio do sandbox; parada não confirmada; runtime encerrando | `executionCoordinator.test.ts`, `sandboxRunner.test.ts` |
+| Rede, memória, processos, disco e órfãos | `sandbox.docker.ts`, `loopContainer.docker.ts` |
+| Cancelar com o chat em falha ou com as cotas esgotadas | `executionHttp.test.ts` |
+| Falha de armazenamento; processo morto no meio de backup ou restauração | `persistence.test.ts` (parte só na 5A) |
+
+**Limite:** execuções não são gravadas no journal. Depois de um reinício, a trilha delas se perde (D8).
+
+#### ADRs
+
+| ADR | Estado | Implementação | Divergência | Decisão sua |
+|---|---|---|---|---|
+| 0001 | Aceita | Sim | O `run` controla processos, o que o item 4 não previa | PD-15 |
+| 0002 | Aceita | Sim, em ensaio | Nenhuma encontrada | Repositório de dados |
+| 0003 rev. 6 | Aceita | Sim | O roteador trata letras parecidas de outras escritas além do texto aceito | PD-07 |
+| 0004 rev. 2 | Aceita, S20 fechada | Sim | O laço usa contêiner, não processo local | D2, antes da S20 |
+| 0005 | Proposta | Já aplicada no motor | Catálogo e motor divergem | PD-06 |
+| 0006 | Proposta | Sim, desligada | Sem prova em Linux nativo | PD-04 |
+| 0007 | Proposta | Sim, desligada | Sem criptografia nem retenção | PD-09 |
+
+#### Plano único
+
+Todos os itens abaixo dependem de você, exceto PD-11 e PD-19.
+
+| Prioridade | ID | O que falta | Dependência | Arquivos | Critério de aceitação | Estado |
+|---|---|---|---|---|---|---|
+| P0 | PD-01 | Revisão humana das PRs #1, #3 e #4, e um revisor com acesso de escrita que não seja o autor | — | — | Aprovação registrada | BLOQUEADO |
+| P0 | PD-16 | Levar os três commits da 5A à 5B (merge) e enviar as duas branches | Sua autorização | Conflitos abaixo | Regressão verde no resultado | BLOQUEADO |
+| P0 | PD-13 | Análise completa do CodeQL na 5A. Causa da lacuna comprovada: [limite de tamanho do diff](propostas/codeql-cobertura.md) | PD-16 | Nenhum | Análise no SHA revisado | PROPOSTO |
+| P0 | PD-12 | Decidir os alertas 3, 9, 10 e 11 | PD-13 | — | Nenhum alerta alto sem decisão | BLOQUEADO |
+| P1 | PD-02 | A PR #4 não dispara o CI sozinha | — | `.github/**` | CI verde no SHA revisado | BLOQUEADO |
+| P1 | PD-17 | Os testes de encerramento podem ser [pulados no Ubuntu do CI](propostas/ci-namespaces-linux.md) | PD-16 | `.github/**`, se confirmado | 73 testes sem pulados | PROPOSTO |
+| P1 | PD-15 | [Papel do `run`](propostas/papel-do-run.md) na ADR 0001 | — | ADR 0001 | Decisão registrada | PROPOSTO |
+| P1 | PD-05 | Reduzir a escrita do coordinator a documentação | — | `agents.json` | Escopo medido de novo | PROPOSTO |
+| P1 | PD-06 | Alinhar catálogo e motor; decidir onde o qa escreve | ADR 0005 | `agents.json`, `governance.ts` | Catálogo igual ao motor | PROPOSTO |
+| P2 | PD-03 | [Código de aprovação](propostas/codigo-aprovacao-exposicao.md) na rolagem do terminal | — | `announce.ts` | Alternativa escolhida, antes da S20 | PROPOSTO |
+| P2 | PD-04 | Sandbox em Linux nativo | — | `.github/**` | `test:sandbox` completo | PENDENTE |
+| P2 | PD-09 | Criptografia, retenção e execuções no journal | ADR 0007 | `storage/**` | Decisão registrada | PENDENTE |
+| P2 | PD-07 | Ratificar a emenda da ADR 0003 | — | ADR 0003 | ADR atualizada | PROPOSTO |
+| P2 | PD-08 | Contrato 404 | — | `contrato-404-tarefa.patch` | Patch aplicado e testado | PROPOSTO |
+| P2 | PD-18 | Tarefa real do Codex, com modelo, sob o `run` | PD-15 | — | Saída 0 numa tarefa real | PENDENTE |
+| P3 | PD-19 | Falha intermitente do `chat-guard.test.ts` | — | Publisher `test/` | Causa encontrada | PENDENTE |
+| P3 | PD-11 | Duplicações do §0.10 | PD-01 | §0.10 | Sem mudança de comportamento | PENDENTE |
+
+Concluídos: PD-10 (5B) e PD-14 (só na 5A).
+
+**Sobre o PD-16.** O §0.10 dizia que o merge 5A→5B não teria divergência; **isso estava errado**. A simulação, sem alterar nenhuma branch, mostra cinco conflitos:
+- em `journal.ts`, `persistence.test.ts`, `agent-scope-check.mjs` e ADR 0007, vale a versão da 5A, porque a 5B não os mudou desde então;
+- em `ioBoundary.test.ts`, a união das duas listas, à mão.
+
+#### Antes de integrar
+
+1. Autorizar o PD-16. Conferir a regressão do resultado.
+2. Enviar as duas branches e disparar a análise completa nas duas (`gh workflow run deploy.yml --ref <branch>`).
+3. Ver se o job do verificador pulou algum teste (PD-17) e decidir os alertas (PD-12).
+4. Revisar e integrar nesta ordem: **#1, #3, #4**. A #3 contém todos os commits da #1. A #4 depende da #3.
+5. Usar merge commit. Squash ou rebase da #1 ou da #3 reescreve os commits e cria conflitos na seguinte.
+6. Depois da #3, mudar a base da #4 para `main`. Aí o CI dela passa a rodar sozinho.
+7. A #3 sozinha leva à `main` as guardas de credencial antigas: a correção (`139d92b`, `71b1cf2`) está só na 5B.
+
+#### Critérios de prontidão para produção
+
+| Critério | Situação |
+|---|---|
+| Nenhuma vulnerabilidade P0/P1 conhecida sem tratamento | **Atendido localmente**; no GitHub, só depois do push |
+| CodeQL corrigido ou avaliado por você | **Não atendido** (PD-12, PD-13) |
+| Varredura de segredos | Atendido |
+| Permissões aplicadas | Parcial: decisão testada; sem execução real |
+| Encerramento comprovado de processos | Atendido nos limites do `run`; CI não confirmado |
+| Isolamento do sandbox | Parcial: só Docker Desktop |
+| Cancelamento e recuperação | Atendido com simuladores e Docker |
+| Publisher não expõe dado privado | Atendido em ensaio |
+| Interface reflete o runtime | Atendido em inspeção de IA |
+| Persistência e backup com política definida | **Não atendido** (PD-09) |
+| Testes em Windows e Linux | Atendido na 5B; parcial na 5A |
+| ADRs e código coerentes | **Não atendido** (PD-06, PD-07, PD-15) |
+| CI validado | **Não atendido** para os commits locais |
+| PRs prontas para revisão | **Não atendido** até o PD-16 |
+
+**O projeto não está pronto para produção.**
+
+#### Riscos residuais
+
+- Um processo com a mesma conta do usuário lê o banco e pode atacar o verificador.
+- O `run` não alcança trabalho entregue a outros serviços (Agendador de Tarefas, WMI, systemd, Docker).
+- Com a persistência ligada, as conversas ficam em claro no disco. No Windows, a permissão da pasta define quem lê.
+- Interrupção entre a troca do banco e a do arquivo `-wal` na restauração: o runtime recusa iniciar e o conserto é manual.
+- As guardas de credencial só pegam formatos conhecidos e sem codificação.
+
+#### Limites desta auditoria
+
+- **Lidas por inteiro:** ADRs 0001, 0002, 0005, 0006 e 0007, e a 0004 quase toda. **Só em partes:** ADR 0003 e sua revisão técnica, `bloco-5b-preparacao.md`, roadmap, project-map, `ci-sandbox-docker.md`, este plano, a matriz e o guia das PRs.
+- **Código não relido nesta etapa:** painéis e provedores do dashboard e as regras do orquestrador; valem os testes deles.
+- As revisões foram feitas pelo mesmo modelo que escreveu o código. **Não substituem revisão humana.**
 
 ## 1. Onde o produto está
 

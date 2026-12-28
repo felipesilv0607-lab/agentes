@@ -16,7 +16,17 @@ Em pull request, o CodeQL só relata alertas nas linhas do diff. Ele obtém essa
 
 `journal.ts` e `agent-scope-check.mjs` estão entre os 123 arquivos sem `patch`, embora sejam idênticos nas duas branches (em `457dbec`) e não existam na `main`. Por isso os alertas 5, 6 e 7 só apareceram na análise da 5B.
 
-Não é efeito de configuração: o job usa `security-extended` para JavaScript/TypeScript, sem filtro de caminhos. **Hipótese, não comprovada:** a API omite o `patch` por causa de um limite de tamanho da comparação.
+Não é efeito de configuração: o job usa `security-extended` para JavaScript/TypeScript, sem filtro de caminhos.
+
+**A omissão vem do limite de tamanho da comparação.** O GitHub documenta [20.000 linhas ou 1 MB por diff](https://docs.github.com/en/enterprise-server@3.21/repositories/creating-and-managing-repositories/repository-limits), e as contas fecham em duas comparações diferentes:
+
+| Comparação | Acumulado até o corte | Primeiro arquivo omitido | Com ele, passaria de |
+|---|---|---|---|
+| `main...feat/block-5a` | 119 arquivos, 19.784 linhas | `dockerRunner.ts`, 482 linhas | 20.000 linhas (20.266) |
+| `feat/runtime-blocks-1-2...feat/block-5a` | 107 arquivos, 1.021.379 bytes | `adr-0005-governanca-unificada.md`, 53.029 bytes | 1 MB (1.074.408 bytes) |
+| `feat/block-5a...feat/block-5b` | 102 arquivos, sem corte | nenhum | — |
+
+A partir do corte, todos os arquivos seguintes vêm sem `patch`.
 
 ## Arquivos omitidos
 
@@ -35,9 +45,11 @@ Dos 123, 74 são código:
 
 O check "CodeQL" da PR #3 **não** cobre esses 74 arquivos. Se ficasse verde, isso não provaria a ausência de alertas neles. A 5A nunca teve análise completa da branch.
 
+**Integrar a PR #1 antes não resolve:** a comparação restante ainda omite 54 dos 161 arquivos.
+
 ## Opções
 
-1. **Análise completa da `feat/block-5a` por disparo manual do workflow** (recomendada). Não muda `.github/**`. Exige o push dos commits e a sua autorização. Repetir a cada novo SHA a revisar.
+1. **Análise completa da `feat/block-5a` por disparo manual do workflow** (recomendada). Não muda `.github/**`. Depois do push autorizado: `gh workflow run deploy.yml --ref feat/block-5a`. O `deploy` não roda fora da `main`. Repetir a cada novo SHA a revisar.
 2. **Rodar a análise completa também em push para `feat/**`.** Automático, mas altera `.github/**` e gasta mais minutos de CI.
 3. **Dividir a PR #3.** Reduz o diff, mas desfaz a sequência já revisada. Não recomendada.
 
