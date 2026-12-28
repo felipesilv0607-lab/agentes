@@ -57,6 +57,7 @@ import type { ConversationStore } from "../chat/conversationStore.ts";
 import type { CursorCodec } from "../chat/cursor.ts";
 import { MAX_IDEMPOTENCY_ENTRIES } from "../chat/idempotency.ts";
 import type { IdempotencyStore } from "../chat/idempotency.ts";
+import { createExecutionRateLimiter } from "../chat/rateLimit.ts";
 import type { RateLimiter } from "../chat/rateLimit.ts";
 import { ChatError } from "../storage/unitOfWork.ts";
 import type { UnitOfWork } from "../storage/unitOfWork.ts";
@@ -333,6 +334,8 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     sendChatError(res, error);
   }
 
+  const executionLimiter = createExecutionRateLimiter();
+
   /** Rotas de execução do 5B: mesmo pipeline das rotas de chat (método, só token de escrita, falha fechada, limite de taxa, cabeçalhos, corpo). */
   function routeExecution(req: IncomingMessage, res: ServerResponse, chatDeps: ChatHttpDependencies, coordinator: ExecutionCoordinator, match: ExecutionRouteMatch, hasQuery: boolean): void {
     const methods = executionMethods(match);
@@ -357,8 +360,8 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
     if (match.id !== "cancel" && chatDeps.unitOfWork.failClosedReason() !== null) return sendError(res, 503, "storage-inconsistent");
     try {
       if (!isPost) return respond(res, handleExecutionGet(coordinator, match, hasQuery));
-      // Mesmo balde do cancelamento do chat: escritas raras, de uma pessoa.
-      const decision = chatDeps.limiter.take("cancel", now().getTime());
+      // Cancelar tem cota própria: nenhuma outra escrita impede de parar uma execução (PD-10).
+      const decision = executionLimiter.take(match.id === "cancel" ? "cancel" : "start", now().getTime());
       if (!decision.ok) {
         chatRejected.rateLimited += 1;
         return sendError(res, 429, "rate-limited", { "Retry-After": String(decision.retryAfterSeconds) });

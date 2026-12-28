@@ -3,9 +3,10 @@
  * estado dos agentes e API HTTP.
  *
  * INFRAESTRUTURA FUNCIONAL, NÃO AGENTES AUTÔNOMOS: nesta etapa o runtime não
- * executa ferramentas, não escreve em disco e não roda tarefas. Ele expõe o
- * catálogo, o estado (todos os agentes em repouso), os eventos e o status, e
- * decide permissões que ainda nenhum executor consulta. O Model Gateway existe
+ * executa ferramentas nem roda tarefas (S20 fechada), e só escreve em disco com
+ * `AGENTES_RUNTIME_DATA_DIR` (journal, ADR 0007, proposta). Ele expõe o catálogo,
+ * o estado (todos os agentes em repouso), os eventos e o status, e decide
+ * permissões que nenhuma execução real exercitou. O Model Gateway existe
  * (desativado por padrão), mas nenhuma rota HTTP e nenhum agente o aciona.
  */
 

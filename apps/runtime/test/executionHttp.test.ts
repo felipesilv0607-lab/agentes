@@ -181,6 +181,30 @@ test("auditoria de 2026-12-28: com o chat em falha fechada, cancelar a execuçã
   }
 });
 
+test("PD-10: com o limite do chat e o de preparar/aprovar esgotados, cancelar a execução ainda funciona; a cota de cancelar também tem fim", async () => {
+  const { runtime } = await start(true);
+  const port = runtime.port;
+  try {
+    const { cid, tid, agentId } = await plannedTask(port);
+    const route = `/api/conversations/${cid}/tasks/${tid}/executions`;
+    const dto = parseExecutionDto(JSON.parse((await post(port, route, { agentId })).body));
+    const until429 = async (send: () => Promise<RawResponse>): Promise<number> => {
+      for (let count = 0; count <= 40; count += 1) if ((await send()).status === 429) return count;
+      return Number.POSITIVE_INFINITY;
+    };
+    // Cancelamento de tarefa do chat (30/min) e preparo (30/min) até a recusa.
+    assert.ok((await until429(() => post(port, `/api/conversations/${cid}/tasks/task_x/cancel`, {}, { "If-Match": '"1"' }))) <= 40);
+    assert.ok((await until429(() => post(port, route, { agentId }))) <= 40);
+    const url = `/api/executions/${dto.executionId}/cancel`;
+    const cancelled = await post(port, url, {});
+    assert.equal(cancelled.status, 200, cancelled.body);
+    assert.equal(parseExecutionDto(JSON.parse(cancelled.body)).state, "cancelled");
+    assert.ok((await until429(() => post(port, url, {}))) <= 40, "cancelar não é ilimitado");
+  } finally {
+    await runtime.close();
+  }
+});
+
 test("revisão de backend, bug 1 (HTTP): cancelar a TAREFA encerra a execução que aguarda aprovação (SSE/GET mostram cancelled)", async () => {
   const { runtime } = await start(true);
   const port = runtime.port;

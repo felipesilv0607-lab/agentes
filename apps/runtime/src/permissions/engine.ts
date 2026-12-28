@@ -1,8 +1,9 @@
 /**
  * Permission Engine do runtime: decide, com NEGAÇÃO POR PADRÃO, se um agente
  * do catálogo pode executar uma ação. É o componente DESTINADO a ser a barreira
- * de permissões do runtime, mas HOJE APENAS DECIDE: nenhum executor o consulta,
- * logo não é barreira comprovada (Blocos 5 e 6). Não depende de
+ * de permissões do runtime. As ferramentas de arquivo e o coordinator do 5B o
+ * consultam a cada ação, mas atrás da S20 FECHADA: nenhuma execução real passou
+ * por ele, logo não é barreira comprovada (Blocos 5 e 6). Não depende de
  * `scripts/agent-scope-check.mjs`.
  *
  * Regras desta etapa (Bloco 2):
