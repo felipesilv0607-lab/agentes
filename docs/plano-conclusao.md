@@ -770,9 +770,9 @@ Testes em Linux, sem falhas nem pulados: runtime 361 (5B) e 261 (5A), scripts 19
 | #4 | 9 | `loopIsolationProbe.ts:34` | Teste que tenta escrever em `/tmp` de propósito, dentro do contêiner |
 | #4 | 8 | `execution-contract.test.mjs:38` | Teste que só lê o próprio repositório |
 
-Na branch 5B há mais três abertos, que o check da #4 não conta: 5 (`journal.ts:473`, leitura do backup recém-verificado), 6 e 7 (`agent-scope-check.mjs:340` e `385`, leitura após `lstat`, sem conferência por descritor). Os três precisam de análise antes de qualquer dispensa.
+Há mais três abertos, que nenhum dos dois checks conta: 5 (`journal.ts:473`), 6 e 7 (`agent-scope-check.mjs:340` e `385`). **Correção de 2026-12-28:** este texto os atribuía só à 5B. Os dois arquivos eram idênticos na 5A e não existem na `main`, então os alertas **entram pela PR #3**, cujo check não os mostra ([causa e proposta](propostas/codeql-cobertura.md)). Correção no §0.11.
 
-Este é o estado atual. Os §0.1 a §0.9 e os §1 a §8 ficam como histórico; onde divergirem, vale este.
+Os §0.1 a §0.9 e os §1 a §8 ficam como histórico; onde divergirem, vale este. O §0.11 atualiza os alertas 5, 6 e 7 e os commits das branches.
 
 **Afirmações antigas que não valem mais:**
 - §1 "Bloco 5B BLOQUEADO: ADR 0004 não aceita": a rev. 2 foi aceita em 2026-12-23 e o 5B está implementado, com a S20 fechada.
@@ -797,7 +797,10 @@ Este é o estado atual. Os §0.1 a §0.9 e os §1 a §8 ficam como histórico; o
 |---|---|---|---|---|---|---|
 | P0 | PD-01 | PRs #3 e #4 sem revisão humana (push feito em 2026-12-28) | Revisão (guia em `revisao-prs-3-4.md` §7) | Usuário | Aprovação humana registrada | BLOQUEADO |
 | P1 | PD-02 | A #4 não dispara o workflow de CI (`deploy.yml` só reage a `pull_request` para `main`); as execuções dela foram manuais | Incluir a base `feat/block-5a` ou manter o disparo manual | Usuário (`.github/**`) | CI verde no SHA revisado | BLOQUEADO |
-| P1 | PD-12 | Check "CodeQL" vermelho nas duas PRs | Dispensar os alertas mitigados com justificativa; analisar 5, 6 e 7 | Usuário | Nenhum alerta alto sem decisão | BLOQUEADO |
+| P1 | PD-12 | Check "CodeQL" vermelho nas duas PRs | Dispensar os alertas mitigados com justificativa. 5, 6 e 7: corrigidos localmente (§0.11), à espera de push e nova análise | Usuário | Nenhum alerta alto sem decisão | BLOQUEADO |
+| P1 | PD-13 | O CodeQL da PR #3 não cobre 74 arquivos de código | [`codeql-cobertura.md`](propostas/codeql-cobertura.md): análise completa da 5A por disparo manual | Usuário (push e disparo; `.github/**` só na opção 2) | Análise completa no SHA revisado | PROPOSTO |
+| P2 | PD-14 | As instruções do Codex ainda mandam usar `check`, que agora nunca devolve 0. Falha fechada: o coordinator rejeita a saída 2 | Trocar por `run` nas instruções e adaptadores, e testar o `run` com o Codex real | Usuário (instruções dos agentes) | Tarefa real verificada com saída 0 | PROPOSTO |
+| P2 | PD-15 | O item 4 da ADR 0001 diz que o verificador não recebe novas responsabilidades de proteção; o `run` confirma e força o encerramento do agente | Confirmar que o `run` cabe no papel de detecção auxiliar, ou movê-lo para outro script | Usuário (ADR aceita) | Decisão registrada | PENDENTE |
 | P1 | PD-03 | Código de aprovação na rolagem do terminal | [`codigo-aprovacao-exposicao.md`](propostas/codigo-aprovacao-exposicao.md) | Usuário, antes da S20 | Alternativa escolhida | PROPOSTO |
 | P1 | PD-04 | Isolamento medido só no Docker Desktop/WSL2 | Rodar `test:sandbox` em Linux nativo; job em `ci-sandbox-docker.md` | Usuário | Suíte completa em Linux | PENDENTE |
 | P1 | PD-05 | `coordinator` e `developer` têm o mesmo `writeScope`; as instruções do coordinator dizem para não implementar ao delegar | Reduzir o do coordinator a documentação | Usuário (catálogo) | Escopo efetivo medido de novo | PROPOSTO |
@@ -838,7 +841,7 @@ Sem dono no catálogo: `apps/publisher/**` e `packages/**`. Mudanças ali são h
 | Leitura de flag | `parseFlag` e `parseChatEnabled` | Consolidar |
 | `isoSeconds` | Servidor, Coordinator e gateway | Consolidar |
 | Cabeçalhos de escrita | Rotas de chat e de execução | Consolidar, com os testes das duas |
-| Leitura segura | `readRegular` e `readCatalogFile` | Manter por ora: erros e apps diferentes |
+| Leitura segura | `readRegular`, `readCatalogFile` e `readStable` | Manter: apps diferentes, e o verificador é copiado como arquivo único, sem importar nada do repositório. Dentro dele há uma só implementação |
 | Correções repetidas entre branches | Matriz abaixo | Manter: evitá-las exigiria merge ou reescrita |
 
 **Reconciliação 5A × 5B** (nenhum merge ou rebase nesta etapa)
@@ -856,6 +859,8 @@ Sem dono no catálogo: `apps/publisher/**` e `packages/**`. Mudanças ali são h
 | AC-01 | 5A | `e24e486` | 5B `f392a02` | Sim | Sim |
 | AC-06 | 5A | `6eadd3b` | 5B `81d3cf7` | Sim | Sim |
 | AC-05 (chat) | 5A | `fd74398` | 5B `b14af20` | Sim | Sim |
+| CodeQL 5 | 5A | `04b726e` | 5B `362627b` | Sim | Sim |
+| CodeQL 6 e 7 | 5A | `bdba95b` | 5B `ed30564` | Sim | Sim |
 | AC-04, AC-05 (execução), AC-07 | 5B | `a7e4588`, `76f0304`, `f9c4c56` | Só 5B: o código não existe na 5A | Sim | Sim |
 
 Os pares AC foram levados com `cherry-pick -x`. O próximo merge 5A→5B, quando autorizado, encontra o mesmo conteúdo dos dois lados.
@@ -878,6 +883,38 @@ Os pares AC foram levados com `cherry-pick -x`. O próximo merge 5A→5B, quando
 `f9c4c56` muda só `executionGate.test.ts`: depois dele rodaram esse arquivo (7/7), o typecheck do runtime e o lint.
 
 **Limites desta auditoria:** as ADRs 0001 a 0007, `bloco-5b-preparacao.md`, o roadmap e o project-map foram consultados por busca e por trechos, não lidos por inteiro. A inspeção visual da interface não foi refeita. Auditoria de IA não é aprovação.
+
+### 0.11 Alertas 5, 6 e 7 do CodeQL (2026-12-28) — S20 continua FECHADA
+
+**Estado: correções IMPLEMENTADAS e TESTADAS localmente, sem push.** No GitHub os três alertas continuam **abertos**; só uma nova análise pode fechá-los. A regra `js/file-system-race` pode continuar apontando a leitura do verificador: ela não reconhece a conferência pelo descritor (é o caso do alerta 11). Nenhum alerta foi dispensado.
+
+| Alerta | Causa | Correção | Commits (5A / 5B) |
+|---|---|---|---|
+| 5 | O `VACUUM INTO` gravava direto no destino. Um arquivo vazio plantado recebia as conversas, e um hardlink ou link simbólico as levava para fora antes da recusa. No Linux o backup saía 0644 | Cópia feita e conferida em pasta 0700 dentro dos dados; publicação em arquivos criados com exclusividade, 0600, usados só pelo descritor; falha desfaz tudo. O banco restaurado também é 0600 | `04b726e` / `362627b` |
+| 6 e 7 | `lstat` e leitura pelo nome. Um processo sincronizado com as duas passagens escondia arquivo, `.git/config` ou junction, com saída 0 | Leitura única `readStable`, pelo descritor, com identidade conferida antes e depois; as passagens comparam também versões; hardlink novo é violação | `bdba95b` / `ed30564` |
+| 6 e 7 | Alteração depois da última leitura | Subcomando `run`: o sistema confirma que não resta processo do agente antes da leitura. `check` nunca mais devolve 0 | os mesmos |
+
+**Evidência local**
+
+| Verificação | Resultado |
+|---|---|
+| Testes novos do backup contra o código antigo | 3 falham, como esperado; com a correção, passam |
+| Mutações | 17 de 17 mortas (7 no backup, 10 no verificador) |
+| Linux (contêiner descartável, usuário comum) | persistência 26/26 e verificador 73/73, sem pulados. Contêiner sem o seccomp padrão, que proíbe namespaces |
+| Regressão da 5A (Windows) | runtime 266 (2 pulados), scripts 194 (2 pulados) + 73 (1 pulado), orquestrador 326, dashboard 80, Publisher 53 (1 pulado) |
+| Regressão da 5B (Windows) | runtime 366 (3 pulados), scripts 194 (2 pulados) + 73 (1 pulado), orquestrador 326, dashboard 91, Publisher 53 (1 pulado) |
+| Sandbox Docker (5B) | 27/27 |
+| Nas duas | typecheck, lint, builds DEMO e PUBLICADO, `check-bundle`, varredura de segredos (árvore e histórico) e `npm audit` sem erro |
+
+**Riscos residuais**
+- Processo com a **mesma conta**: lê o banco original, altera o backup depois de publicado e pode atacar o verificador. O manifesto do backup não é assinado.
+- Backup no Windows: quem lê é definido pela ACL da pasta de destino.
+- Runtime morto no meio do backup: pode sobrar uma pasta `.backup-*` nos dados, com uma cópia das conversas.
+- `run` não alcança trabalho entregue a serviços externos (WMI, Agendador de Tarefas, systemd, Docker) e **não foi testado com o Codex real**.
+- Linux que proíbe namespaces a usuários comuns (padrão do Ubuntu 24.04): `run` recusa com saída 2, e no CI os testes dele podem ser pulados.
+- Windows sem privilégio não cria link simbólico de arquivo: esses casos só foram exercitados no Linux.
+
+A revisão adversarial foi feita pelo mesmo modelo que escreveu o código. **Não substitui revisão humana.**
 
 ## 1. Onde o produto está
 

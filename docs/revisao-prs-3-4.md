@@ -276,3 +276,18 @@ Substitui as contagens e os riscos correspondentes de 7.1 e 7.2. **As duas branc
 - `normalize.ts`: a mudança de comportamento acima depende da emenda da ADR 0003.
 - A expressão de chave privada, que precisa ser igual nas quatro guardas.
 - A #4 não dispara o CI sozinha: `deploy.yml` só reage a `pull_request` para `main`. As execuções dela foram manuais.
+
+### 7.5 Alertas 5, 6 e 7 do CodeQL (2026-12-28, commits locais, sem push)
+
+Os três entram pela **PR #3**, não só pela #4, como este guia e o plano indicavam. Correção, evidência e riscos: [plano §0.11](plano-conclusao.md).
+
+- **PR #3:** `04b726e` (backup) e `bdba95b` (verificador), sobre `fd74398`.
+- **PR #4:** os mesmos dois por `cherry-pick -x` (`362627b`, `ed30564`), mais os commits de documentação. Os arquivos corrigidos são idênticos nas duas branches, exceto dois de teste que já divergiam (`ioBoundary.test.ts` e `agent-scope-check.test.mjs`).
+
+**Confira com atenção:**
+- `journal.ts`: `createBackupStage`, `reserveFile`, `fillReserved` e `discardReserved`. É o único trecho do journal que apaga arquivos, e só os que ele mesmo criou.
+- `journal.ts`: diretório de dados gravável por grupo ou outros (POSIX) agora recusa o backup.
+- `agent-scope-check.mjs`: `readStable` e a seção "Encerramento do agente", com o código C# do Job Object.
+- Mudança de uso: `check` sem violações agora devolve 2. Só `run` devolve 0.
+- `ioBoundary.test.ts`: a lista de funções de arquivo permitidas ao journal cresceu.
+- O check do CodeQL da #3 não cobre 74 arquivos de código: [`codeql-cobertura.md`](propostas/codeql-cobertura.md).

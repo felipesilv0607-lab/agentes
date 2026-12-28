@@ -60,7 +60,7 @@ Fonte das variáveis: os cabeçalhos de `apps/runtime/src/config.ts`, `apps/runt
 
 - **Não defina `AGENTES_RUNTIME_DATA_DIR` antes da decisão D8** (ADR 0007, proposta): o journal grava o conteúdo das conversas em claro, sem exclusão nem retenção, e a exceção Q1 da ADR 0003 deixa de valer. Sem a variável, nada é gravado em disco.
 - Conferir: `npm run storage -- verify <dados>\runtime.sqlite`, em `apps/runtime`.
-- Backup: `npm run storage -- backup <dados> <destino>`, de preferência com o runtime parado (o journal usa bloqueio exclusivo).
+- Backup: `npm run storage -- backup <dados> <destino>`, com o runtime **parado** (o journal usa bloqueio exclusivo). Use uma pasta de destino só sua: no Windows, quem lê o backup é definido pela permissão da pasta. Se o processo for interrompido, apague a pasta `.backup-*` que sobrar no diretório de dados: ela contém uma cópia das conversas.
 - Restauração: `npm run storage -- restore <backup> <dados> [--replace]`, com o runtime **parado**.
 - Se a cadeia, o esquema ou os dados estiverem inconsistentes, a inicialização é recusada (falha fechada). Não edite o banco à mão: restaure um backup conferido.
 - Relógio que volta (NTP, VM): até 24 h é tolerado na idempotência persistida. Além disso, a inicialização é recusada.
