@@ -140,7 +140,7 @@ export function ExecutionPanel({ task, state, client }: { task: TaskDto; state: 
               Código do terminal
               <input value={code} onChange={(event) => setCode(event.target.value)} maxLength={8} autoComplete="off" spellCheck={false} inputMode="text" />
             </label>
-            <button type="submit" disabled={busy || code.trim().length !== 8}>Conferir e aprovar</button>
+            <button type="submit" className="button-primary" disabled={busy || code.trim().length !== 8}>Conferir e aprovar</button>
           </form>
         )}
         {dto !== undefined && !terminal && !dto.stopRequested && (
