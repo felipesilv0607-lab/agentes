@@ -926,17 +926,28 @@ A revisão adversarial foi feita pelo mesmo modelo que escreveu o código. **Nã
 
 | Branch | No GitHub | Local, sem push |
 |---|---|---|
-| `feat/block-5a` (PR #3) | `fd74398` | `04b726e`, `bdba95b`, `9c1fb20`, `173ad6a`, `3c55686` |
-| `feat/block-5b` (PR #4) | `457dbec` | Tudo depois de `457dbec`; código até o merge `a909e99` |
+| `feat/block-5a` (PR #3) | `fd74398` | `04b726e`, `bdba95b`, `9c1fb20`, `173ad6a`, `3c55686`, `a3653f5`, `a29ae92` |
+| `feat/block-5b` (PR #4) | `457dbec` | Tudo depois de `457dbec`; código até o segundo merge, `8fea28b` |
 
 **Merge local da 5A na 5B (PD-16): feito em 2026-12-28, com autorização do usuário e sem push.** Commit `a909e99`, pais `015dbe5` (5B) e `3c55686` (5A). Os HEADs anteriores estão em `backup/pre-merge-5b-20261228` e `backup/pre-merge-5a-20261228`.
 
 | Conflito | Resolução | Conferência |
 |---|---|---|
 | `storage/journal.ts`, `persistence.test.ts`, ADR 0007, `agent-scope-check.mjs` | Versão da 5A | A 5B estava idêntica a `bdba95b`, base da mudança da 5A; o resultado é igual ao arquivo da 5A |
-| `ioBoundary.test.ts` | União das duas listas (a 5A só acrescenta `readdirSync`) | As entradas próprias da 5B continuam |
+| `ioBoundary.test.ts` | União das duas listas. Da 5A vêm `readdirSync` (linha em conflito), `pathToFileURL` e as seis entradas de `leftovers.ts` | Por programa: 78 entradas na 5A, 96 na 5B, 104 na união; nenhuma falta, sobra ou se repete |
 
 O resultado difere da 5B anterior exatamente nos 22 arquivos que a 5A mudou, com as mesmas linhas.
+
+**Defeitos achados na revisão de `a909e99` e corrigidos na 5A.** Os dois vinham da 5A, não do merge.
+
+| | Defeito A (`9c1fb20`) | Defeito B (`3c55686`) |
+|---|---|---|
+| Causa | A limpeza media a idade pela data de conteúdo. No Windows, a cópia da restauração herda a data do backup. A restauração não segurava nenhuma trava | A conferência do XML estava no comando `snapshot`, que não usa o PowerShell |
+| Efeito | `leftovers --remove` podia apagar a cópia de uma restauração em andamento. A troca falhava no meio e o runtime abria um banco vazio | O teste passava sem a correção do `run` |
+| Correção | `a3653f5`: trava do diretório de dados, nova conferência antes da troca, troca desfeita em caso de falha, marcador `.restore-pending` e idade pela data mais recente | `a29ae92`: o teste exige que o terminal do `run` tenha só o que o agente escreveu |
+| Prova | Nove testes novos, todos reprovados pelo código antigo; 11 mutações pontuais mortas; restauração real pausada em três pontos | Sem a correção do `run`, falha com o XML |
+
+**Segundo merge local da 5A na 5B: `8fea28b`**, pais `d62c403` e `a29ae92`, sem conflito e sem push. Mudou só os cinco arquivos das correções, com as mesmas linhas. Referências: `backup/pre-merge2-5b-20261228` e `backup/pre-merge2-5a-20261228`.
 
 As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são rascunhos. O repositório tem **um só colaborador, que é o autor**: hoje ninguém pode dar a aprovação que a `main` exige.
 
@@ -947,7 +958,8 @@ As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são
 | Sobras de backup e restauração interrompidos têm limpeza segura | `9c1fb20` | 5A e 5B | Processos mortos no meio; 12 mutações mortas |
 | Restauração interrompida fazia o runtime criar um banco vazio, sem aviso | `9c1fb20` | 5A e 5B | Agora recusa iniciar |
 | Instruções do Codex mandavam usar `check`, que nunca devolve 0 (PD-14) | `173ad6a` | 5A e 5B | Comandos reais num clone descartável |
-| `run` despejava XML do PowerShell no terminal | `3c55686` | 5A e 5B | Teste do verificador |
+| `run` despejava XML do PowerShell no terminal | `3c55686`; teste em `a29ae92` | 5A e 5B | O teste original não provava nada; o novo falha sem a correção |
+| Limpeza podia apagar uma restauração em andamento, e a falha virava banco vazio | `a3653f5` | 5A e 5B | Ver o defeito A, acima |
 | Cancelar execução dividia a cota de taxa com outras rotas (PD-10) | `a915463` | só 5B | O teste falha no código antigo |
 | Alerta 8 do CodeQL (arquivo de teste) | `865f7c5` | só 5B | Suíte; falta nova análise |
 | Painel de execução aparecia sem estilo | `8e574d4` | só 5B | Visto antes e depois no Edge |
@@ -955,11 +967,11 @@ As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são
 
 O commit `139d92b` foi criado com o teste de custo falhando; `71b1cf2` corrige. Só o conjunto dos dois é válido.
 
-#### Testes sobre `a909e99` (5B integrada)
+#### Testes sobre `8fea28b` (5B integrada)
 
 | Suíte | Windows 11 | Linux (contêiner descartável) |
 |---|---|---|
-| runtime | 372: 369 ok, 3 pulados | 372 ok |
+| runtime | 381: 378 ok, 3 pulados | 381 ok |
 | scripts | 197: 195 ok, 2 pulados | 197 ok |
 | verificador de escopo | 73: 72 ok, 1 pulado | 73 ok |
 | orquestrador | 326 ok | 326 ok |
@@ -970,7 +982,7 @@ O commit `139d92b` foi criado com o teste de custo falhando; `71b1cf2` corrige. 
 - **Pulados no Windows:** link simbólico sem privilégio, FIFO e permissões POSIX. Todos rodaram no Linux.
 - **O Linux rodou sem o seccomp padrão do Docker**, que proíbe os namespaces usados pelo `run`.
 - **Também ok no Windows:** typecheck, lint, builds DEMO e PUBLICADO, `check-bundle`, varredura de segredos (árvore e histórico) e `npm audit`.
-- **5A em `3c55686`:** as mesmas verificações no Windows, sem falha (runtime 271, scripts 195, verificador 73, orquestrador 326, dashboard 80, Publisher 53). No Linux, as mesmas suítes, sem pulados.
+- **5A em `a29ae92`:** as mesmas verificações no Windows, sem falha (runtime 280, scripts 195, verificador 73, orquestrador 326, dashboard 80, Publisher 53). No Linux, as mesmas suítes, sem pulados.
 - **Falha intermitente:** `chat-guard.test.ts` do Publisher falhou uma vez, sem mensagem, com outras suítes em paralelo. Passou nas 61 repetições seguintes, 58 delas sob carga. Causa **não comprovada** (PD-19).
 
 #### Interface
@@ -1076,7 +1088,7 @@ Concluídos: PD-10, PD-14 e a parte local do PD-16.
 
 #### Antes de integrar
 
-1. Revisar o merge local `a909e99` (feito e testado).
+1. Revisar os merges locais `a909e99` e `8fea28b` e as correções `a3653f5` e `a29ae92`.
 2. Autorizar o push. Enviar as duas branches e disparar a análise completa nas duas (`gh workflow run deploy.yml --ref <branch>`).
 3. Ver se o job do verificador pulou algum teste (PD-17) e decidir os alertas (PD-12).
 4. Revisar e integrar nesta ordem: **#1, #3, #4**. A #3 contém todos os commits da #1. A #4 depende da #3.
@@ -1110,7 +1122,9 @@ Concluídos: PD-10, PD-14 e a parte local do PD-16.
 - Um processo com a mesma conta do usuário lê o banco e pode atacar o verificador.
 - O `run` não alcança trabalho entregue a outros serviços (Agendador de Tarefas, WMI, systemd, Docker).
 - Com a persistência ligada, as conversas ficam em claro no disco. No Windows, a permissão da pasta define quem lê.
-- Interrupção entre a troca do banco e a do arquivo `-wal` na restauração: o runtime recusa iniciar e o conserto é manual.
+- Processo morto entre a troca do banco e a do arquivo `-wal` na restauração: o runtime recusa iniciar e o conserto é manual.
+- A trava do diretório de dados só vale entre processos deste código na mesma máquina. Outro programa, ou uma versão antiga do código, não a respeita; contra a versão antiga resta a idade mínima de 1 hora.
+- Queda de energia no meio da restauração: a ordem das renomeações no disco depende do sistema de arquivos. Não testado.
 - As guardas de credencial só pegam formatos conhecidos e sem codificação.
 
 #### Limites desta auditoria
