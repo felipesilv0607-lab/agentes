@@ -484,7 +484,8 @@ const blobAt = (root, commit, file) => git(root, ["cat-file", "blob", `${commit}
 
 function isInside(child, parent) {
   const rel = path.relative(parent.toLowerCase(), child.toLowerCase());
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  // `..nome` é um diretório DENTRO do pai: só `..` e `../` saem dele (auditoria de 2026-12-28).
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 const runningScript = () => fileURLToPath(import.meta.url);

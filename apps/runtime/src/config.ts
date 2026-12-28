@@ -83,6 +83,17 @@ function parseToken(raw: string | undefined, name = "AGENTES_RUNTIME_TOKEN"): st
 }
 
 /**
+ * `child` é `parent` ou está abaixo dele (só texto: não resolve links). Fonte única do runtime.
+ * Auditoria de 2026-12-28: três cópias usavam `startsWith("..")` e tratavam um diretório chamado
+ * `..dados`, DENTRO do pai, como se estivesse fora.
+ */
+export function isInsideDir(child: string, parent: string): boolean {
+  const relative = path.relative(parent, child);
+  // Sai do pai só quem começa pelo SEGMENTO `..` (path.relative usa o separador da plataforma).
+  return relative.split(process.platform === "win32" ? "\\" : "/")[0] !== ".." && !path.isAbsolute(relative);
+}
+
+/**
  * Bloco 7: diretório do journal. Absoluto, sem caractere de controle, e FORA da
  * raiz do repositório (o banco guarda o texto das conversas; dentro do repositório
  * ele seria legível por agentes e poderia ir para um commit).
@@ -94,8 +105,7 @@ function parseDataDir(raw: string | undefined, repoRoot: string): string | null 
   if (raw.length > 512 || /[\u0000-\u001f\u007f]/.test(raw) || !path.isAbsolute(raw) || /^[\\/]{2}/.test(raw)) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR precisa ser um caminho absoluto válido");
   const resolved = path.resolve(raw);
   const fold = (value: string): string => (process.platform === "win32" ? value.toLowerCase() : value);
-  const relative = path.relative(fold(path.resolve(repoRoot)), fold(resolved));
-  if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR não pode ficar dentro do repositório");
+  if (isInsideDir(fold(resolved), fold(path.resolve(repoRoot)))) throw new ConfigError("AGENTES_RUNTIME_DATA_DIR não pode ficar dentro do repositório");
   return resolved;
 }
 

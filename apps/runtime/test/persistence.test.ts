@@ -20,7 +20,7 @@ import { createConversationStore } from "../src/chat/conversationStore.ts";
 import { ConfigError, DEFAULT_REPO_ROOT, loadConfig } from "../src/config.ts";
 import { createInMemoryEventStore } from "../src/events/eventStore.ts";
 import type { StoredEvent } from "../src/events/eventStore.ts";
-import { backupDatabase, JOURNAL_FILE, JournalError, manifestPathFor, openJournal, restoreDatabase, verifyDatabase } from "../src/storage/journal.ts";
+import { backupDatabase, isInsideRoot, JOURNAL_FILE, JournalError, manifestPathFor, openJournal, restoreDatabase, verifyDatabase } from "../src/storage/journal.ts";
 import type { JournalCommitter } from "../src/storage/journal.ts";
 import { ChatError, createUnitOfWork } from "../src/storage/unitOfWork.ts";
 import { auth, rawRequest, TEST_TOKEN, validEvent } from "./helpers.ts";
@@ -138,7 +138,7 @@ test("observabilidade sem chat: eventos de `append` também persistem; sem diret
 
 test("configuração: diretório relativo, com controle ou dentro do repositório é recusado", () => {
   const env = (dir: string) => ({ AGENTES_RUNTIME_TOKEN: TEST_TOKEN, AGENTES_RUNTIME_DATA_DIR: dir });
-  for (const dir of ["dados", "./dados", `${tmpdir()}\u0000x`, DEFAULT_REPO_ROOT, path.join(DEFAULT_REPO_ROOT, "data"), path.join(DEFAULT_REPO_ROOT, "apps", "runtime", ".data")]) {
+  for (const dir of ["dados", "./dados", `${tmpdir()}\u0000x`, DEFAULT_REPO_ROOT, path.join(DEFAULT_REPO_ROOT, "data"), path.join(DEFAULT_REPO_ROOT, "..dados"), path.join(DEFAULT_REPO_ROOT, "apps", "runtime", ".data")]) {
     assert.throws(() => loadConfig(env(dir)), ConfigError, dir);
   }
   if (process.platform === "win32") assert.throws(() => loadConfig(env(DEFAULT_REPO_ROOT.toUpperCase())), ConfigError);
@@ -411,6 +411,10 @@ test("achado 2: diretório de dados por junção, \\\\?\\, UNC ou dentro da raiz
   assert.throws(() => openJournal(viaJunction, { forbiddenRoot: fakeRepo }), (error: unknown) => error instanceof JournalError && error.code === "data-dir-inside-repository");
   assert.equal(existsSync(path.join(fakeRepo, "dados")), false, "nada criado dentro da raiz proibida");
   assert.throws(() => openJournal(path.join(fakeRepo, "x"), { forbiddenRoot: fakeRepo }), JournalError);
+  // Auditoria de 2026-12-28: `..dados` fica dentro da raiz; um irmão da raiz, não.
+  assert.throws(() => openJournal(path.join(fakeRepo, "..dados"), { forbiddenRoot: fakeRepo }), (error: unknown) => error instanceof JournalError && error.code === "data-dir-inside-repository");
+  assert.equal(existsSync(path.join(fakeRepo, "..dados")), false);
+  assert.equal(isInsideRoot(path.join(path.dirname(fakeRepo), "irmao"), fakeRepo), false);
   for (const raw of ["\\\\?\\C:\\dados", "\\\\localhost\\C$\\dados", "\\\\.\\C:\\dados", "//server/share"]) {
     assert.throws(() => loadConfig({ AGENTES_RUNTIME_TOKEN: TEST_TOKEN, AGENTES_RUNTIME_DATA_DIR: raw }), ConfigError, raw);
   }
