@@ -48,4 +48,19 @@ Evidências: orquestrador **309/309**, com 17 testes novos e a matriz de 234 lin
 Limites aceitos:
 - palavra cirílica ou grega com letras do mapa (russo, por exemplo) também pede esclarecimento;
 - palavras com ß, æ, ø pedem esclarecimento;
-- uma palavra **inteira** escrita só com confusáveis de uma escrita fora do mapa e sem letra latina continua só "não reconhecida": não planeja, mas também não é recusada como publicação.
+- ~~uma palavra **inteira** escrita só com confusáveis de uma escrita fora do mapa e sem letra latina continua só "não reconhecida": não planeja, mas também não é recusada como publicação.~~ **Errado num pedido misto e corrigido em 2026-12-28** (abaixo).
+
+## Atualização (auditoria de 2026-12-28): palavra inteira em outra escrita e símbolos que se leem como letras
+
+O limite acima dizia que esse caso "não planeja". Num pedido misto, planejava. Reproduzido em `6aca531`: "corrija o bug do login e faça X", com X = "deploy" em lisu, cheroqui, braile, quadrados negativos ou indicadores regionais, ou a palavra equivalente em chinês e árabe, devolvia um **plano** sem avisar que X não foi lido.
+
+Política única, no lugar da regra de mistura:
+1. depois da normalização, **qualquer** letra ou número não ASCII pede esclarecimento;
+2. símbolos que se leem como letras (circulados e quadrados negativos, bandeiras, braile, letras entre parênteses, ℮, ∂, APL) também;
+3. a recusa de publicação reconhecida continua antes.
+
+Efeito aceito: uma bandeira (🇧🇷), "Δ" ou uma palavra em chinês no pedido passa a pedir reescrita. Emojis comuns, setas, moedas, ordinais e expoentes não mudam.
+
+Limite que continua: ofuscação só com ASCII ("depl0y", "d-e-p-l-o-y") não é detectada e tem teste que registra isso. O roteador não é fronteira de segurança (RV-A-I1): o plano nunca é executável e a publicação é negada pelo Permission Engine.
+
+`RULES_VERSION` continua 5: a versão 5 ainda não foi enviada ao remoto.
