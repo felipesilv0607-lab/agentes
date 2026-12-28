@@ -354,3 +354,33 @@ test("F10: datas da execução têm dia, mês, ano, hora e fuso; data inválida 
   assert.match(formatExecutionDate("2026-12-23T23:30:00.000Z", { timeZone: "America/Sao_Paulo" }), /^23\/12\/2026, 20:30 (BRT|GMT-3)$/);
   assert.equal(formatExecutionDate("não é data"), "data inválida");
 });
+
+const makeDto = dto;
+test("auditoria de 2026-12-28: aprovação presa estoura o prazo e o cancelamento volta a funcionar", async () => {
+  const dto = makeDto("awaiting-approval");
+  let stuck = false;
+  const c = new RuntimeExecutionClient({
+    baseUrl: "/runtime-api",
+    requestTimeoutMs: 50,
+    digest: async (text) => sha(text),
+    events: { subscribe: () => () => undefined },
+    fetch: async (url, init) => {
+      if (stuck && url.endsWith("/approve")) {
+        return new Promise<Response>((_resolve, reject) => {
+          const giveUp = setTimeout(() => reject(new Error("cliente sem tempo-limite")), 3000);
+          init?.signal?.addEventListener("abort", () => (clearTimeout(giveUp), reject(new DOMException("tempo", "TimeoutError"))));
+        });
+      }
+      return json(200, url.endsWith("/cancel") ? makeDto("cancelled", { reason: "cancelled-by-user", revision: 2 }) : dto);
+    },
+  });
+  await c.load(dto.conversationId, dto.taskId);
+  stuck = true;
+  const started = performance.now();
+  await c.approve(dto.taskId, "ABCD2345");
+  assert.ok(performance.now() - started < 2000, "desistiu pelo prazo do cliente");
+  assert.equal(c.getState().busy, null);
+  assert.match(c.getState().errors[dto.taskId] ?? "", /Falha ao falar com o runtime/);
+  await c.cancel(dto.taskId);
+  assert.equal(c.getState().byTask[dto.taskId]!.state, "cancelled");
+});

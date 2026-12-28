@@ -16,7 +16,7 @@
 import { canonicalExecutionBinding, parseExecutionDto, TERMINAL_STATES } from "../../../../../packages/contracts/src/execution.ts";
 import { STREAM_OPENED_EVENT } from "../observability/types.ts";
 import type { ExecutionDto } from "../../../../../packages/contracts/src/execution.ts";
-import { readTextLimited } from "../observability/http.ts";
+import { LOCAL_REQUEST_TIMEOUT_MS, readTextLimited } from "../observability/http.ts";
 import { initialExecutionState } from "./types.ts";
 import type { ExecutionClient, ExecutionState } from "./types.ts";
 
@@ -116,6 +116,8 @@ export interface RuntimeExecutionOptions {
   events: { subscribe(listener: (event: { name: string; data: unknown }) => void): () => void };
   fetch?: FetchLike;
   digest?: Digest;
+  /** Prazo de cada pedido (só testes o mudam): um pedido preso não pode impedir o cancelamento. */
+  requestTimeoutMs?: number;
 }
 
 export class RuntimeExecutionClient implements ExecutionClient {
@@ -124,6 +126,7 @@ export class RuntimeExecutionClient implements ExecutionClient {
   readonly #baseUrl: string;
   readonly #fetch: FetchLike;
   readonly #digest: Digest;
+  readonly #timeoutMs: number;
   readonly #events: RuntimeExecutionOptions["events"];
   #off: (() => void) | null = null;
 
@@ -132,6 +135,7 @@ export class RuntimeExecutionClient implements ExecutionClient {
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#digest = options.digest ?? webDigest;
     this.#events = options.events;
+    this.#timeoutMs = options.requestTimeoutMs ?? LOCAL_REQUEST_TIMEOUT_MS;
   }
 
   getState = (): ExecutionState => this.#state;
@@ -174,7 +178,7 @@ export class RuntimeExecutionClient implements ExecutionClient {
       text = JSON.stringify(body ?? {});
       headers["content-type"] = "application/json";
     }
-    const response = await this.#fetch(`${this.#baseUrl}${path}`, { method, headers, body: text, cache: "no-store", credentials: "same-origin" });
+    const response = await this.#fetch(`${this.#baseUrl}${path}`, { method, headers, body: text, cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(this.#timeoutMs) });
     const raw = await readTextLimited(response, MAX_EXECUTION_JSON_BYTES);
     if (!response.ok) {
       let code: string | null = null;
