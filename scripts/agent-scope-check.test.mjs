@@ -300,7 +300,6 @@ async function snapshot(repo, agent) {
   const dir = path.join(repo.outside, `snap-${agent}-${++snapCounter}`);
   const r = await run(repo.dir, ["snapshot", "--agent", agent, "--out", dir, "--json"]);
   assert.equal(r.code, EXIT_OK, r.text);
-  assert.doesNotMatch(r.text, /<Objs|CLIXML/, "sem progresso do PowerShell em XML");
   const parsed = JSON.parse(r.text);
   return { dir, file: parsed.snapshot, sha: parsed.sha256, checker: parsed.checker, checkerSha: parsed.checkerSha256 };
 }
@@ -1253,14 +1252,17 @@ function runAgent(repo, snap, program) {
   writeFileSync(file, program);
   const r = spawnSync(process.execPath, [snap.checker, "run", "--agent", "documentation-engineer", "--snapshot", snap.file, "--sha256", snap.sha, "--json", "--", process.execPath, file, "um arg", 'aspas "e" barra\\', ""], { cwd: repo.dir, encoding: "utf8", timeout: 60_000 });
   assert.equal(r.error, undefined, "o verificador travou");
-  return { code: r.status, ...JSON.parse(r.stdout), text: r.stdout + r.stderr };
+  return { code: r.status, ...JSON.parse(r.stdout), text: r.stdout + r.stderr, terminal: r.stderr };
 }
 
 test("encerramento: run confirma o fim do agente, repassa os argumentos e só então declara integridade", { skip: CAN_CONFIRM ? false : "este Linux não permite namespace de PID a usuário comum" }, async (t) => {
   const repo = makeRepo(t);
   const snap = await snapshot(repo, "documentation-engineer");
-  const r = runAgent(repo, snap, `import fs from "node:fs"; fs.writeFileSync("docs/a.md", JSON.stringify([process.argv.slice(2), process.cwd()]));`);
+  const r = runAgent(repo, snap, `import fs from "node:fs"; fs.writeFileSync("docs/a.md", JSON.stringify([process.argv.slice(2), process.cwd()])); console.log("saída do agente"); console.error("erro do agente");`);
   assert.equal(r.code, EXIT_OK, r.text);
+  // O terminal recebe só o que o agente escreveu: nada do processo auxiliar (no Windows, o PowerShell
+  // despejava a barra de progresso em XML, `#< CLIXML`).
+  assert.equal(r.terminal, "saída do agente\nerro do agente\n");
   assert.deepEqual([r.closure.confirmed, r.violations, r.checked], [true, [], 1]);
   const [argv, cwd] = JSON.parse(readFileSync(path.join(repo.dir, "docs/a.md"), "utf8"));
   assert.deepEqual(argv, ["um arg", 'aspas "e" barra\\', ""]);
