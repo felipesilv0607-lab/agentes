@@ -4,7 +4,7 @@
 // consome o contrato; um consumidor novo exige mudar este teste (governança).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -31,11 +31,13 @@ const ALLOWED_CONSUMERS = [
 test("consumidores do contrato de execução: só a lista fechada (Approval Service, Execution Coordinator, cliente do dashboard, testes)", () => {
   const offenders = [];
   const walk = (dir) => {
-    for (const name of readdirSync(dir)) {
+    // O tipo vem da própria listagem: nenhuma conferência separada da leitura (CodeQL 8).
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const { name } = entry;
       if (name === "node_modules" || name === "dist") continue;
       const full = path.join(dir, name);
-      if (statSync(full).isDirectory()) walk(full);
-      else if (/\.(ts|tsx|mjs|js)$/.test(name) && /contracts\/src\/execution/.test(readFileSync(full, "utf8"))) {
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.(ts|tsx|mjs|js)$/.test(name) && /contracts\/src\/execution/.test(readFileSync(full, "utf8"))) {
         const rel = path.relative(ROOT, full).split(path.sep).join("/");
         if (!ALLOWED_CONSUMERS.some((prefix) => (prefix.endsWith("/") ? rel.startsWith(prefix) : rel === prefix))) offenders.push(rel);
       }
