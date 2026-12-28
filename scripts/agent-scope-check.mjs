@@ -1022,7 +1022,7 @@ async function runInJobObject(root, [program, ...args]) {
   const app = windowsExecutable(program, root);
   const spec = Buffer.from(JSON.stringify({ app, cmd: windowsCommandLine([app, ...args]), dir: root, source: JOB_HOST_SOURCE }), "utf8").toString("base64");
   const script = [
-    "$ErrorActionPreference='Stop'",
+    "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'", // sem barra de progresso em XML no terminal
     "$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))|ConvertFrom-Json",
     "Add-Type -TypeDefinition $s.source",
     `[Console]::Out.Write('fim:'+[AgentJob]::Run($s.app,$s.cmd,$s.dir,${LEFTOVER_GRACE_MS},${CONFIRM_TIMEOUT_MS}))`,

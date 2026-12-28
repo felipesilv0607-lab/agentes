@@ -14,9 +14,11 @@ const codexAgentsDir = path.join(repoRoot, ".codex", "agents");
 const REQUIRED_TOML_FIELDS = ["name", "description", "developer_instructions"];
 const READ_ONLY_INVOCATION = 'codex exec --sandbox read-only -c approval_policy="never"';
 const SCOPED_MODES = new Set(["workspace-write", "tests-only", "ci-cd-without-publish", "docs-only"]);
-const scopeCheckCommand = (id) => `node <diretorio do snapshot>/agent-scope-check.mjs check --agent ${id}`;
+const scopeCheckCommand = (id) => `node <diretorio do snapshot>/agent-scope-check.mjs run --agent ${id}`;
 /** Forma proibida (N8): executar a cópia do verificador do workspace, que o agente pode ter alterado. */
-const WORKSPACE_CHECKER_COMMAND = "node scripts/agent-scope-check.mjs check";
+const WORKSPACE_CHECKER_COMMAND = /node scripts\/agent-scope-check\.mjs (?:check|run)\b/;
+/** `check` nunca devolve 0 (não prova que o agente terminou): não pode ser o procedimento ensinado (PD-14). */
+const CHECK_AS_PROCEDURE = /agent-scope-check\.mjs check\b/;
 
 /**
  * Glob relativo à raiz, sem `..`, sem caminho absoluto, sem `\` e sem segmentos
@@ -80,8 +82,10 @@ function validateWriteScope(agent, tomlContent) {
       errors.push(`${agent.id}: TOML não menciona a verificação de escopo (${scopeCheckCommand(agent.id)})`);
     }
   }
-  if (tomlContent.includes(WORKSPACE_CHECKER_COMMAND)) {
-    errors.push(`${agent.id}: TOML instrui o check com a cópia do verificador do workspace (${WORKSPACE_CHECKER_COMMAND}); use a cópia do snapshot`);
+  if (WORKSPACE_CHECKER_COMMAND.test(tomlContent)) {
+    errors.push(`${agent.id}: TOML instrui a verificação com a cópia do verificador do workspace; use a cópia do snapshot`);
+  } else if (CHECK_AS_PROCEDURE.test(tomlContent)) {
+    errors.push(`${agent.id}: TOML ensina "check", que nunca confirma o encerramento; use "run"`);
   }
   return errors;
 }
@@ -377,11 +381,19 @@ test("detecta papel restrito sem bloco ESCOPO DE ESCRITA e sem menção à verif
   ]);
 });
 
+test("PD-14: TOML que ensina `check` (nunca devolve 0) ou `run` com a cópia do workspace é rejeitado", () => {
+  const devops = agent("e", { accessMode: "ci-cd-without-publish", writeScope: [".github/workflows/**"] });
+  const errorsFor = (extraInstructions) => validateCatalog([devops], [file("e", scopedToml("e", [".github/workflows/**"], { extraInstructions }))]);
+  assert.deepEqual(errorsFor(""), []);
+  assert.deepEqual(errorsFor("Depois: node <diretorio do snapshot>/agent-scope-check.mjs check --agent e.\n"), ['e: TOML ensina "check", que nunca confirma o encerramento; use "run"']);
+  assert.deepEqual(errorsFor("Rode node scripts/agent-scope-check.mjs run --agent e.\n"), ["e: TOML instrui a verificação com a cópia do verificador do workspace; use a cópia do snapshot"]);
+});
+
 test("N8: TOML que instrui o check com a cópia do verificador do workspace é rejeitado", () => {
   const devops = agent("e", { accessMode: "ci-cd-without-publish", writeScope: [".github/workflows/**"] });
   const content = scopedToml("e", [".github/workflows/**"], { extraInstructions: "Rode node scripts/agent-scope-check.mjs check --agent e.\n" });
   assert.deepEqual(validateCatalog([devops], [file("e", content)]), [
-    "e: TOML instrui o check com a cópia do verificador do workspace (node scripts/agent-scope-check.mjs check); use a cópia do snapshot",
+    "e: TOML instrui a verificação com a cópia do verificador do workspace; use a cópia do snapshot",
   ]);
   // O mesmo vale para papéis com escrita no workspace (por exemplo, o coordinator).
   const coord = agent("c", { accessMode: "workspace-write", writeScope: ["src/**"] });

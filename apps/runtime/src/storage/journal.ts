@@ -25,10 +25,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync, closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
+  openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import type { ConversationDto, MessageDto } from "../../../../packages/contracts/src/chat.ts";
 import { isInsideDir } from "../config.ts";
@@ -67,13 +68,15 @@ export interface Journal extends JournalCommitter {
    */
   takeOps(): readonly JournalOp[];
   head(): JournalHead;
+  /** Hash da linha `seq` na cadeia atual (0 = gênese); `null` se ela não existe. */
+  hashAt(seq: number): string | null;
   close(): void;
 }
 
 export class JournalError extends Error {
   readonly code: string;
-  constructor(code: string) {
-    super(`journal: ${code}`);
+  constructor(code: string, options?: { cause: unknown }) {
+    super(`journal: ${code}`, options);
     this.name = "JournalError";
     this.code = code;
   }
@@ -129,7 +132,7 @@ export function rowHash(prev: string, seq: number, recordedAt: string, payload: 
  * Arquivo regular, sem link e sem hardlink (mesma regra do catálogo, V-I10).
  * Ausente → `false`; qualquer outra coisa → erro.
  */
-function assertPlainFileOrAbsent(file: string): boolean {
+export function assertPlainFileOrAbsent(file: string): boolean {
   let stats;
   try {
     stats = lstatSync(file);
@@ -185,7 +188,7 @@ export function prepareDataDir(dir: string, forbiddenRoot?: string): void {
   if (forbiddenRoot !== undefined && isInsideRoot(dir, forbiddenRoot)) throw new JournalError("data-dir-inside-repository");
 }
 
-function openDatabase(file: string, readOnly: boolean): DatabaseSync {
+function openDatabase(file: string | URL, readOnly: boolean): DatabaseSync {
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(file, { readOnly, enableForeignKeyConstraints: true, allowExtension: false, timeout: 0 });
@@ -304,7 +307,12 @@ export function openJournal(dataDir: string, options: OpenJournalOptions = {}): 
   const file = path.join(dataDir, JOURNAL_FILE);
   // Revisão adversarial de 2026-12-23 (achado 1): WAL/SHM sem banco seriam reproduzidos pelo
   // SQLite num banco novo (o WAL não identifica o banco) → recusa.
-  if (!assertPlainFileOrAbsent(file) && (existsSync(`${file}-wal`) || existsSync(`${file}-shm`))) throw new JournalError("orphan-wal");
+  if (!assertPlainFileOrAbsent(file)) {
+    if (existsSync(`${file}-wal`) || existsSync(`${file}-shm`)) throw new JournalError("orphan-wal");
+    // Restauração morta entre as duas renomeações: criar um banco vazio aqui esconderia os dados.
+    // Repetir a restauração resolve (o banco anterior está em `.replaced-*`).
+    if (readdirSync(dataDir).some((name) => name.startsWith(".restore-"))) throw new JournalError("restore-interrupted");
+  }
   const db = openDatabase(file, false);
   let head: JournalHead;
   let ops: JournalOp[] | null;
@@ -328,6 +336,11 @@ export function openJournal(dataDir: string, options: OpenJournalOptions = {}): 
       return taken;
     },
     head: () => head,
+    hashAt(seq: number): string | null {
+      if (seq === 0) return GENESIS_HASH;
+      const row = db.prepare("SELECT hash FROM journal WHERE seq = ?").get(seq) as { hash: string } | undefined;
+      return row?.hash ?? null;
+    },
     commit(entries: readonly JournalOp[], apply: () => void): void {
       if (closed) throw new JournalError("closed");
       if (entries.length === 0) {
@@ -407,17 +420,25 @@ export interface VerifyResult {
   readonly ops: number;
 }
 
-/** Confere um arquivo de banco (backup ou banco parado): integridade, esquema e cadeia. Somente leitura. */
-export function verifyDatabase(file: string): VerifyResult {
+/**
+ * Confere um arquivo de banco (backup ou banco parado): integridade, esquema e cadeia. Somente leitura.
+ * `immutable`: o SQLite também não cria `-wal`/`-shm` ao lado (só para arquivo que ninguém altera).
+ */
+export function verifyDatabase(file: string, options: { immutable?: boolean } = {}): VerifyResult {
   if (!assertPlainFileOrAbsent(file)) throw new JournalError("file-missing");
-  const db = openDatabase(file, true);
+  let source: string | URL = file;
+  if (options.immutable === true) {
+    source = pathToFileURL(file);
+    source.searchParams.set("immutable", "1");
+  }
+  const db = openDatabase(source, true);
   try {
     checkIntegrity(db);
     migrate(db, true, () => new Date());
     const { ops, head } = readChain(db);
     return Object.freeze({ schemaVersion: SCHEMA_VERSION, head, rows: head.seq, ops: ops.length });
   } catch (error) {
-    throw error instanceof JournalError ? error : new JournalError("verify-failed");
+    throw error instanceof JournalError ? error : new JournalError("verify-failed", { cause: error });
   } finally {
     db.close();
   }
@@ -439,7 +460,7 @@ export const manifestPathFor = (backupFile: string): string => `${backupFile}.ma
  * O modo POSIX dá a grupo ou outros algum dos acessos de `mask`? No Windows o modo do Node não
  * representa a ACL (o arquivo herda a da pasta): lá esta conferência não prova nada e é omitida.
  */
-const grantsOthers = (mode: number, mask: number): boolean => process.platform !== "win32" && (mode & mask) !== 0;
+export const grantsOthers = (mode: number, mask: number): boolean => process.platform !== "win32" && (mode & mask) !== 0;
 
 /**
  * Pasta privada (0700) para preparar o backup, DENTRO do diretório de dados: quem pode mexer ali
@@ -558,15 +579,12 @@ function publishBackup(destFile: string, bytes: Buffer, manifest: BackupManifest
 }
 
 /** Copia o banco para a pasta privada, converte para arquivo único e confere integridade e cabeça. */
-function stageBackup(sourceFile: string, stage: string, head: JournalHead): Buffer {
+function stageBackup(source: DatabaseSync, stage: string, head: JournalHead): Buffer {
   const staged = path.join(stage, "backup.sqlite");
-  const source = openDatabase(sourceFile, false);
   try {
     source.prepare("VACUUM INTO ?").run(staged);
   } catch {
     throw new JournalError("backup-failed");
-  } finally {
-    source.close();
   }
   chmodSync(staged, 0o600);
   const copy = new DatabaseSync(staged, { allowExtension: false });
@@ -598,10 +616,21 @@ export function backupDatabase(dataDir: string, destFile: string, options: OpenJ
   const journal = openJournal(dataDir, { now, ...(options.forbiddenRoot === undefined ? {} : { forbiddenRoot: options.forbiddenRoot }) });
   const head = journal.head();
   journal.close();
+  // Bloqueio exclusivo do banco do preparo até a limpeza: `sweepLeftovers` depende disso para saber
+  // que uma pasta `.backup-*` não tem dono vivo.
+  const source = openDatabase(path.join(dataDir, JOURNAL_FILE), false);
+  try {
+    return stageAndPublish(source, dataDir, destFile, head, now, options.forbiddenRoot);
+  } finally {
+    source.close();
+  }
+}
+
+function stageAndPublish(source: DatabaseSync, dataDir: string, destFile: string, head: JournalHead, now: () => Date, forbiddenRoot: string | undefined): BackupManifest {
   const stage = createBackupStage(dataDir);
   let manifest: BackupManifest;
   try {
-    const bytes = stageBackup(path.join(dataDir, JOURNAL_FILE), stage, head);
+    const bytes = stageBackup(source, stage, head);
     manifest = Object.freeze({
       format: BACKUP_FORMAT,
       schemaVersion: SCHEMA_VERSION,
@@ -611,7 +640,7 @@ export function backupDatabase(dataDir: string, destFile: string, options: OpenJ
       bytes: bytes.length,
       createdAt: now().toISOString(),
     });
-    publishBackup(destFile, bytes, manifest, options.forbiddenRoot);
+    publishBackup(destFile, bytes, manifest, forbiddenRoot);
   } finally {
     // Só a nossa pasta privada, de nome aleatório; `rmSync` não segue links. Se não sair, o erro
     // aparece: resta uma cópia das conversas no diretório de dados.

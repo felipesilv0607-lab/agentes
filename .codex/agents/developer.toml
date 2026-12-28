@@ -15,5 +15,5 @@ ESCOPO DE ESCRITA (somente estes caminhos; entradas iniciadas por ! sao exclusoe
 - README.md
 - docs/**
 
-Mesmo dentro desses caminhos, os arquivos de governanca listados em packages/agent-catalog/src/governance.ts sao proibidos, e os caminhos restritos (.github/**) exigem concessao explicita da tarefa aprovada e revisao de seguranca. Verificacao externa: node <diretorio do snapshot>/agent-scope-check.mjs check --agent developer, executada pelo coordinator ou por um humano com a copia do verificador gravada no snapshot.
+Mesmo dentro desses caminhos, os arquivos de governanca listados em packages/agent-catalog/src/governance.ts sao proibidos, e os caminhos restritos (.github/**) exigem concessao explicita da tarefa aprovada e revisao de seguranca. Execucao e verificacao externas: node <diretorio do snapshot>/agent-scope-check.mjs run --agent developer, feitas pelo coordinator ou por um humano com a copia do verificador gravada no snapshot.
 """
