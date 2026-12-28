@@ -45,15 +45,24 @@ const CONFUSABLES: ReadonlyMap<string, string> = new Map([
  */
 const INVISIBLE_FILLERS = /[\u034F\u115F\u1160\u17B4\u17B5\u2800\u3164\uFFA0]/gu;
 
+/**
+ * Símbolos que se leem como letras, mas não são letras Unicode (auditoria de 2026-12-28): sem
+ * tratamento, separavam palavras e "🅳🅴🅿🅻🅾🆈" sumia do pedido. Alfanuméricos circulados e
+ * quadrados negativos, indicadores regionais (bandeiras), padrões braile, ℮, ∂ e letras APL.
+ */
+const LETTER_SYMBOLS = /[\u{1F150}-\u{1F169}\u{1F170}-\u{1F189}\u{1F1E6}-\u{1F1FF}\u2801-\u28FF\u212E\u2202\u2373-\u2375\u237A]/u;
+/** Letras entre parênteses: NFKC as abriria em "(d)(e)…"; viram um símbolo de `LETTER_SYMBOLS`. */
+const PARENTHESIZED_LETTERS = /[\u249C-\u24B5\u{1F110}-\u{1F129}]/gu;
+
 const CONFUSABLE_PATTERN = new RegExp(`[${[...CONFUSABLES.keys()].join("")}]`, "gu");
 
 /**
- * NFKC (larguras e alfanuméricos matemáticos viram letras comuns) → remoção de caracteres
+ * Letras entre parênteses → símbolo suspeito → NFKC (larguras e alfanuméricos matemáticos viram letras comuns) → remoção de caracteres
  * de formato (Cf) → minúsculas → confusáveis → apóstrofo tipográfico → formas canônicas →
  * NFD sem marcas combinantes (acentos). O vocabulário passa pela mesma função (teste em `rules`).
  */
 export function normalizeText(text: string): string {
-  let out = text.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(INVISIBLE_FILLERS, "").toLowerCase().replace(CONFUSABLE_PATTERN, (char) => CONFUSABLES.get(char) ?? char).replace(/’/g, "'");
+  let out = text.replace(PARENTHESIZED_LETTERS, "\u{1F170}").normalize("NFKC").replace(/\p{Cf}/gu, "").replace(INVISIBLE_FILLERS, "").toLowerCase().replace(CONFUSABLE_PATTERN, (char) => CONFUSABLES.get(char) ?? char).replace(/’/g, "'");
   for (const [pattern, to] of CANONICAL_PATTERNS) out = out.replace(pattern, to);
   return out.normalize("NFD").replace(/\p{M}/gu, "");
 }
@@ -101,18 +110,17 @@ export function detectLanguage(stream: readonly StreamToken[]): Language {
 }
 
 /**
- * Revisão cruzada (M-1): o mapa de confusáveis é fechado e não cobre tudo (armênio, versaletes,
- * IPA, cheroqui…). Depois da normalização, o vocabulário é só ASCII; uma palavra com letra latina
- * NÃO ASCII (versalete ᴅ, ɩ) ou que mistura ASCII com letra de outra escrita é suspeita. O
- * roteador pede esclarecimento (nunca monta plano) em vez de adivinhar.
- * Palavra inteira de escrita sem letras no mapa (chinês) não é suspeita. Palavra cirílica ou grega com
- * letras do mapa vira mistura e também pede esclarecimento (efeito aceito: o vocabulário é pt/en).
+ * Texto que o vocabulário não consegue ler. Depois da normalização o vocabulário é só ASCII;
+ * qualquer letra ou número não ASCII, ou símbolo que se lê como letra, é suspeito. O roteador pede
+ * esclarecimento (nunca monta plano) em vez de descartar a palavra em silêncio.
+ *
+ * Revisão cruzada (M-1): começou por palavras mistas e latim estendido. Auditoria de 2026-12-28:
+ * passou a valer também para a palavra INTEIRA em outra escrita ("corrija o bug e faça 部署",
+ * "ꓓꓰꓑꓡꓳꓬ"): antes ela era ignorada e saía um plano sem a parte não lida, possivelmente proibida.
+ *
+ * Limite: ofuscação só com ASCII ("depl0y", "d-e-p-l-o-y") não é detectada. O chat não executa
+ * nada; a barreira de publicação é o Permission Engine, não este vocabulário.
  */
 export function hasSuspiciousToken(normalized: string): boolean {
-  for (const token of normalized.split(/[^\p{L}\p{N}]+/u)) {
-    const foreign = token.replace(/[a-z0-9]/g, "");
-    if (foreign === "" || !/\p{L}/u.test(foreign)) continue;
-    if (/\p{Script=Latin}/u.test(foreign) || foreign.length !== token.length) return true;
-  }
-  return false;
+  return /[^\P{L}a-z]|[^\P{N}0-9]/u.test(normalized) || LETTER_SYMBOLS.test(normalized);
 }
