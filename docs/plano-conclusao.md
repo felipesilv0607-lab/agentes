@@ -749,7 +749,30 @@ A S20 permanece fechada e a execução real desabilitada até autorização expr
 
 ### 0.10 Auditoria completa do comando mestre (2026-12-28) — S20 continua FECHADA
 
-Base: 5A `fd74398` e 5B `f9c4c56`. Nada foi enviado; o remoto continua em `c216307` (#3) e `8b67528` (#4). Este é o estado atual. Os §0.1 a §0.9 e os §1 a §8 ficam como histórico; onde divergirem, vale este.
+Base: 5A `fd74398` e 5B `457dbec`, **enviadas ao remoto em 2026-12-28** por push normal, com autorização do usuário. Nenhum merge nem deploy.
+
+**CI remoto em 2026-12-28:**
+
+| Execução | Commit | Evento | Resultado |
+|---|---|---|---|
+| [`52293706852`](https://github.com/felipesilv0607-lab/agentes/actions/runs/52293706852) | 5B `457dbec` | `workflow_dispatch` | 5 jobs com sucesso; `deploy` ignorado |
+| [`52293697459`](https://github.com/felipesilv0607-lab/agentes/actions/runs/52293697459) | 5A `fd74398` | `pull_request` (PR #3) | 5 jobs com sucesso; `deploy` ignorado |
+
+Testes em Linux, sem falhas nem pulados: runtime 361 (5B) e 261 (5A), scripts 194 + 63, orquestrador 326, Publisher 53 (inclui o caso FIFO), dashboard 91 (5B) e 80 (5A).
+
+**O check agregado "CodeQL" FALHA nas duas PRs**, por alertas abertos de severidade alta. Triagem de IA, sem dispensa:
+
+| PR | Alerta | Local | Triagem |
+|---|---|---|---|
+| #3 | 11 | Publisher `store.ts:72` | O alerta antigo do `readRegular` foi recriado: o CodeQL não reconhece a conferência por `fstat` (dev/ino). Mitigado, com testes de corrida |
+| #3 | 3 | `catalog.ts:61` | Mesmo padrão, mitigado por `fstat`, dev/ino e vínculo único |
+| #4 | 10 | `loopContainer.ts:266` | Mesmo padrão, mitigado; residual do Windows descrito no código |
+| #4 | 9 | `loopIsolationProbe.ts:34` | Teste que tenta escrever em `/tmp` de propósito, dentro do contêiner |
+| #4 | 8 | `execution-contract.test.mjs:38` | Teste que só lê o próprio repositório |
+
+Na branch 5B há mais três abertos, que o check da #4 não conta: 5 (`journal.ts:473`, leitura do backup recém-verificado), 6 e 7 (`agent-scope-check.mjs:340` e `385`, leitura após `lstat`, sem conferência por descritor). Os três precisam de análise antes de qualquer dispensa.
+
+Este é o estado atual. Os §0.1 a §0.9 e os §1 a §8 ficam como histórico; onde divergirem, vale este.
 
 **Afirmações antigas que não valem mais:**
 - §1 "Bloco 5B BLOQUEADO: ADR 0004 não aceita": a rev. 2 foi aceita em 2026-12-23 e o 5B está implementado, com a S20 fechada.
@@ -765,15 +788,16 @@ Base: 5A `fd74398` e 5B `f9c4c56`. Nada foi enviado; o remoto continua em `c2163
 | P1 | AC-03 | Diretório chamado `..nome` dentro do repositório era tratado como externo | Reproduzido | `config.ts`, `journal.ts`, `workspaceManager.ts`, `agent-scope-check.mjs` | `isInsideDir` compara o primeiro segmento | persistence, workspace, scope-check | TESTADO |
 | P1 | AC-04 | Com o chat em falha fechada, cancelar uma execução respondia 503 | Leitura do código | `http/server.ts` (só 5B) | Só o cancelamento fica liberado | `executionHttp.test.ts` | TESTADO |
 | P2 | AC-05 | Pedido preso ao runtime travava envio, aprovação e cancelamento na tela | Leitura do código | `RuntimeChatProvider.ts`, `RuntimeExecutionClient.ts` | Prazo de 20 s por pedido; o envio continua repetível com a mesma chave | `chat.test.ts`, `execution.test.ts` | TESTADO |
-| P2 | AC-06 | Corridas do `readRegular` sem prova | §0.9 | Publisher `store.ts` | Pontos de observação só para testes | 3 mutações mortas; o caso FIFO **não rodou** (só POSIX) | TESTADO, exceto FIFO |
+| P2 | AC-06 | Corridas do `readRegular` sem prova | §0.9 | Publisher `store.ts` | Pontos de observação só para testes | 3 mutações mortas; o caso FIFO passou no CI (Linux) | TESTADO |
 | P2 | AC-07 | O detector da S20 não via `JSON.parse`, `Reflect.set`, atribuição nem campo de classe | Sonda com 13 formas, 9 sem alerta | `executionGate.test.ts` | 7 novos controles positivos; o comentário lista o que ele não prova | 7/7 | TESTADO |
 
 **Pendentes**
 
 | Prioridade | ID | Problema | Solução proposta | Depende de | Critério de aceitação | Estado |
 |---|---|---|---|---|---|---|
-| P0 | PD-01 | PRs #3 e #4 sem revisão humana; o remoto não tem estas correções | Push e revisão (guia em `revisao-prs-3-4.md` §7) | Usuário | Aprovação humana registrada | BLOQUEADO |
+| P0 | PD-01 | PRs #3 e #4 sem revisão humana (push feito em 2026-12-28) | Revisão (guia em `revisao-prs-3-4.md` §7) | Usuário | Aprovação humana registrada | BLOQUEADO |
 | P1 | PD-02 | A #4 não dispara o workflow de CI (`deploy.yml` só reage a `pull_request` para `main`); as execuções dela foram manuais | Incluir a base `feat/block-5a` ou manter o disparo manual | Usuário (`.github/**`) | CI verde no SHA revisado | BLOQUEADO |
+| P1 | PD-12 | Check "CodeQL" vermelho nas duas PRs | Dispensar os alertas mitigados com justificativa; analisar 5, 6 e 7 | Usuário | Nenhum alerta alto sem decisão | BLOQUEADO |
 | P1 | PD-03 | Código de aprovação na rolagem do terminal | [`codigo-aprovacao-exposicao.md`](propostas/codigo-aprovacao-exposicao.md) | Usuário, antes da S20 | Alternativa escolhida | PROPOSTO |
 | P1 | PD-04 | Isolamento medido só no Docker Desktop/WSL2 | Rodar `test:sandbox` em Linux nativo; job em `ci-sandbox-docker.md` | Usuário | Suíte completa em Linux | PENDENTE |
 | P1 | PD-05 | `coordinator` e `developer` têm o mesmo `writeScope`; as instruções do coordinator dizem para não implementar ao delegar | Reduzir o do coordinator a documentação | Usuário (catálogo) | Escopo efetivo medido de novo | PROPOSTO |
@@ -853,7 +877,7 @@ Os pares AC foram levados com `cherry-pick -x`. O próximo merge 5A→5B, quando
 
 `f9c4c56` muda só `executionGate.test.ts`: depois dele rodaram esse arquivo (7/7), o typecheck do runtime e o lint.
 
-**Limites desta auditoria:** as ADRs 0001 a 0007, `bloco-5b-preparacao.md`, o roadmap e o project-map foram consultados por busca e por trechos, não lidos por inteiro. A inspeção visual da interface não foi refeita. CI remoto não executado sobre estes commits. Auditoria de IA não é aprovação.
+**Limites desta auditoria:** as ADRs 0001 a 0007, `bloco-5b-preparacao.md`, o roadmap e o project-map foram consultados por busca e por trechos, não lidos por inteiro. A inspeção visual da interface não foi refeita. Auditoria de IA não é aprovação.
 
 ## 1. Onde o produto está
 

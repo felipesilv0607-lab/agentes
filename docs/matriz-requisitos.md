@@ -116,7 +116,7 @@ Dois subagentes isolados, somente leitura, sobre `c595921` (provas em diretório
 
 ## Rastreabilidade da auditoria de 2026-12-28
 
-Detalhes, prioridades e contagens: [plano §0.10](plano-conclusao.md). Evidência local; CI remoto não executado sobre estes commits.
+Detalhes, prioridades e contagens: [plano §0.10](plano-conclusao.md). Evidência local e CI remoto de 2026-12-28 (runs `52293697459` e `52293706852`).
 
 | Requisito | Implementação | Arquivos | Testes | Evidência | Dependências | Riscos | Estado |
 |---|---|---|---|---|---|---|---|
@@ -125,7 +125,7 @@ Detalhes, prioridades e contagens: [plano §0.10](plano-conclusao.md). Evidênci
 | RQ-92 Caminho dentro do repositório nunca passa por externo | `isInsideDir` | `config.ts`, `journal.ts`, `workspaceManager.ts`, `agent-scope-check.mjs` | persistence, workspace, scope-check | Suítes ok | — | — | TESTADO |
 | RQ-93 Cancelar sempre possível, mesmo com o chat em falha | Exceção só para `cancel` | `http/server.ts` | `executionHttp.test.ts` | 6/6 | — | Divide o limite de taxa (PD-10) | TESTADO |
 | RQ-94 Pedido preso não trava a interface | Prazo de 20 s | `RuntimeChatProvider.ts`, `RuntimeExecutionClient.ts` | `chat.test.ts`, `execution.test.ts` | 91/91 | — | — | TESTADO |
-| RQ-95 Leitura do Publisher sem corrida | `readRegular` | `publisher/src/store.ts` | `store.test.ts` | 3 mutações mortas | Linux para o caso FIFO | FIFO não executado no Windows | PARCIAL |
+| RQ-95 Leitura do Publisher sem corrida | `readRegular` | `publisher/src/store.ts` | `store.test.ts` | 3 mutações mortas; FIFO ok no CI (Linux) | — | Alerta 11 do CodeQL aberto (mitigado) | TESTADO |
 | RQ-96 S20 fechada | Literal congelado e montagem única | `execution/gate.ts`, `app.ts` | `executionGate.test.ts` | 7/7 | Decisão do usuário | O detector é heurístico | VERIFICADO |
 | RQ-97 Código de aprovação não vaza | Só em TTY; resumo guardado | `execution/announce.ts`, `coordinator.ts` | Suíte do runtime | 361 (359 ok) | Proposta PD-03 | Rolagem do terminal | PARCIAL |
 | RQ-98 Escopo dos agentes coerente com o papel | Motor recusa o excesso | `agents.json`, `governance.ts` | Governança e scope-check | Escopo efetivo medido | Decisão do usuário (PD-05, PD-06) | coordinator igual ao developer | PARCIAL |

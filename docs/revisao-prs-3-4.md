@@ -259,15 +259,15 @@ Linux (imagem fixada, uid 1000, sem rede):
 
 ### 7.4 Atualização de 2026-12-28
 
-Substitui as contagens e os riscos correspondentes de 7.1 e 7.2. Nada foi enviado ao remoto.
+Substitui as contagens e os riscos correspondentes de 7.1 e 7.2. **As duas branches foram enviadas em 2026-12-28**: a #3 está em `fd74398` e a #4 em `457dbec`. CI com sucesso nas duas, mas o check "CodeQL" falha; triagem no plano §0.10.
 
-- **PR #3:** 25 commits à frente do remoto, 42 arquivos, +973/−100. Novos: `ad41ea4`, `260f541`, `e24e486`, `6eadd3b`, `fd74398`.
+- **PR #3:** 25 commits desde `c216307`, 42 arquivos, +973/−100. Novos: `ad41ea4`, `260f541`, `e24e486`, `6eadd3b`, `fd74398`.
 - **PR #4:** os mesmos cinco por `cherry-pick -x` (`944417f`, `c46f984`, `f392a02`, `81d3cf7`, `b14af20`), mais `a7e4588`, `76f0304` e `f9c4c56`.
 - **O que cada um corrige e as evidências:** [plano §0.10](plano-conclusao.md).
 
 **Riscos de 7.1 e 7.2 que mudaram:**
 - 7.1, risco 1: palavra inteira em outra escrita agora pede esclarecimento. Isso inclui pedidos legítimos em chinês, russo ou grego.
-- 7.1, risco 2: as corridas do `readRegular` têm teste determinístico. O caso FIFO só roda em POSIX.
+- 7.1, risco 2: as corridas do `readRegular` têm teste determinístico. O caso FIFO passou no CI (Linux).
 - 7.2, risco 2: o detector pega também `JSON.parse`, `Reflect.set`, atribuição e campo de classe. Continua heurístico.
 - 7.2, risco 3: alternativas em [`codigo-aprovacao-exposicao.md`](propostas/codigo-aprovacao-exposicao.md).
 
