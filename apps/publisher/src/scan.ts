@@ -8,7 +8,7 @@
 import os from "node:os";
 
 const PATTERNS: ReadonlyArray<[RegExp, string]> = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, "chave privada"],
+  [/-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,5}PRIVATE KEY(?: BLOCK)? ?-{4,5}|\bPuTTY-User-Key-File-\d|\bAGE-SECRET-KEY-1[A-Z0-9]{20,}/, "chave privada"],
   [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/, "chave de API"],
   [/\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_/, "token do GitHub"],
   [/\bAKIA[0-9A-Z]{16}\b/, "chave AWS"],

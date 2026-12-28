@@ -74,7 +74,7 @@ const isSecretPath = compileScope(READ_DENY_GLOBS, true);
  * passam (achado S-C9). A contenção real é o workspace sem segredos e sem rede.
  */
 const SECRET_PATTERNS: readonly [string, RegExp][] = [
-  ["private-key", /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/],
+  ["private-key", /-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,5}PRIVATE KEY(?: BLOCK)? ?-{4,5}|\bPuTTY-User-Key-File-\d|\bAGE-SECRET-KEY-1[A-Z0-9]{20,}/],
   ["aws-access-key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ["github-token", /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b/],
   ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],

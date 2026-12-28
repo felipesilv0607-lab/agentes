@@ -31,7 +31,8 @@ import { pathToFileURL } from "node:url";
 
 /** Formatos de credenciais conhecidos. Nomes estáveis: aparecem no relatório. */
 export const RULES = Object.freeze([
-  ["private-key", /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
+  // Qualquer tipo de cabeçalho PEM, PGP e SSH2, além de PuTTY e age (auditoria de 2026-12-28; antes, lista fechada).
+  ["private-key", /-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,5}PRIVATE KEY(?: BLOCK)? ?-{4,5}|\bPuTTY-User-Key-File-\d|\bAGE-SECRET-KEY-1[A-Z0-9]{20,}/],
   ["aws-access-key-id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ["github-token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/],
   ["github-fine-grained-token", /\bgithub_pat_[A-Za-z0-9_]{60,}\b/],
@@ -181,7 +182,7 @@ function indexBlobs() {
     if (match === null || match[1] !== entry.sha) fail(`blob ilegível: ${entry.path}`);
     const size = Number(match[2]);
     if (headerEnd + 1 + size > out.length) fail(`blob truncado: ${entry.path}`);
-    blobs.push({ path: entry.path, buffer: out.subarray(headerEnd + 1, headerEnd + 1 + size) });
+    blobs.push({ path: entry.path, sha: entry.sha, buffer: out.subarray(headerEnd + 1, headerEnd + 1 + size) });
     offset = headerEnd + 1 + size + 1;
   }
   return blobs;
@@ -193,22 +194,26 @@ function main(argv) {
   let skippedBinary = 0;
   const blobs = indexBlobs();
   for (const blob of blobs) {
+    // O nome do arquivo também é público; se for ele o segredo, a saída mostra só o id do blob.
+    for (const hit of scanText(blob.path, allowed)) findings.push(`nome de arquivo (blob ${blob.sha.slice(0, 12)}): ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
     const text = decodeForScan(blob.buffer);
     if (text === null) {
       skippedBinary += 1;
       continue;
     }
-    for (const hit of scanText(text, allowed)) findings.push(`${blob.path}:${hit.line}: ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
+    const shown = scanText(blob.path, allowed).length > 0 ? `blob ${blob.sha.slice(0, 12)}` : blob.path;
+    for (const hit of scanText(text, allowed)) findings.push(`${shown}:${hit.line}: ${hit.rule} [${hit.fingerprint.slice(0, 12)}]`);
   }
   if (argv.includes("--history")) {
     const historyAllowed = loadHistoryAllowed();
     const used = new Map();
+    // Configuração local não pode esconder conteúdo: sem textconv, sem refs/replace e com o commit raiz.
     // Revisão da PR #3, B3: --cc mostra também o conteúdo que só a RESOLUÇÃO de um merge introduz
     // (antes, merges não tinham diff). Num diff combinado o prefixo tem uma coluna por pai; linha
     // nova em relação a TODOS os pais = todas as colunas "+" (o que veio de um dos lados já foi
     // visto no commit de origem). O cabeçalho vai de "diff " até o primeiro "@@": fora dele,
     // "+++..." é conteúdo, não o cabeçalho do arquivo.
-    const log = git(["log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff", "--text", "--format=commit %H %P"]).toString("utf8");
+    const log = git(["--no-replace-objects", "-c", "log.showRoot=true", "log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--format=commit %H %P"]).toString("utf8");
     const report = (where, text, lineLabel) => {
       for (const hit of scanText(text.replace(/\0/g, ""), allowed)) {
         const key = `${where}:${hit.fingerprint}:${hit.rule}`;
@@ -247,7 +252,7 @@ function main(argv) {
     }
     // Revisão cruzada, L-1: mensagens de commit e de tags anotadas também vão para o histórico
     // público. Registros separados por NUL (o texto da mensagem não tem NUL).
-    const messages = git(["log", "--all", "--no-color", "--format=%H%x00%B%x00"]).toString("utf8").split("\0");
+    const messages = git(["--no-replace-objects", "log", "--all", "--no-color", "--format=%H%x00%B%x00"]).toString("utf8").split("\0");
     for (let index = 0; index + 1 < messages.length; index += 2) report(messages[index].trim(), messages[index + 1], "mensagem do commit");
     const tags = git(["for-each-ref", "refs/tags", "--format=%(objectname)%00%(contents)%00"]).toString("utf8").split("\0");
     for (let index = 0; index + 1 < tags.length; index += 2) report(tags[index].trim(), tags[index + 1], "mensagem da tag");

@@ -256,9 +256,10 @@ test("changeset: binário, segredo conhecido e limites recusam o changeset", (t)
   writeFileSync(path.join(ws.dir, "docs/bin.md"), Buffer.from([0x61, 0x00, 0x62]));
   writeFileSync(path.join(ws.dir, "docs/latin1.md"), Buffer.from([0xe9, 0x0a]));
   writeFileSync(path.join(ws.dir, "docs/token.md"), `chave: ${"ghp_"}${"A1".repeat(18)}\n`);
+  writeFileSync(path.join(ws.dir, "docs/pgp.md"), `-----BEGIN PGP ${"PRIVATE"} KEY BLOCK-----\nabc\n`);
   writeFileSync(path.join(ws.dir, "docs/key.md"), `-----BEGIN ${"PRIVATE"} KEY-----\nabc\n`);
   const reasons = validateChangeset(collectChangeset(ws), isolated).violations.map((violation) => `${violation.path}:${violation.reason}`).sort();
-  assert.deepEqual(reasons, ["docs/bin.md:binary", "docs/key.md:secret:private-key", "docs/latin1.md:binary", "docs/token.md:secret:github-token"]);
+  assert.deepEqual(reasons, ["docs/bin.md:binary", "docs/key.md:secret:private-key", "docs/latin1.md:binary", "docs/pgp.md:secret:private-key", "docs/token.md:secret:github-token"]);
   const limits = { maxChangedFiles: 1, maxFileBytes: 4, maxTotalBytes: 4 };
   const limited = create(fx);
   writeFileSync(path.join(limited.dir, "docs/um.md"), "1\n");

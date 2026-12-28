@@ -22,6 +22,21 @@ test("revisão da PR #3, A1: private-key nunca entra na lista geral; cabeçalhos
     assert.deepEqual(scanText(`${header}\nMIIEow`, real).map((hit) => hit.rule), ["private-key"], kind || "genérico");
   }
 });
+
+test("auditoria de 2026-12-28: chave privada de qualquer tipo, PGP, SSH2, PuTTY e age; chave pública e certificado não", () => {
+  for (const value of [
+    j("-----BEGIN ", "ANY PRIVATE KEY-----"),
+    j("-----BEGIN ", "X25519 PRIVATE KEY-----"),
+    j("-----BEGIN ", "PGP PRIVATE KEY BLOCK-----"),
+    j("---- BEGIN ", "SSH2 ENCRYPTED PRIVATE KEY ----"),
+    j("PuTTY-User-", "Key-File-3: ssh-ed25519"),
+    j("AGE-SECRET-", "KEY-1", "Q7RZ3MXK2WPLN5VDR8KQ2Z"),
+  ]) assert.deepEqual(scanText(value).map((hit) => hit.rule), ["private-key"], value.slice(0, 20));
+  for (const value of ["-----BEGIN PUBLIC KEY-----", "-----BEGIN CERTIFICATE-----", "-----BEGIN OPENSSH PUBLIC KEY-----"]) assert.deepEqual(scanText(value), [], value);
+  // A impressão digital do cabeçalho comum não mudou: as exceções do histórico continuam exatas.
+  const header = j("-----BEGIN ", "RSA PRIVATE KEY-----");
+  assert.equal(scanText(`x ${header} y`)[0].fingerprint, fingerprint(header));
+});
 const SAMPLES = {
   "private-key": j("-----BEGIN ", "PRIVATE KEY-----"),
   "aws-access-key-id": j("AKIA", "Q7RZ3MXK2WPLN5VD"),
@@ -116,6 +131,39 @@ test("CLI num repositório temporário: achado → código 1, sem o valor no log
     writeFileSync(path.join(dir, "1:x.env"), `CHAVE=${secret}\n`);
     git("add", "1:x.env");
     assert.match(run().stderr, /1:x\.env:1: aws-access-key-id/);
+  }
+});
+
+test("auditoria de 2026-12-28: nome de arquivo da árvore é varrido e nunca é impresso quando é o segredo", (t) => {
+  const { dir, git } = historyRepo(t);
+  const name = SAMPLES["aws-access-key-id"];
+  writeFileSync(path.join(dir, name), `${SAMPLES["github-token"]}\n`);
+  git("add", name);
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./secret-scan.mjs", import.meta.url))], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /nome de arquivo \(blob [0-9a-f]{12}\): aws-access-key-id/);
+  assert.match(run.stderr, /blob [0-9a-f]{12}:1: github-token/);
+  assert.ok(!run.stderr.includes(name), "sem o valor no log");
+});
+
+test("auditoria de 2026-12-28: configuração local (textconv, showRoot, refs/replace) não esconde o histórico", (t) => {
+  const header = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  for (const label of ["textconv", "showRoot", "replace"]) {
+    const { dir, git, history } = historyRepo(t);
+    writeFileSync(path.join(dir, "raiz.txt"), `${header}\n`);
+    git("add", "raiz.txt");
+    assert.equal(git("commit", "-q", "-m", "raiz"), 0);
+    git("rm", "-q", "raiz.txt");
+    writeFileSync(path.join(dir, "b.txt"), "b\n");
+    git("add", "b.txt");
+    assert.equal(git("commit", "-q", "-m", "remove"), 0);
+    if (label === "textconv") {
+      writeFileSync(path.join(dir, ".git", "info", "attributes"), "*.txt diff=oculto\n");
+      git("config", "diff.oculto.textconv", "git --version");
+    } else if (label === "showRoot") git("config", "log.showRoot", "false");
+    else assert.equal(git("replace", "--graft", "HEAD"), 0);
+    const run = history();
+    assert.equal(run.status, 1, `${label}: ${run.stdout}${run.stderr}`);
   }
 });
 

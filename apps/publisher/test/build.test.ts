@@ -83,7 +83,7 @@ test("estado com agente fora do catálogo ou faltando falha fechado", () => {
 });
 
 test("varredura detecta padrões de segredo, e-mail e caminhos sem repetir o valor", () => {
-  const cases = ["C:\\\\Users\\\\x", "\"/home/x/y\"", "a@b.io", "Bearer abcdefghijkl", ["-----BEGIN RSA", "PRIVATE KEY-----"].join(" "), "ghp_abcdefghijklmnopqrstuvwxyz012345", "\\\\servidor\\share"];
+  const cases = ["C:\\\\Users\\\\x", "\"/home/x/y\"", "a@b.io", "Bearer abcdefghijkl", ["-----BEGIN RSA", "PRIVATE KEY-----"].join(" "), ["-----BEGIN PGP", "PRIVATE KEY BLOCK-----"].join(" "), ["PuTTY-User-Key", "File-3: ssh-rsa"].join("-"), "ghp_abcdefghijklmnopqrstuvwxyz012345", "\\\\servidor\\share"];
   for (const text of cases) {
     const reasons = scanForLeaks(text);
     assert.ok(reasons.length > 0, text);
