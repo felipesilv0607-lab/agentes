@@ -158,6 +158,9 @@ test("exportação: diretório-pai inexistente, dentro do repositório ou por ju
   };
   assert.equal(attempt(path.join(fx.parent, "nao-existe")), "workspace-parent-missing");
   assert.equal(attempt(path.join(fx.repo, "docs")), "workspace-parent-overlaps-repository");
+  // Auditoria de 2026-12-28: `..ws` é um diretório dentro do repositório.
+  mkdirSync(path.join(fx.repo, "..ws"));
+  assert.equal(attempt(path.join(fx.repo, "..ws")), "workspace-parent-overlaps-repository");
   const junction = path.join(fx.outside, "via-junction");
   symlinkSync(fx.parent, junction, "junction");
   assert.equal(attempt(junction), "workspace-parent-link");

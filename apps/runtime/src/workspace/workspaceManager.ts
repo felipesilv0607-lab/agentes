@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { isInsideDir } from "../config.ts";
 import type { PermissionEngine } from "../permissions/engine.ts";
 import { writeTar } from "../sandbox/tar.ts";
 import { listTree, readBlobs } from "./gitTree.ts";
@@ -83,10 +84,6 @@ export interface CreateWorkspaceOptions {
 export const sha256Hex = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
 const samePath = (a: string, b: string): boolean => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
-const isInside = (child: string, parent: string): boolean => {
-  const rel = path.relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-};
 
 /** Diretório-pai precisa existir, ser diretório real (sem link no caminho) e ficar fora do repositório. */
 function checkedParent(parentDir: string, repoRoot: string): string {
@@ -100,7 +97,7 @@ function checkedParent(parentDir: string, repoRoot: string): string {
   if (!samePath(real, resolved)) throw new WorkspaceError("workspace-parent-link");
   if (!lstatSync(real).isDirectory()) throw new WorkspaceError("workspace-parent-not-directory");
   const repoReal = realpathSync.native(path.resolve(repoRoot));
-  if (isInside(real, repoReal) || isInside(repoReal, real)) throw new WorkspaceError("workspace-parent-overlaps-repository");
+  if (isInsideDir(real, repoReal) || isInsideDir(repoReal, real)) throw new WorkspaceError("workspace-parent-overlaps-repository");
   return real;
 }
 
@@ -185,7 +182,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
   try {
     for (const file of files) {
       const target = path.join(dir, ...file.path.split("/"));
-      if (!isInside(target, dir)) throw new WorkspaceError("path-escape");
+      if (!isInsideDir(target, dir)) throw new WorkspaceError("path-escape");
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, file.data, { flag: "wx", mode: file.executable ? 0o755 : 0o644 });
     }

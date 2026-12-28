@@ -28,6 +28,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { ConversationDto, MessageDto } from "../../../../packages/contracts/src/chat.ts";
+import { isInsideDir } from "../config.ts";
 import type { StoredEvent } from "../events/eventStore.ts";
 import type { TaskRecord } from "../tasks/planRepository.ts";
 
@@ -163,8 +164,7 @@ export function isInsideRoot(child: string, root: string): boolean {
       }
     }
   };
-  const relative = path.relative(real(root), real(child));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return isInsideDir(real(child), real(root));
 }
 
 /**
