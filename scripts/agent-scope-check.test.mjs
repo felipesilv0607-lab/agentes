@@ -300,6 +300,7 @@ async function snapshot(repo, agent) {
   const dir = path.join(repo.outside, `snap-${agent}-${++snapCounter}`);
   const r = await run(repo.dir, ["snapshot", "--agent", agent, "--out", dir, "--json"]);
   assert.equal(r.code, EXIT_OK, r.text);
+  assert.doesNotMatch(r.text, /<Objs|CLIXML/, "sem progresso do PowerShell em XML");
   const parsed = JSON.parse(r.text);
   return { dir, file: parsed.snapshot, sha: parsed.sha256, checker: parsed.checker, checkerSha: parsed.checkerSha256 };
 }
