@@ -15,6 +15,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import type { TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { startRuntime } from "../src/app.ts";
 import type { RunningRuntime } from "../src/app.ts";
@@ -24,6 +25,7 @@ import { createInMemoryEventStore } from "../src/events/eventStore.ts";
 import type { StoredEvent } from "../src/events/eventStore.ts";
 import { backupDatabase, isInsideRoot, JOURNAL_FILE, JournalError, manifestPathFor, openJournal, restoreDatabase, verifyDatabase } from "../src/storage/journal.ts";
 import type { JournalCommitter } from "../src/storage/journal.ts";
+import { LEFTOVER_MIN_AGE_MS, sweepLeftovers } from "../src/storage/leftovers.ts";
 import { ChatError, createUnitOfWork } from "../src/storage/unitOfWork.ts";
 import { auth, rawRequest, TEST_TOKEN, validEvent } from "./helpers.ts";
 import type { RawResponse } from "./helpers.ts";
@@ -731,4 +733,139 @@ test("CodeQL 5 (POSIX): backup, manifesto e banco restaurado são 0600 com qualq
   fs.chmodSync(data, 0o777);
   assert.throws(() => backupDatabase(data, path.join(shared, "d.sqlite")), refusedWith("data-dir-permissions"));
   assert.deepEqual([existsSync(path.join(shared, "d.sqlite")), stagesIn(data)], [false, []]);
+});
+
+/** Mata um processo real (SIGKILL) na N-ésima chamada de `fn` de `node:fs` durante `call`. */
+async function killedDuring(fn: string, nth: number, call: string, args: readonly string[]): Promise<void> {
+  const url = pathToFileURL(path.join(DEFAULT_REPO_ROOT, "apps/runtime/src/storage/journal.ts")).href;
+  const script = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const m = await import(${JSON.stringify(url)}); const real = fs[${JSON.stringify(fn)}]; let left = ${nth};
+    fs[${JSON.stringify(fn)}] = (...a) => { if (--left === 0) { fs.writeSync(1, "no meio"); process.kill(process.pid, "SIGKILL"); for (;;); } return real(...a); };
+    syncBuiltinESMExports(); const a = process.argv.slice(1); ${call}; process.exit(7);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, ...args], { stdio: ["ignore", "pipe", "inherit"] });
+  let said = "";
+  child.stdout.on("data", (chunk: Buffer) => (said += chunk.toString("utf8")));
+  const code = await new Promise((resolve) => child.once("close", resolve));
+  // O marcador sai imediatamente antes do sinal; no Windows o código de saída não distingue os casos.
+  assert.deepEqual([said, code === 7], ["no meio", false], "o processo morreu no ponto escolhido");
+}
+
+const later = { now: () => new Date(Date.now() + 2 * LEFTOVER_MIN_AGE_MS) };
+const summary = (dir: string, options = {}): string[] => sweepLeftovers(dir, { ...later, ...options }).map((item) => `${item.status} ${item.reason}`);
+
+test("sobras: backup morto no meio deixa uma cópia em claro; só sai a pedido, depois do prazo, e o banco fica intacto", async (t) => {
+  const data = secretData(t);
+  const dest = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  // Morre ao criar o arquivo final: a cópia do preparo está completa.
+  await killedDuring("openSync", 1, "m.backupDatabase(a[0], a[1])", [data, dest]);
+  assert.equal(stagesIn(data).length, 1);
+  assert.ok(leaks(path.join(data, stagesIn(data)[0]!)).length === 1, "a sobra contém as conversas");
+  const head = verifyDatabase(path.join(data, JOURNAL_FILE)).head;
+  // Recente, ou com o relógio atrasado: fica, mesmo com pedido de remoção.
+  assert.deepEqual(sweepLeftovers(data, { remove: true }).map((item) => item.reason), ["recent"]);
+  assert.deepEqual(summary(data, { remove: true, now: () => new Date(0) }), ["kept recent"]);
+  // Sem pedido, só relata.
+  assert.deepEqual(summary(data), ["removable duplicate"]);
+  assert.equal(stagesIn(data).length, 1);
+  assert.deepEqual(summary(data, { remove: true }), ["removed duplicate"]);
+  assert.deepEqual([stagesIn(data), summary(data)], [[], []]);
+  assert.deepEqual(verifyDatabase(path.join(data, JOURNAL_FILE)).head, head);
+  // Preparo morto antes de o SQLite terminar: vazio ou truncado.
+  fs.mkdirSync(path.join(data, ".backup-aaaaaa"), { mode: 0o700 });
+  for (const [name, bytes] of [["bbbbbb", Buffer.alloc(0)], ["cccccc", Buffer.alloc(8192)], ["dddddd", readFileSync(path.join(data, JOURNAL_FILE)).subarray(0, 6000)]] as const) {
+    fs.mkdirSync(path.join(data, `.backup-${name}`), { mode: 0o700 });
+    writeFileSync(path.join(data, `.backup-${name}`, "backup.sqlite"), bytes);
+  }
+  // Conferir não escreve nada ao lado da cópia (um banco em modo WAL ganharia -wal e -shm).
+  assert.deepEqual(summary(data), Array(4).fill("removable incomplete"));
+  assert.deepEqual(fs.readdirSync(path.join(data, ".backup-dddddd")), ["backup.sqlite"]);
+  assert.deepEqual(summary(data, { remove: true }), Array(4).fill("removed incomplete"));
+});
+
+test("sobras: backup em andamento e runtime aberto bloqueiam a limpeza", (t) => {
+  const data = secretData(t);
+  const dest = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  let tried = 0;
+  // Do preparo já conferido até a gravação do destino, o bloqueio continua com o backup.
+  beforeCreating(dest, () => {
+    assert.throws(() => sweepLeftovers(data, { ...later, remove: true }), refusedWith("database-locked-or-unavailable"));
+    tried += 1;
+  }, () => backupDatabase(data, dest));
+  assert.equal(tried, 1);
+  assert.deepEqual(verifyDatabase(dest).rows, 1);
+  const open = openJournal(data);
+  assert.throws(() => sweepLeftovers(data, later), refusedWith("database-locked-or-unavailable"));
+  open.close();
+});
+
+test("sobras: cópia de outra história, nomes, conteúdo e links inesperados ficam; o alvo do link não é tocado", (t) => {
+  const data = secretData(t);
+  const outside = tempDir(t, "agentes-fora-");
+  writeFileSync(path.join(outside, "backup.sqlite"), "");
+  const stage = (name: string): string => {
+    const dir = path.join(data, name);
+    fs.mkdirSync(dir, { mode: 0o700 });
+    return dir;
+  };
+  // Backup íntegro de OUTRO banco: pode ser a única cópia.
+  const other = tempDir(t);
+  const journal = openJournal(other);
+  journal.commit([{ op: "conversation", dto: {} }] as never, () => {});
+  journal.close();
+  const otherBackup = path.join(tempDir(t, "agentes-bkp-"), "o.sqlite");
+  backupDatabase(other, otherBackup);
+  fs.copyFileSync(otherBackup, path.join(stage(".backup-aaaaaa"), "backup.sqlite"));
+  fs.copyFileSync(otherBackup, path.join(data, ".restore-0123456789abcdef.sqlite"));
+  // Arquivo a mais, hardlink, nome fora do formato e junção para fora.
+  const extra = stage(".backup-bbbbbb");
+  writeFileSync(path.join(extra, "backup.sqlite"), "");
+  writeFileSync(path.join(extra, "anotacoes.txt"), "de uma pessoa");
+  fs.linkSync(path.join(outside, "backup.sqlite"), path.join(stage(".backup-cccccc"), "backup.sqlite"));
+  symlinkSync(outside, path.join(data, ".backup-dddddd"), "junction");
+  stage(".backup-meus-dados");
+  writeFileSync(path.join(data, ".restore-antigo.sqlite"), "");
+  const before = fs.readdirSync(data).filter((name) => name.startsWith(".")).sort();
+  assert.deepEqual(sweepLeftovers(data, { ...later, remove: true }).map((item) => [item.name, item.status, item.reason]), [
+    [".backup-aaaaaa", "kept", "other-history"],
+    [".backup-bbbbbb", "kept", "unexpected"],
+    [".backup-cccccc", "kept", "unexpected"],
+    [".backup-dddddd", "kept", "unexpected"],
+    [".backup-meus-dados", "kept", "unexpected"],
+    [".restore-0123456789abcdef.sqlite", "kept", "other-history"],
+    [".restore-antigo.sqlite", "kept", "unexpected"],
+  ]);
+  assert.deepEqual(fs.readdirSync(data).filter((name) => name.startsWith(".")).sort(), before);
+  assert.deepEqual([fs.readdirSync(outside), fs.readdirSync(extra).length], [["backup.sqlite"], 2]);
+});
+
+test("sobras: remoção que falha é relatada e não impede as outras", (t) => {
+  const data = secretData(t);
+  for (const name of [".backup-aaaaaa", ".backup-bbbbbb"]) {
+    fs.mkdirSync(path.join(data, name), { mode: 0o700 });
+    writeFileSync(path.join(data, name, "backup.sqlite"), "");
+  }
+  const unlink = fs.unlinkSync;
+  const statuses = withFs({ unlinkSync: ((file: string) => {
+    if (file.includes("aaaaaa")) throw new Error("preso");
+    unlink(file);
+  }) as never }, () => summary(data, { remove: true }));
+  assert.deepEqual(statuses, ["failed incomplete", "removed incomplete"]);
+  assert.deepEqual(stagesIn(data), [".backup-aaaaaa"]);
+});
+
+test("restauração morta entre as duas renomeações: o runtime recusa abrir em vez de criar um banco vazio; repetir a restauração recupera", async (t) => {
+  const data = secretData(t);
+  const backup = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  const { headSeq, headHash } = backupDatabase(data, backup);
+  await killedDuring("renameSync", 2, "m.restoreDatabase(a[0], a[1], { replace: true })", [backup, data]);
+  assert.equal(existsSync(path.join(data, JOURNAL_FILE)), false, "o banco atual já tinha saído do lugar");
+  assert.throws(() => openJournal(data), refusedWith("restore-interrupted"));
+  assert.throws(() => sweepLeftovers(data, { ...later, remove: true }), refusedWith("database-missing"));
+  assert.equal(existsSync(path.join(data, JOURNAL_FILE)), false, "nada foi criado");
+  restoreDatabase(backup, data);
+  assert.deepEqual(verifyDatabase(path.join(data, JOURNAL_FILE)).head, { seq: headSeq, hash: headHash });
+  // Com o banco de volta, a cópia da tentativa morta é só uma duplicata.
+  assert.deepEqual(summary(data, { remove: true }), ["removed duplicate"]);
+  openJournal(data).close();
+  assert.equal(fs.readdirSync(data).filter((name) => name.includes(".replaced-")).length, 1, "o banco anterior continua preservado");
 });

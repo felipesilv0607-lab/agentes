@@ -89,11 +89,14 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
     "node:crypto": ["createHash", "randomBytes"],
     "node:fs": [
       "chmodSync", "closeSync", "copyFileSync", "existsSync", "fstatSync", "fsyncSync", "ftruncateSync", "lstatSync", "mkdirSync", "mkdtempSync",
-      "openSync", "readFileSync", "readSync", "realpathSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "writeFileSync",
+      "openSync", "readdirSync", "readFileSync", "readSync", "realpathSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "writeFileSync",
     ],
     "node:path": ["default:path"],
     "node:sqlite": ["DatabaseSync"],
+    "node:url": ["pathToFileURL"],
   },
+  // Sobras de backup/restauração interrompidos: apaga nome por nome, sem recursão, só a pedido (CLI).
+  "apps/runtime/src/storage/leftovers.ts": { "node:fs": ["lstatSync", "readdirSync", "realpathSync", "rmdirSync", "unlinkSync"], "node:path": ["default:path"] },
   "apps/runtime/src/workspace/gitTree.ts": { "node:child_process": ["spawnSync"], "node:fs": ["statSync"], "node:path": ["default:path"] },
   // Exportação para diretório novo fora do repositório (criação com wx; remoção sem seguir links).
   "apps/runtime/src/workspace/workspaceManager.ts": {
