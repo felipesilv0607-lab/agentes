@@ -157,6 +157,30 @@ test("I28: o DTO de execução nunca carrega o código, tokens nem conteúdo; o 
   }
 });
 
+test("auditoria de 2026-12-28: com o chat em falha fechada, cancelar a execução continua possível; preparar, aprovar e ler, não", async () => {
+  const { runtime, codes } = await start(true);
+  const port = runtime.port;
+  try {
+    const { cid, tid, agentId } = await plannedTask(port);
+    const route = `/api/conversations/${cid}/tasks/${tid}/executions`;
+    const dto = parseExecutionDto(JSON.parse((await post(port, route, { agentId })).body));
+    runtime.chat!.unitOfWork.failClosed("restore-failed");
+    const url = `/api/executions/${dto.executionId}`;
+    for (const refused of [await post(port, route, { agentId }), await post(port, `${url}/approve`, { bindingHash: dto.bindingHash, code: codes.get(dto.executionId) }), await get(port, url), await get(port, route)]) {
+      assert.deepEqual([refused.status, JSON.parse(refused.body)], [503, { error: "storage-inconsistent" }]);
+    }
+    // As demais barreiras do cancelamento não mudam.
+    assert.equal((await post(port, `${url}/cancel`, {}, auth(TEST_TOKEN))).status, 403);
+    assert.equal((await post(port, `${url}/cancel`, { motivo: "x" })).status, 400);
+    const cancelled = await post(port, `${url}/cancel`, {});
+    assert.equal(cancelled.status, 200, cancelled.body);
+    assert.equal(parseExecutionDto(JSON.parse(cancelled.body)).state, "cancelled");
+    assert.equal(runtime.execution!.activeCount(), 0);
+  } finally {
+    await runtime.close();
+  }
+});
+
 test("revisão de backend, bug 1 (HTTP): cancelar a TAREFA encerra a execução que aguarda aprovação (SSE/GET mostram cancelled)", async () => {
   const { runtime } = await start(true);
   const port = runtime.port;

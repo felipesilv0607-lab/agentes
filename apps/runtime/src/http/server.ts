@@ -351,7 +351,10 @@ export function createRuntimeHttpServer(deps: HttpDependencies): RuntimeHttpServ
       chatRejected.writeForbidden += 1;
       return sendError(res, 403, "write-forbidden");
     }
-    if (chatDeps.unitOfWork.failClosedReason() !== null) return sendError(res, 503, "storage-inconsistent");
+    // Falha fechada do chat: nada novo é preparado, aprovado nem lido. Cancelar continua possível:
+    // só PARA trabalho e não usa os armazenamentos do chat (auditoria de 2026-12-28; antes, uma
+    // execução ativa só parava encerrando o runtime).
+    if (match.id !== "cancel" && chatDeps.unitOfWork.failClosedReason() !== null) return sendError(res, 503, "storage-inconsistent");
     try {
       if (!isPost) return respond(res, handleExecutionGet(coordinator, match, hasQuery));
       // Mesmo balde do cancelamento do chat: escritas raras, de uma pessoa.
