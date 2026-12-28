@@ -42,13 +42,19 @@ export function ensureRealDirectory(dir: string): void {
   }
 }
 
+/** @internal Só para testes: pontos em que outro processo pode agir, para provar as corridas sem depender do tempo. */
+export interface ReadRegularProbe {
+  readonly beforeOpen?: () => void;
+  readonly beforeRead?: () => void;
+}
+
 /**
  * Lê um arquivo regular (nunca link) com limite de tamanho. `null` se não existe.
  * Sem TOCTOU (alerta CodeQL js/file-system-race; revisão da PR #3): o arquivo conferido por
  * `lstat` é o MESMO aberto (`fstat`: dev/ino), e o conteúdo vem do descritor, lido no máximo
  * até `maxBytes + 1` (crescer depois da conferência também é recusado).
  */
-export function readRegular(file: string, maxBytes: number): string | null {
+export function readRegular(file: string, maxBytes: number, probe: ReadRegularProbe = {}): string | null {
   let before;
   try {
     before = lstatSync(file, { bigint: true });
@@ -61,6 +67,7 @@ export function readRegular(file: string, maxBytes: number): string | null {
   // Revisão cruzada, L-3: O_NONBLOCK (onde existe) impede que um FIFO trocado no lugar trave a
   // abertura; arquivo que some entre a conferência e a abertura continua "não existe" (null).
   let fd: number;
+  probe.beforeOpen?.();
   try {
     fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
@@ -72,6 +79,7 @@ export function readRegular(file: string, maxBytes: number): string | null {
     if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new PublisherError(`arquivo trocado durante a leitura: ${path.basename(file)}`);
     // Buffer do tamanho conferido (+1 para detectar crescimento), nunca maior que o limite.
     const buffer = Buffer.alloc(Math.min(Number(opened.size) + 1, maxBytes + 1));
+    probe.beforeRead?.();
     let total = 0;
     while (total < buffer.length) {
       const read = readSync(fd, buffer, total, buffer.length - total, null);

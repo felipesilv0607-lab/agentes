@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { parsePublicSnapshot, parsePublicSnapshotIndex } from "../../../packages/contracts/src/index.ts";
@@ -132,4 +133,34 @@ test("readRegular (CodeQL js/file-system-race): ausente → null; diretório, li
   assert.throws(() => readRegular(path.join(dir, "pasta.json"), 10), /não é arquivo regular/);
   symlinkSync(path.join(dir, "pasta.json"), path.join(dir, "link.json"), process.platform === "win32" ? "junction" : "dir");
   assert.throws(() => readRegular(path.join(dir, "link.json"), 10), /não é arquivo regular/);
+});
+
+test("readRegular, corridas determinísticas: sumiço → null; troca, crescimento e excesso recusados; nada truncado em silêncio", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "alvo.json");
+  const reset = (): void => writeFileSync(file, "0123456789");
+  reset();
+  assert.equal(readRegular(file, 100, { beforeOpen: () => rmSync(file) }), null, "some entre a conferência e a abertura");
+  reset();
+  // O arquivo original continua existindo: o inode não pode ser reutilizado pelo substituto.
+  assert.throws(() => readRegular(file, 100, { beforeOpen: () => { renameSync(file, path.join(dir, "original.json")); writeFileSync(file, "outro"); } }), /arquivo trocado/);
+  reset();
+  assert.throws(() => readRegular(file, 100, { beforeRead: () => appendFileSync(file, "x") }), /arquivo alterado/, "cresce dentro do limite");
+  reset();
+  assert.throws(() => readRegular(file, 10, { beforeRead: () => appendFileSync(file, "x") }), /grande demais/, "cresce além do limite");
+  reset();
+  assert.throws(() => readRegular(file, 10, { beforeOpen: () => appendFileSync(file, "x".repeat(50)) }), /grande demais/, "cresce antes da abertura");
+  reset();
+  assert.throws(() => readRegular(file, 100, { beforeOpen: () => { rmSync(file); mkdirSync(file); } }), "vira diretório");
+});
+
+test("readRegular, FIFO: recusado antes de abrir e, trocado no lugar, não trava a abertura", { skip: process.platform === "win32" ? "sem FIFO no Windows" : false }, (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "alvo.json");
+  const fifo = (): void => assert.equal(spawnSync("mkfifo", [file]).status, 0);
+  fifo();
+  assert.throws(() => readRegular(file, 100), /não é arquivo regular/);
+  rmSync(file);
+  writeFileSync(file, "x");
+  assert.throws(() => readRegular(file, 100, { beforeOpen: () => { rmSync(file); fifo(); } }), /arquivo trocado/);
 });
