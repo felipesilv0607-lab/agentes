@@ -9,6 +9,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { readFileSync } from "node:fs";
+import { scanForLeaks } from "../apps/publisher/src/scan.ts";
+import { createContentGuard } from "../apps/runtime/src/models/contentGuard.ts";
+import { validateChangeset } from "../apps/runtime/src/workspace/changeset.ts";
 import { decodeForScan, fingerprint, parseAllowList, parseHistoryAllowList, RULES, scanText } from "./secret-scan.mjs";
 
 const j = (...parts) => parts.join("");
@@ -288,5 +291,60 @@ test("revisão cruzada, L-1: --history vê mensagem de commit, mensagem de tag a
     assert.equal(run.status, 1, `${label}: ${run.stdout}`);
     assert.ok(run.stderr.includes(label), `${label}: ${run.stderr}`);
     assert.ok(!run.stderr.includes(SAMPLES["aws-access-key-id"]) && !run.stderr.includes("BEGIN"), "sem o valor no log");
+  }
+});
+
+test("paridade: todo formato desta varredura também é recusado pelo Model Gateway, pelo changeset e pelo Publisher", () => {
+  const fill = (size) => "a1B2".repeat(30).slice(0, size);
+  const samples = {
+    "private-key": [j("-----BEGIN ", "RSA PRIVATE KEY-----")],
+    "aws-access-key-id": [j("AK", "IA", "ABCD1234EFGH5678"), j("AS", "IA", "ABCD1234EFGH5678")],
+    "github-token": [j("gh", "p_", fill(36))],
+    "github-fine-grained-token": [j("github", "_pat_", fill(60))],
+    "gitlab-token": [j("gl", "pat-", fill(20))],
+    "anthropic-api-key": [j("sk-", "ant-", fill(20))],
+    "openai-api-key": [j("sk-", fill(32)), j("sk-", "proj-", fill(32)), j("sk-", "svcacct-", fill(32))],
+    "huggingface-token": [j("h", "f_", fill(30))],
+    "google-api-key": [j("AI", "za", fill(35))],
+    "slack-token": ["a", "b", "p", "o", "s", "r"].map((kind) => j("xo", "x", kind, "-", fill(12))),
+    "slack-webhook": [j("https://hooks.slack", ".com/services/", fill(24))],
+    "sendgrid-api-key": [j("S", "G.", fill(16), ".", fill(16))],
+    "stripe-live-key": [j("sk", "_live_", fill(20)), j("rk", "_live_", fill(20))],
+    "npm-token": [j("np", "m_", fill(36))],
+    "azure-storage-key": [j("Account", "Key=", fill(80), "==")],
+    jwt: [j("ey", "J", fill(10), ".ey", "J", fill(10), ".", fill(10))],
+    "url-with-password": [j("postgres://", "usuario:", fill(8), "@banco.local/x")],
+  };
+  assert.deepEqual(Object.keys(samples).sort(), RULES.map(([name]) => name).sort(), "regra nova exige amostra aqui e nas quatro guardas");
+  const guard = createContentGuard();
+  // Motor que permite tudo: só o conteúdo pode reprovar o changeset.
+  const engine = { evaluate: (_agent, action) => ({ allowed: true, rule: "teste", path: action.path }) };
+  const changeset = (text) => validateChangeset({ baseCommit: "0".repeat(40), agentId: "developer", violations: [], changes: [{ path: "docs/a.md", op: "added", beforeSha256: null, afterSha256: null, content: Buffer.from(text) }] }, engine);
+  for (const [rule, values] of Object.entries(samples)) {
+    for (const value of values) {
+      const text = `linha comum\nvalor: ${value} fim`;
+      assert.ok(scanText(text).some((hit) => hit.rule === rule), `varredura: ${rule}`);
+      assert.notEqual(guard.check(text), null, `Model Gateway: ${rule}`);
+      assert.ok(changeset(text).violations.some((item) => item.reason.startsWith("secret:")), `changeset: ${rule}`);
+      assert.ok(scanForLeaks(text).length > 0, `Publisher: ${rule}`);
+    }
+  }
+  const plain = "Texto comum: https://example.com/a?b=c e o arquivo docs/a.md";
+  assert.equal(guard.check(plain), null);
+  assert.equal(changeset(plain).ok, true);
+  assert.deepEqual(scanForLeaks(plain), []);
+});
+
+test("custo: conteúdo hostil do agente não prende o runtime nas guardas (expressões sem custo quadrático)", () => {
+  const engine = { evaluate: (_agent, action) => ({ allowed: true, rule: "teste", path: action.path }) };
+  const guard = createContentGuard();
+  for (const unit of ["a.", j("-ey", "Jaaaaaaaaaa"), "SG.aaaaaaaaaaaaaaaa ", "a://b"]) {
+    const text = unit.repeat(Math.ceil(262144 / unit.length));
+    const started = performance.now();
+    validateChangeset({ baseCommit: "0", agentId: "developer", violations: [], changes: [{ path: "a", op: "added", beforeSha256: null, afterSha256: null, content: Buffer.from(text) }] }, engine);
+    guard.check(text.slice(0, 64_000));
+    scanForLeaks(text.slice(0, 64_000));
+    // Com custo quadrático, o primeiro caso leva cerca de 30 s; hoje, dezenas de milissegundos.
+    assert.ok(performance.now() - started < 5_000, unit);
   }
 });
