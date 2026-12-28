@@ -25,7 +25,7 @@ const PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\beyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10}/, "token JWT"],
   [/\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:[^\s/@]{6,512}@[^\s/]/i, "URL com senha"],
   [/\bBearer\s+\S{8,}/i, "token Bearer"],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, "e-mail"],
+  [/[A-Za-z0-9._%+-]@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, "e-mail"],
   [/\b[A-Za-z]:(?:\\\\|\\|\/)/, "caminho absoluto do Windows"],
   [/(?:^|["\s])\/(?:home|Users|root|etc|var|tmp)\//, "caminho absoluto"],
   [/\\\\[A-Za-z0-9._-]+\\/, "caminho de rede"],
