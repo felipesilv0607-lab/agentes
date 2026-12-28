@@ -12,9 +12,13 @@
  *        node scripts/agent-scope-check.mjs snapshot --agent <id> --out <diretório novo fora do repositório>
  *      O diretório recebe snapshot.json e uma cópia confiável deste verificador.
  *      Registre os dois SHA-256 impressos fora do alcance do agente.
- *   2. Depois da tarefa, confira o SHA-256 da cópia (por exemplo, Get-FileHash)
- *      e execute SOMENTE essa cópia, a partir da raiz do repositório:
- *        node <diretório do snapshot>/agent-scope-check.mjs check --agent <id> --snapshot <diretório do snapshot>/snapshot.json --sha256 <hash>
+ *   2. Confira o SHA-256 da cópia (por exemplo, Get-FileHash) e execute a tarefa por
+ *      meio dela, a partir da raiz do repositório:
+ *        node <diretório do snapshot>/agent-scope-check.mjs run --agent <id> --snapshot <diretório do snapshot>/snapshot.json --sha256 <hash> -- <programa do agente> [argumentos]
+ *      O `run` inicia o agente, CONFIRMA que ele e os processos que deixou terminaram e só
+ *      então verifica. É o único caminho que devolve 0.
+ *   3. Agente iniciado de outra forma: `check` com as mesmas opções. Ele aponta violações
+ *      (saída 1), mas não tem como confirmar o encerramento: sem violações, a saída é 2.
  *
  * Garantias de projeto:
  * - O escopo vem do catálogo no commit-base, lido como DADO (análise estática do
@@ -32,7 +36,11 @@
  * - `.git/` e o workspace são lidos de novo ao final; mudança no meio da
  *   verificação (processo concorrente) descarta o resultado (saída 2).
  *
- * Saída: 0 = sem violações; 1 = violações; 2 = erro ou resultado ambíguo (falha fechada).
+ * - Cada arquivo é aberto sem seguir links, conferido e lido pelo MESMO descritor
+ *   (`readStable`); troca, crescimento ou remoção durante a leitura descarta o resultado.
+ *
+ * Saída: 0 = agente encerrado e sem violações; 1 = violações; 2 = erro, encerramento
+ * não confirmado ou resultado ambíguo (falha fechada).
  *
  * Exclusões técnicas (lista exata em EXCLUDED_DIRS e EXCLUDED_FILES):
  * node_modules na raiz, em apps/dashboard e em apps/runtime, apps/dashboard/dist e
@@ -41,9 +49,9 @@
  * Depois de tarefas de agentes, reinstale dependências com `npm ci` antes de
  * executar build ou testes. Limitações completas no README.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -326,18 +334,113 @@ export function parseCatalogWriteScopes(source) {
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const normalizeEol = (text) => text.replace(/\r\n/g, "\n");
 
-/** Impressão digital de um caminho no disco: hash do conteúdo, alvo de link, diretório ou "ausente". */
-export function fingerprint(absPath) {
-  let stat;
+/** Maior arquivo que o verificador lê; acima disso o resultado é recusado (nunca ignorado). */
+export const MAX_FILE_BYTES = 256 * 1024 * 1024;
+
+const isAbsent = (error) => error.code === "ENOENT" || error.code === "ENOTDIR";
+const changedWhileReading = (absPath) => new ScopeCheckError(`alteração durante a verificação (processo concorrente?); resultado descartado: ${absPath}`);
+/** Identidade e versão de um arquivo. O ctime não volta atrás por `utimes`: denuncia "trocou e destrocou". */
+const versionOf = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.nlink].join(":");
+const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino;
+
+/** `lstat` que distingue "não existe" (null) de qualquer outro erro (falha fechada). */
+function lstatOrNull(absPath) {
   try {
-    stat = lstatSync(absPath);
-  } catch {
-    return "ausente";
+    return lstatSync(absPath, { bigint: true });
+  } catch (error) {
+    if (isAbsent(error)) return null;
+    throw new ScopeCheckError(`não foi possível examinar ${absPath} (${error.code})`);
   }
-  if (stat.isSymbolicLink()) return `link:${readlinkSync(absPath)}`;
-  if (stat.isDirectory()) return "diretorio";
-  if (!stat.isFile()) return "especial";
-  return `sha256:${sha256(readFileSync(absPath))}`;
+}
+
+/**
+ * Leitura segura de UM arquivo comum, única em todo o verificador (CodeQL 6 e 7, 2026-12-28).
+ * `before` é o `lstat` que o classificou. Abre sem seguir link (O_NOFOLLOW) e sem bloquear em FIFO
+ * (O_NONBLOCK), confere pelo descritor que é o mesmo arquivo comum, lê dele e confere de novo o
+ * descritor e o nome. Qualquer diferença lança `ScopeCheckError`.
+ *
+ * Windows: O_NOFOLLOW e O_NONBLOCK não existem. Um link plantado no intervalo chega a ser aberto,
+ * mas a identidade difere e nada do conteúdo é usado.
+ */
+export function readStable(absPath, before, { maxBytes = MAX_FILE_BYTES, content = false } = {}) {
+  if (before.ino === 0n) throw new ScopeCheckError(`sistema de arquivos sem identidade de arquivo: ${absPath}`);
+  if (before.size > BigInt(maxBytes)) throw new ScopeCheckError(`arquivo grande demais para verificar: ${absPath}`);
+  let fd;
+  try {
+    fd = openSync(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    if (isAbsent(error) || error.code === "ELOOP" || error.code === "ENXIO" || error.code === "EISDIR") throw changedWhileReading(absPath);
+    throw new ScopeCheckError(`não foi possível ler ${absPath} (${error.code})`);
+  }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || versionOf(opened) !== versionOf(before)) throw changedWhileReading(absPath);
+    const hash = createHash("sha256");
+    const chunks = [];
+    const buffer = Buffer.alloc(64 * 1024);
+    let total = 0n;
+    for (;;) {
+      const read = readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      total += BigInt(read);
+      if (total > opened.size) throw changedWhileReading(absPath);
+      const chunk = buffer.subarray(0, read);
+      hash.update(chunk);
+      if (content) chunks.push(Buffer.from(chunk));
+    }
+    const named = lstatOrNull(absPath);
+    if (total !== opened.size || versionOf(fstatSync(fd, { bigint: true })) !== versionOf(opened) || named === null || versionOf(named) !== versionOf(opened)) {
+      throw changedWhileReading(absPath);
+    }
+    return { sha256: hash.digest("hex"), content: content ? Buffer.concat(chunks) : null };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Descreve um caminho, sem seguir links: `kind` = "ausente", "link:<alvo>", "diretorio", "especial",
+ * "sha256:<hash>" ou "hardlink:<vínculos>:<hash>" (o mesmo conteúdo é gravável por outro nome).
+ */
+function inspect(absPath) {
+  const stat = lstatOrNull(absPath);
+  if (stat === null) return { kind: "ausente", stat };
+  if (stat.isSymbolicLink()) {
+    let target;
+    try {
+      target = readlinkSync(absPath);
+    } catch {
+      throw changedWhileReading(absPath);
+    }
+    return { kind: `link:${target}`, stat };
+  }
+  if (stat.isDirectory()) return { kind: "diretorio", stat };
+  if (!stat.isFile()) return { kind: "especial", stat };
+  const digest = readStable(absPath, stat).sha256;
+  return { kind: stat.nlink === 1n ? `sha256:${digest}` : `hardlink:${stat.nlink}:${digest}`, stat };
+}
+
+/** Impressão digital de um caminho no disco (ver `inspect`). `versions` recebe a versão de cada arquivo. */
+export function fingerprint(absPath, versions = null) {
+  const { kind, stat } = inspect(absPath);
+  if (versions && stat && !stat.isDirectory()) versions[absPath] = versionOf(stat);
+  return kind;
+}
+
+/** Percorre os nomes de um diretório real, conferindo que ele não foi trocado (por exemplo, por uma junction) no meio. */
+function forEachEntry(absDir, visit) {
+  const before = lstatOrNull(absDir);
+  if (before === null || !before.isDirectory()) throw changedWhileReading(absDir);
+  let names;
+  try {
+    names = readdirSync(absDir).sort();
+  } catch (error) {
+    if (isAbsent(error)) throw changedWhileReading(absDir);
+    throw new ScopeCheckError(`não foi possível listar ${absDir} (${error.code})`);
+  }
+  for (const name of names) visit(name);
+  const after = lstatOrNull(absDir);
+  if (after === null || !after.isDirectory() || !sameEntry(before, after)) throw changedWhileReading(absDir);
 }
 
 /** Retorna o primeiro segmento (arquivo ou diretório pai) que é link simbólico ou junction, ou null. */
@@ -356,51 +459,47 @@ export function symlinkSegment(root, repoPath) {
 
 /**
  * Inventário do workspace por leitura direta do disco, sem seguir links:
- * arquivo -> "sha256:<hash>", link/junction -> "link:<alvo>", repositório Git
+ * arquivo -> "sha256:<hash>" (ou "hardlink:…"), link/junction -> "link:<alvo>", repositório Git
  * aninhado -> chave "<dir>/" com "repositorio-aninhado". Ignora somente o `.git`
  * da raiz e as exclusões técnicas exatas (que ainda são registradas se forem links).
  */
-export function scanWorkspace(root) {
+export function scanWorkspace(root, versions = null) {
   const entries = {};
   const walk = (relDir) => {
     const absDir = relDir ? path.join(root, relDir) : root;
-    for (const name of readdirSync(absDir).sort()) {
+    forEachEntry(absDir, (name) => {
       const rel = relDir ? `${relDir}/${name}` : name;
-      if (!relDir && name.toLowerCase() === ".git") continue;
+      if (!relDir && name.toLowerCase() === ".git") return;
       const abs = path.join(absDir, name);
-      const stat = lstatSync(abs);
-      if (stat.isSymbolicLink()) {
-        entries[rel] = `link:${readlinkSync(abs)}`;
-      } else if (stat.isDirectory()) {
-        if (EXCLUDED_DIRS.includes(rel)) continue;
+      const stat = lstatOrNull(abs);
+      if (stat === null) throw changedWhileReading(abs);
+      if (!stat.isSymbolicLink()) {
+        if (stat.isDirectory() && EXCLUDED_DIRS.includes(rel)) return;
         if (isGitDirName(name)) {
-          entries[`${relDir}/`] = "repositorio-aninhado";
-          continue;
+          entries[`${relDir}/`] = "repositorio-aninhado"; // diretório ou arquivo .git (worktree ou submódulo)
+          return;
         }
-        walk(rel);
-      } else if (isGitDirName(name)) {
-        entries[`${relDir}/`] = "repositorio-aninhado"; // arquivo .git (worktree ou submódulo)
-      } else if (stat.isFile()) {
-        if (EXCLUDED_FILES.includes(rel)) continue;
-        entries[rel] = `sha256:${sha256(readFileSync(abs))}`;
-      } else {
-        entries[rel] = "especial";
+        if (stat.isFile() && EXCLUDED_FILES.includes(rel)) return;
       }
-    }
+      const kind = fingerprint(abs, versions);
+      if (kind === "ausente") throw changedWhileReading(abs);
+      if (kind === "diretorio") walk(rel);
+      else entries[rel] = kind;
+    });
   };
   walk("");
   return entries;
 }
 
 /** Estado sensível de `.git/`, lido diretamente do disco (sem executar git, sem seguir links). */
-export function readGitStateFs(root) {
+export function readGitStateFs(root, versions = null) {
   const gitDir = path.join(root, ".git");
   const state = {};
-  for (const name of GIT_STATE_FILES) state[name] = fingerprint(path.join(gitDir, name));
+  for (const name of GIT_STATE_FILES) state[name] = fingerprint(path.join(gitDir, name), versions);
   const walk = (rel) => {
-    const kind = fingerprint(path.join(gitDir, rel));
+    const kind = fingerprint(path.join(gitDir, rel), versions);
     state[rel] = kind;
-    if (kind === "diretorio") for (const name of readdirSync(path.join(gitDir, rel)).sort()) walk(`${rel}/${name}`);
+    if (kind === "diretorio") forEachEntry(path.join(gitDir, rel), (name) => walk(`${rel}/${name}`));
   };
   for (const dirName of GIT_STATE_DIRS) walk(dirName);
   return state;
@@ -564,7 +663,12 @@ export function assertTrustedWorkspace(root, base, files, index, protectedPaths)
       continue;
     }
     const baseContent = blobAt(root, base, file);
-    if (baseContent === null || normalizeEol(baseContent) !== normalizeEol(readFileSync(path.join(root, file), "utf8"))) {
+    const absFile = path.join(root, file);
+    const stat = lstatOrNull(absFile);
+    if (stat === null || !stat.isFile()) throw changedWhileReading(absFile);
+    const current = readStable(absFile, stat, { content: true });
+    if (`sha256:${current.sha256}` !== onDisk) throw changedWhileReading(absFile);
+    if (baseContent === null || normalizeEol(baseContent) !== normalizeEol(current.content.toString("utf8"))) {
       reasons.push(`arquivo de governança difere do commit-base: ${file}`);
     }
     const indexBlob = index[file]?.split(" ")[1];
@@ -588,7 +692,8 @@ export function createSnapshot({ cwd, agentId, out }) {
   if (fingerprint(outDir) !== "ausente") throw new ScopeCheckError("o diretório do snapshot já existe; use um diretório novo (caminho inexistente)");
 
   // Estado de .git/ lido do disco antes de qualquer outro comando git e validado.
-  const gitStateBefore = readGitStateFs(root);
+  const versionsBefore = {};
+  const gitStateBefore = readGitStateFs(root, versionsBefore);
   assertTrustedGitState(gitStateBefore);
   assertTrustedConfig(root);
 
@@ -618,7 +723,7 @@ export function createSnapshot({ cwd, agentId, out }) {
   const agent = writeScopes[agentId];
   if (!agent) throw new ScopeCheckError(`agente desconhecido no catálogo do commit-base: ${agentId}`);
 
-  const files = scanWorkspace(root);
+  const files = scanWorkspace(root, versionsBefore);
   const index = readIndex(root);
   assertTrustedWorkspace(root, base, files, index, protectedPaths);
   // Revalidação: nada pode ter mudado durante a criação do snapshot.
@@ -626,8 +731,10 @@ export function createSnapshot({ cwd, agentId, out }) {
   const compareInto = (before, after, prefix) => {
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) if (before[key] !== after[key]) changedDuring.push(`${prefix}${key}`);
   };
-  compareInto(gitStateBefore, readGitStateFs(root), ".git/");
-  compareInto(files, scanWorkspace(root), "");
+  const versionsAfter = {};
+  compareInto(gitStateBefore, readGitStateFs(root, versionsAfter), ".git/");
+  compareInto(files, scanWorkspace(root, versionsAfter), "");
+  compareInto(versionsBefore, versionsAfter, "");
   if (changedDuring.length) {
     throw new ScopeCheckError(`alteração durante a criação do snapshot (processo concorrente?): ${changedDuring.slice(0, 10).join(", ")}`);
   }
@@ -772,7 +879,8 @@ export function collectChangesSince({ root, snapshot, afterGitCommands = () => {
   };
 
   // 1. Estado de .git/ (antes de qualquer comando git).
-  const gitState = readGitStateFs(root);
+  const versionsBefore = {};
+  const gitState = readGitStateFs(root, versionsBefore);
   let gitStateChanged = false;
   compare(snapshot.gitState, gitState, (name) => {
     gitStateChanged = true;
@@ -780,8 +888,11 @@ export function collectChangesSince({ root, snapshot, afterGitCommands = () => {
   });
 
   // 2. Workspace inteiro, por hash de conteúdo.
-  const files = scanWorkspace(root);
-  compare(snapshot.files, files, (file) => add(file, "arquivo"));
+  const files = scanWorkspace(root, versionsBefore);
+  compare(snapshot.files, files, (file) =>
+    // Hardlink novo: o conteúdo passa a ser gravável por outro nome, até de fora do repositório.
+    add(file, "arquivo", files[file]?.startsWith("hardlink:") ? { reason: "arquivo com mais de um vínculo (hardlink): gravável por outro caminho" } : {}),
+  );
 
   // 3. Comandos git, somente com .git/ inalterado.
   let head = null;
@@ -807,9 +918,12 @@ export function collectChangesSince({ root, snapshot, afterGitCommands = () => {
   }
   // 4. Revalidação: .git/ e o workspace não podem ter mudado durante a verificação.
   afterGitCommands();
+  // As versões (identidade, tamanho, datas) pegam o arquivo que foi trocado e destrocado entre as duas passagens.
   const changedDuring = [];
-  compare(gitState, readGitStateFs(root), (name) => changedDuring.push(`.git/${name}`));
-  compare(files, scanWorkspace(root), (file) => changedDuring.push(file));
+  const versionsAfter = {};
+  compare(gitState, readGitStateFs(root, versionsAfter), (name) => changedDuring.push(`.git/${name}`));
+  compare(files, scanWorkspace(root, versionsAfter), (file) => changedDuring.push(file));
+  compare(versionsBefore, versionsAfter, (file) => changedDuring.push(file));
   if (changedDuring.length) {
     throw new ScopeCheckError(`alteração durante a verificação (processo concorrente?); resultado descartado: ${changedDuring.slice(0, 10).join(", ")}`);
   }
@@ -817,13 +931,159 @@ export function collectChangesSince({ root, snapshot, afterGitCommands = () => {
 }
 
 // ---------------------------------------------------------------------------
+// Encerramento do agente (subcomando `run`)
+// ---------------------------------------------------------------------------
+//
+// Nenhuma leitura protege contra um processo que continua escrevendo: ele espera a última. Por isso
+// a integridade só é declarada depois de o SISTEMA confirmar que não resta processo do agente:
+// - Windows: o agente nasce dentro de um Job Object (suspenso até entrar nele). Filhos entram no job
+//   sozinhos, mesmo destacados. Os que sobram são encerrados, e o job precisa contar ZERO processos.
+// - Linux: o agente é o primeiro processo de um namespace de PID; quando ele termina, o núcleo
+//   encerra todos os demais. Depois, nenhum processo em /proc pode estar naquele namespace.
+// Fora do alcance: trabalho entregue a um serviço de fora (WMI, Agendador de Tarefas, systemd,
+// Docker, outro computador) e um agente que ataque o próprio verificador com a mesma conta.
+
+/** Espera por processos deixados pelo agente antes de encerrá-los, e depois pela confirmação. */
+const LEFTOVER_GRACE_MS = 3_000;
+const CONFIRM_TIMEOUT_MS = 15_000;
+
+const JOB_HOST_SOURCE = String.raw`
+using System; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class AgentJob {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct STARTUPINFO { public int cb; public string r1, desktop, title; public int x, y, xs, ys, xc, yc, fill, flags; public short show, cbr2; public IntPtr r2, stdin, stdout, stderr; }
+  [StructLayout(LayoutKind.Sequential)] struct PROCESS_INFORMATION { public IntPtr process, thread; public int pid, tid; }
+  [StructLayout(LayoutKind.Sequential)] struct BASIC { public long a, b; public uint flags; public UIntPtr c, d; public uint e; public UIntPtr f; public uint g, h; }
+  [StructLayout(LayoutKind.Sequential)] struct EXTENDED { public BASIC basic; public ulong i1, i2, i3, i4, i5, i6; public UIntPtr m1, m2, m3, m4; }
+  [StructLayout(LayoutKind.Sequential)] struct ACCOUNTING { public long a, b, c, d; public uint faults, total, active, terminated; }
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+  [DllImport("kernel32", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref EXTENDED i, int l);
+  [DllImport("kernel32", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr j, int c, out ACCOUNTING i, int l, IntPtr r);
+  [DllImport("kernel32", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [DllImport("kernel32", SetLastError = true)] static extern bool TerminateJobObject(IntPtr j, uint c);
+  [DllImport("kernel32", SetLastError = true)] static extern bool TerminateProcess(IntPtr p, uint c);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcess(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32", SetLastError = true)] static extern uint ResumeThread(IntPtr t);
+  [DllImport("kernel32", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr p, out uint c);
+  [DllImport("kernel32", SetLastError = true)] static extern IntPtr GetStdHandle(int n);
+  [DllImport("kernel32", SetLastError = true)] static extern bool SetHandleInformation(IntPtr h, uint m, uint f);
+  static void Must(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+  static uint Active(IntPtr job) { ACCOUNTING i; Must(QueryInformationJobObject(job, 1, out i, Marshal.SizeOf(typeof(ACCOUNTING)), IntPtr.Zero)); return i.active; }
+  static uint WaitEmpty(IntPtr job, int ms) { uint n = Active(job); for (int t = 0; n > 0 && t < ms; t += 50) { Thread.Sleep(50); n = Active(job); } return n; }
+  public static string Run(string app, string cmd, string dir, int grace, int confirm) {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null); Must(job != IntPtr.Zero);
+    EXTENDED limits = new EXTENDED(); limits.basic.flags = 0x2000; // KILL_ON_JOB_CLOSE
+    Must(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(EXTENDED))));
+    IntPtr control = GetStdHandle(-11), err = GetStdHandle(-12), input = GetStdHandle(-10);
+    Must(SetHandleInformation(control, 1, 0)); Must(SetHandleInformation(input, 1, 0)); // o agente não herda o canal de resultado
+    STARTUPINFO si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO)); si.flags = 0x100; si.stdout = err; si.stderr = err;
+    PROCESS_INFORMATION pi;
+    Must(CreateProcess(app, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, true, 0x4, IntPtr.Zero, dir, ref si, out pi)); // suspenso
+    if (!AssignProcessToJobObject(job, pi.process)) { int code = Marshal.GetLastWin32Error(); TerminateProcess(pi.process, 1); throw new Win32Exception(code); }
+    ResumeThread(pi.thread);
+    WaitForSingleObject(pi.process, 0xFFFFFFFF);
+    uint exit; Must(GetExitCodeProcess(pi.process, out exit));
+    uint left = WaitEmpty(job, grace);
+    if (left > 0) { Must(TerminateJobObject(job, 1)); }
+    return exit + ":" + left + ":" + WaitEmpty(job, confirm);
+  }
+}
+`;
+
+/** Uma linha de comando do Windows, com a citação que `CommandLineToArgvW` desfaz. */
+export const windowsCommandLine = (argv) =>
+  argv.map((arg) => (arg !== "" && !/[\s"]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`)).join(" ");
+
+/** Programa do agente no Windows: só `.exe`, por caminho ou pelo PATH, nunca de dentro do repositório. */
+function windowsExecutable(name, root) {
+  const dirs = /[\\/]/.test(name) ? [""] : (process.env.PATH ?? process.env.Path ?? "").split(";").filter((dir) => path.isAbsolute(dir));
+  for (const dir of dirs) {
+    for (const file of [path.resolve(dir, name), path.resolve(dir, `${name}.exe`)]) {
+      if (!/\.exe$/i.test(file) || isInside(file, root)) continue;
+      if (lstatOrNull(file)?.isFile()) return file;
+    }
+  }
+  throw new ScopeCheckError(`programa do agente não encontrado como .exe fora do repositório: ${name} (para um .cmd, use: cmd.exe /d /c <comando>)`);
+}
+
+/** Espera um processo auxiliar e junta o que ele escreve em `fd`. */
+function finished(child, fd) {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    child.stdio[fd].setEncoding("utf8").on("data", (chunk) => {
+      if (text.length < 4096) text += chunk;
+    });
+    child.on("error", (error) => reject(new ScopeCheckError(`não foi possível iniciar o agente de forma verificável (${error.code})`)));
+    child.on("close", (code, signal) => resolve({ code, signal, text }));
+  });
+}
+
+async function runInJobObject(root, [program, ...args]) {
+  const app = windowsExecutable(program, root);
+  const spec = Buffer.from(JSON.stringify({ app, cmd: windowsCommandLine([app, ...args]), dir: root, source: JOB_HOST_SOURCE }), "utf8").toString("base64");
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))|ConvertFrom-Json",
+    "Add-Type -TypeDefinition $s.source",
+    `[Console]::Out.Write('fim:'+[AgentJob]::Run($s.app,$s.cmd,$s.dir,${LEFTOVER_GRACE_MS},${CONFIRM_TIMEOUT_MS}))`,
+  ].join(";");
+  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  // Fora do repositório, que o agente pode gravar; o agente recebe `root` pelo CreateProcess.
+  const child = spawn(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { cwd: path.dirname(powershell), stdio: ["pipe", "pipe", 2], windowsHide: true });
+  child.stdin.on("error", () => {}); // o fim do processo já é tratado em `finished`
+  child.stdin.end(spec);
+  const { text } = await finished(child, 1);
+  const match = /^fim:(\d+):(\d+):(\d+)$/.exec(text);
+  if (!match) throw new ScopeCheckError("encerramento do agente não confirmado: o Job Object não devolveu resultado");
+  return { method: "job-object", exitCode: Number(match[1]), leftovers: Number(match[2]), alive: Number(match[3]) };
+}
+
+/** Processos ainda vivos num namespace de PID (os de outras contas não são legíveis e não podem estar nele). */
+function processesInNamespace(id) {
+  return readdirSync("/proc").filter((name) => {
+    if (!/^\d+$/.test(name)) return false;
+    try {
+      return readlinkSync(`/proc/${name}/ns/pid`) === id;
+    } catch {
+      return false;
+    }
+  }).length;
+}
+
+async function runInPidNamespace(root, argv) {
+  // O primeiro processo informa o namespace pelo descritor 3 (fechado para o agente) e vira o agente.
+  const child = spawn("unshare", ["--user", "--map-current-user", "--pid", "--fork", "--kill-child", "--", "/bin/sh", "-c", 'readlink /proc/self/ns/pid >&3 || exit 125; exec "$@" 3>&-', "sh", ...argv], { cwd: root, stdio: ["ignore", 2, 2, "pipe"] });
+  const { code, signal, text } = await finished(child, 3);
+  const id = text.trim();
+  if (!/^pid:\[\d+\]$/.test(id) || id === readlinkSync("/proc/self/ns/pid")) throw new ScopeCheckError("encerramento do agente não confirmável: namespace de PID indisponível neste Linux; o agente não foi iniciado");
+  let alive = processesInNamespace(id);
+  for (let waited = 0; alive > 0 && waited < CONFIRM_TIMEOUT_MS; waited += 50) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    alive = processesInNamespace(id);
+  }
+  // `unshare` morto por sinal: a contagem acima é a única evidência, e ela já foi exigida.
+  return { method: "pid-namespace", exitCode: code ?? `sinal ${signal}`, leftovers: null, alive };
+}
+
+/** Executa o agente e só retorna depois de o sistema confirmar que não resta processo dele; senão, lança. */
+export async function runAgentToEnd(root, argv) {
+  if (process.platform !== "win32" && process.platform !== "linux") throw new ScopeCheckError(`encerramento do agente não confirmável em ${process.platform}; o agente não foi iniciado`);
+  const result = process.platform === "win32" ? await runInJobObject(root, argv) : await runInPidNamespace(root, argv);
+  if (result.alive !== 0) throw new ScopeCheckError(`encerramento do agente não confirmado: ${result.alive} processo(s) ainda ativo(s)`);
+  return result;
+}
+
+// ---------------------------------------------------------------------------
 // Linha de comando
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const [command, ...rest] = argv;
-  if (command !== "snapshot" && command !== "check") throw new ScopeCheckError("comando ausente ou inválido: use snapshot ou check");
-  const args = { command, json: false };
+  const [command, ...all] = argv;
+  if (command !== "snapshot" && command !== "check" && command !== "run") throw new ScopeCheckError("comando ausente ou inválido: use snapshot, run ou check");
+  const split = command === "run" ? all.indexOf("--") : -1;
+  const rest = split < 0 ? all : all.slice(0, split);
+  const args = { command, json: false, program: split < 0 ? [] : all.slice(split + 1) };
+  if (command === "run" && args.program.length === 0) throw new ScopeCheckError("run exige o programa do agente depois de --");
   const valued = new Set(["--agent", "--out", "--snapshot", "--sha256"]);
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
@@ -836,13 +1096,13 @@ function parseArgs(argv) {
   }
   if (!args.agent) throw new ScopeCheckError("--agent é obrigatório");
   if (command === "snapshot" && !args.out) throw new ScopeCheckError("--out é obrigatório (diretório novo fora do repositório)");
-  if (command === "check" && !args.snapshot) throw new ScopeCheckError("--snapshot é obrigatório (crie-o antes da tarefa)");
-  if (command === "check" && !args.sha256) throw new ScopeCheckError("--sha256 é obrigatório (hash impresso na criação do snapshot)");
+  if (command !== "snapshot" && !args.snapshot) throw new ScopeCheckError("--snapshot é obrigatório (crie-o antes da tarefa)");
+  if (command !== "snapshot" && !args.sha256) throw new ScopeCheckError("--sha256 é obrigatório (hash impresso na criação do snapshot)");
   return args;
 }
 
 export async function main(argv = process.argv.slice(2), { cwd = process.cwd(), out = console } = {}) {
-  let json = argv.includes("--json");
+  let json = (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("--json");
   try {
     const args = parseArgs(argv);
     json = args.json;
@@ -856,7 +1116,7 @@ export async function main(argv = process.argv.slice(2), { cwd = process.cwd(), 
         out.log(`VERIFICADOR: ${result.checkerFile}`);
         out.log(`VERIFICADOR_SHA256: ${result.checkerSha256}`);
         out.log(`BASE: ${result.snapshot.base} | agente: ${result.snapshot.agent} | arquivos registrados: ${Object.keys(result.snapshot.files).length}`);
-        out.log(`Depois da tarefa, confira o hash do verificador e execute: node "${result.checkerFile}" check --agent ${args.agent} --snapshot "${result.file}" --sha256 ${result.sha256}`);
+        out.log(`Confira o hash do verificador e execute a tarefa por ele: node "${result.checkerFile}" run --agent ${args.agent} --snapshot "${result.file}" --sha256 ${result.sha256} -- <programa do agente> [argumentos]`);
       }
       return EXIT_OK;
     }
@@ -872,19 +1132,26 @@ export async function main(argv = process.argv.slice(2), { cwd = process.cwd(), 
       throw new ScopeCheckError("o verificador em execução não corresponde à cópia registrada no snapshot");
     }
     const agent = { id: snapshot.agent, accessMode: snapshot.accessMode, writeScope: snapshot.writeScope };
+    // Só `run` sabe que o agente terminou: foi ele que o iniciou. Sem confirmação, lança (saída 2).
+    const closure = args.command === "run" ? await runAgentToEnd(root, args.program) : null;
     const { head, changes, warnings } = collectChangesSince({ root, snapshot });
+    if (closure?.leftovers) warnings.push(`o agente deixou ${closure.leftovers} processo(s) em segundo plano, encerrado(s) antes da verificação`);
+    if (closure && closure.exitCode !== 0) warnings.push(`o agente terminou com código ${closure.exitCode}`);
     const result = checkScope({ agent, changes, symlinkSegmentOf: (p) => symlinkSegment(root, p), protectedPaths: snapshot.protectedPaths, restrictedPaths: snapshot.restrictedPaths });
-    const report = { agent: agent.id, accessMode: agent.accessMode, writeScope: agent.writeScope, base: snapshot.base, head, warnings, ...result };
+    const report = { agent: agent.id, accessMode: agent.accessMode, writeScope: agent.writeScope, base: snapshot.base, head, closure: closure ? { confirmed: true, method: closure.method, leftovers: closure.leftovers, exitCode: closure.exitCode } : { confirmed: false }, warnings, ...result };
+    if (!closure && result.violations.length === 0) report.error = "nenhuma violação vista, mas o encerramento do agente não foi confirmado; integridade NÃO declarada (use run)";
     if (json) out.log(JSON.stringify(report, null, 2));
     else {
       out.log(`Agente: ${agent.id} (${agent.accessMode}) | escopo (commit-base): ${agent.writeScope.length ? agent.writeScope.join(", ") : "nenhum (somente leitura)"}`);
       out.log(`Base: ${snapshot.base} | HEAD: ${head ?? "não verificado"} | alterações verificadas: ${result.checked}`);
       for (const v of result.violations) out.log(`VIOLAÇÃO: ${v.path} [${v.source}] — ${v.reason}`);
       for (const w of warnings) out.log(`AVISO: ${w}`);
-      out.log(result.violations.length ? `RESULTADO: ${result.violations.length} violação(ões)` : "RESULTADO: nenhuma violação");
+      out.log(result.violations.length ? `RESULTADO: ${result.violations.length} violação(ões)` : report.error ? `RESULTADO: ${report.error}` : "RESULTADO: nenhuma violação, com o agente encerrado");
       out.log("Aviso: este verificador detecta alterações fora do escopo; ele não impede tecnicamente a escrita.");
     }
-    return result.violations.length ? EXIT_VIOLATION : EXIT_OK;
+    if (result.violations.length) return EXIT_VIOLATION;
+    if (!closure) return EXIT_ERROR;
+    return EXIT_OK;
   } catch (error) {
     const message = error instanceof ScopeCheckError ? error.message : `erro inesperado: ${error.message}`;
     if (json) out.log(JSON.stringify({ error: message }, null, 2));

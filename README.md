@@ -68,11 +68,15 @@ Executado pelo `coordinator` ou por você; **a execução feita pelo próprio ag
 
    O diretório recebe `snapshot.json` e uma cópia do verificador (`agent-scope-check.mjs`). Anote os dois SHA-256 impressos (`SHA256` e `VERIFICADOR_SHA256`) fora do alcance do agente.
 
-2. Depois da tarefa, **sem executar `git status`, `git diff` ou outros comandos git no repositório antes**, confira o hash da cópia do verificador (por exemplo, `Get-FileHash <diretório>\agent-scope-check.mjs`) e execute **somente essa cópia**, a partir da raiz do repositório e de um PowerShell (não de `cmd.exe`, que procura executáveis primeiro no diretório atual):
+2. Confira o hash da cópia do verificador (por exemplo, `Get-FileHash <diretório>\agent-scope-check.mjs`) e execute a tarefa **por meio dessa cópia**, a partir da raiz do repositório e de um PowerShell (não de `cmd.exe`, que procura executáveis primeiro no diretório atual):
 
    ```text
-   node <diretório>/agent-scope-check.mjs check --agent <id> --snapshot <diretório>/snapshot.json --sha256 <SHA256>
+   node <diretório>/agent-scope-check.mjs run --agent <id> --snapshot <diretório>/snapshot.json --sha256 <SHA256> -- <programa do agente> [argumentos]
    ```
+
+   O `run` inicia o agente, espera o fim, **confirma com o sistema operacional que nenhum processo dele restou** (encerrando os que sobraram) e só então verifica. É o único comando que devolve `0`. O agente não recebe entrada pelo terminal: passe o pedido como argumento. No Windows o programa precisa ser um `.exe`; para um `.cmd` (caso do Codex instalado pelo npm), use `cmd.exe /d /c <comando>`, sabendo que o `cmd.exe` interpreta `%`, `&`, `|` e `^` do texto.
+
+3. Se o agente já rodou de outra forma, **não execute `git status`, `git diff` ou outros comandos git no repositório antes** e use `check` com as mesmas opções (sem o `--` e o programa). Ele aponta violações (saída `1`), mas não tem como provar que o agente terminou: sem violações, a saída é `2` e a integridade **não** é declarada.
 
 O que o verificador faz:
 - no snapshot, lê o escopo de **todos** os agentes do catálogo **no commit-base**, como dado (análise estática do texto, sem executar o TypeScript), e o grava no snapshot;
@@ -81,13 +85,14 @@ O que o verificador faz:
 - compara **todo o workspace** por SHA-256 do conteúdo (arquivos rastreados, não rastreados e ignorados), sem depender do índice, do cache de data/tamanho do Git nem das regras de `.gitignore`; links simbólicos e junctions são registrados sem ser seguidos;
 - compara por leitura direta do disco, **antes de qualquer comando git**, `config`, `config.worktree`, `commondir`, `objects/info/alternates`, `objects/info/http-alternates`, `shallow` e, recursivamente, `hooks/`, `info/`, `worktrees/` e `modules/` de `.git/`. Se algo mudou, é violação e **nenhum comando git é executado** (o índice, as referências e os commits ficam sem verificação, com aviso);
 - com `.git/` inalterado, compara o índice e as referências (branches, tags, stash, `refs/replace`, HEAD) e lista os arquivos de commits feitos durante a tarefa. Os comandos git usados não aplicam filtros e rodam sem variáveis `GIT_*` herdadas, sem objetos de substituição e sem configuração global ou de sistema;
-- ao final, lê de novo `.git/` e o workspace; se algo mudou **durante** a verificação (processo concorrente), descarta o resultado (saída `2`). O snapshot faz a mesma revalidação;
+- ao final, lê de novo `.git/` e o workspace; se algo mudou **durante** a verificação (processo concorrente), descarta o resultado (saída `2`). A comparação inclui identidade, tamanho e datas de cada arquivo, então trocar e destrocar um arquivo entre as leituras também é visto. O snapshot faz a mesma revalidação;
+- lê cada arquivo por uma única função (`readStable`): abre sem seguir links e sem bloquear em FIFO, confere pelo descritor que é o mesmo arquivo, lê dele e confere de novo. Troca, crescimento, remoção ou arquivo acima de 256 MiB → saída `2`. Hardlink novo é violação;
 - trata como violação, para qualquer agente, alterações nos **arquivos de governança**: a lista vem de uma **fonte única**, `packages/agent-catalog/src/governance.ts`, lida **do commit-base** como dado e somada a um piso fixo (`PROTECTED_PATHS`: `AGENTS.md`/`AGENTS.override.md` em qualquer nível, `standards/**`, catálogo e tipos do dashboard, verificador e testes de governança, `.codex/**` e o próprio `governance.ts`), sem diferenciar maiúsculas/minúsculas. O snapshot é da versão 3 (snapshots da versão 2 são recusados) e exige que `governance.ts` exista e seja válido no commit-base; alterações em caminho restrito (`.github/**`), mesmo dentro do escopo do papel, são **violação (código 1)** enquanto não existir concessão válida, registrada e consumida (ADR 0005, G4, decisão de 2026-12-17). O código 3 fica reservado para esse caso e hoje nenhum caminho o produz; um snapshot com o campo `grants` é recusado (código 2);
 - trata como violação caminhos inseguros (`..`, absolutos, barra invertida, componentes `.git` em qualquer caixa e variantes do Windows como `.git.` e `GIT~1`), diferenças de maiúsculas/minúsculas, links simbólicos ou junctions novos em qualquer ponto do caminho e repositórios Git aninhados (inclusive `.GIT`);
 - recusa (saída `2`) índice com `skip-worktree` ou `assume-unchanged`, snapshot com hash diferente ou de outro agente e commit-base que deixou de ser ancestral de `HEAD`;
 - não atribui ao agente alterações que já existiam no snapshot e não mudaram.
 
-Saídas: `0` sem violações; `1` com violações; `2` diante de erro, estado não confiável ou resultado ambíguo (falha fechada).
+Saídas: `0` sem violações **e com o encerramento do agente confirmado** (só `run`); `1` com violações; `2` diante de erro, encerramento não confirmado, estado não confiável ou resultado ambíguo (falha fechada).
 
 **Limitações:**
 - o verificador **detecta** violações depois da tarefa; ele **não impede tecnicamente** uma escrita fora do escopo;
@@ -100,7 +105,9 @@ Saídas: `0` sem violações; `1` com violações; `2` diante de erro, estado n�
 - diretórios vazios novos não são registrados (somente arquivos, links e repositórios aninhados);
 - **Alternate Data Streams do NTFS** (por exemplo, `arquivo.md:oculto`) não são detectados: o conteúdo principal do arquivo não muda;
 - o conteúdo interno do `.git` de repositórios aninhados não é inspecionado (a simples presença já é violação);
-- **janelas de corrida que não podem ser eliminadas:** entre as leituras de um mesmo arquivo e entre a revalidação final e o fim do processo; o resultado é uma fotografia do momento da verificação, e escritas posteriores (por exemplo, de um processo deixado em segundo plano) não são vistas;
+- **escritas depois da última leitura não são vistas por nenhuma leitura.** Por isso a saída `0` exige o `run`. A confirmação cobre todos os descendentes do agente, mesmo destacados: Job Object no Windows, namespace de PID no Linux. Ela **não** cobre trabalho entregue a um serviço de fora (WMI, Agendador de Tarefas, systemd, Docker, outro computador), outros programas seus gravando no repositório nem um agente que ataque o próprio verificador com a mesma conta;
+- **Windows e Linux não são equivalentes:** o Windows não tem `O_NOFOLLOW`; um link plantado no instante da abertura chega a ser aberto, mas a identidade difere e o resultado é descartado. No Linux, o `run` depende do `unshare` com namespaces de usuário; onde o sistema os proíbe (por exemplo, o padrão do Ubuntu 24.04), o agente não é iniciado e a saída é `2`. Em outros sistemas, o `run` é recusado;
+- o `run` foi testado com programas de teste, **ainda não com o Codex real**, cujo sandbox pode reagir ao Job Object ou ao namespace;
 - **falsos positivos possíveis no uso real** (tratados como violação ou erro até revisão humana): `fetch` automático de uma IDE (altera `refs/remotes`); extensões que escrevem em `.git/config`; arquivos temporários do Vite (`apps/dashboard/vite.config.ts.timestamp-*.mjs`) presentes durante um build; build ou testes executados durante a tarefa que gravem fora das exclusões técnicas; a configuração `safe.directory` global é ignorada, então um repositório de outro dono faz o verificador falhar (saída `2`);
 - o verificador só é válido a partir de um commit-base que já o contenha.
 
