@@ -23,7 +23,10 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -433,54 +436,191 @@ export interface BackupManifest {
 export const manifestPathFor = (backupFile: string): string => `${backupFile}.manifest.json`;
 
 /**
- * Backup com o runtime PARADO (o bloqueio exclusivo impede abrir o banco em uso):
- * abre e confere o banco, `VACUUM INTO` num arquivo NOVO, converte a cópia para
- * modo DELETE (arquivo único), confere a cópia e grava o manifesto com SHA-256 e a
- * cabeça da cadeia. Destino existente → recusa (nunca sobrescreve).
+ * O modo POSIX dá a grupo ou outros algum dos acessos de `mask`? No Windows o modo do Node não
+ * representa a ACL (o arquivo herda a da pasta): lá esta conferência não prova nada e é omitida.
+ */
+const grantsOthers = (mode: number, mask: number): boolean => process.platform !== "win32" && (mode & mask) !== 0;
+
+/**
+ * Pasta privada (0700) para preparar o backup, DENTRO do diretório de dados: quem pode mexer ali
+ * já alcança o próprio banco, então a cópia não ganha nenhum leitor novo. Na pasta de destino, o
+ * dono dela poderia trocar a pasta de preparo antes de o SQLite gravar (CodeQL 5, 2026-12-28).
+ */
+function createBackupStage(dataDir: string): string {
+  const root = realpathSync(dataDir);
+  const owner = lstatSync(root);
+  if (grantsOthers(owner.mode, 0o022)) throw new JournalError("data-dir-permissions");
+  const stage = mkdtempSync(path.join(root, ".backup-"));
+  const stats = lstatSync(stage);
+  if (!stats.isDirectory() || stats.uid !== owner.uid || grantsOthers(stats.mode, 0o077)) {
+    rmdirSync(stage);
+    throw new JournalError("data-dir-permissions");
+  }
+  return stage;
+}
+
+/** Arquivo final criado por NÓS (exclusivo, 0600), usado só pelo descritor. */
+interface ReservedFile {
+  readonly file: string;
+  readonly fd: number;
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+/** Desfaz uma reserva: esvazia pelo descritor (vale mesmo que o nome tenha sido trocado) e só apaga o nome se ainda for o nosso arquivo. */
+function discardReserved(reserved: ReservedFile): void {
+  try {
+    ftruncateSync(reserved.fd, 0);
+  } finally {
+    closeSync(reserved.fd);
+  }
+  let current;
+  try {
+    current = lstatSync(reserved.file, { bigint: true });
+  } catch {
+    return; // o nome já não existe
+  }
+  if (current.dev === reserved.dev && current.ino === reserved.ino) unlinkSync(reserved.file);
+}
+
+/** Confere pelo descritor que o arquivo é comum, sem outro vínculo e sem acesso de terceiros. */
+function assertPrivate(reserved: ReservedFile): void {
+  const stats = fstatSync(reserved.fd, { bigint: true });
+  if (!stats.isFile() || stats.nlink !== 1n) throw new JournalError("backup-destination-changed");
+  if (grantsOthers(Number(stats.mode), 0o077)) throw new JournalError("backup-permissions");
+}
+
+/**
+ * Cria o arquivo final com criação EXCLUSIVA (`wx`: qualquer coisa já existente no nome, inclusive
+ * arquivo vazio, hardlink ou link pendente, recusa) e confere tudo ANTES de receber dados.
+ */
+function reserveFile(file: string): ReservedFile {
+  let fd: number;
+  try {
+    fd = openSync(file, "wx+", 0o600);
+  } catch (error) {
+    throw new JournalError((error as { code?: unknown }).code === "EEXIST" ? "backup-exists" : "backup-destination-unavailable");
+  }
+  const stats = fstatSync(fd, { bigint: true });
+  const reserved: ReservedFile = { file, fd, dev: stats.dev, ino: stats.ino };
+  try {
+    assertPrivate(reserved);
+  } catch (error) {
+    discardReserved(reserved);
+    throw error;
+  }
+  return reserved;
+}
+
+/** Grava pelo descritor, relê do disco e confere que o nome final ainda é o nosso arquivo. */
+function fillReserved(reserved: ReservedFile, data: Buffer): void {
+  writeFileSync(reserved.fd, data);
+  fsyncSync(reserved.fd);
+  const back = Buffer.alloc(data.length + 1);
+  let length = 0;
+  while (length < back.length) {
+    const read = readSync(reserved.fd, back, length, back.length - length, length);
+    if (read === 0) break;
+    length += read;
+  }
+  if (length !== data.length || sha256(back.subarray(0, length)) !== sha256(data)) throw new JournalError("backup-write-mismatch");
+  assertPrivate(reserved);
+  const named = lstatSync(reserved.file, { bigint: true });
+  if (!named.isFile() || named.dev !== reserved.dev || named.ino !== reserved.ino) throw new JournalError("backup-destination-changed");
+}
+
+/** Publica o par banco + manifesto sem sobrescrever nada; qualquer falha desfaz os dois. */
+function publishBackup(destFile: string, bytes: Buffer, manifest: BackupManifest, forbiddenRoot: string | undefined): void {
+  const reserved: ReservedFile[] = [];
+  try {
+    // Os dois nomes são reservados antes de qualquer dado.
+    const database = reserveFile(destFile);
+    reserved.push(database);
+    const description = reserveFile(manifestPathFor(destFile));
+    reserved.push(description);
+    // Repetida depois de criar: a pasta pode ter virado junção para dentro do repositório.
+    if (forbiddenRoot !== undefined && isInsideRoot(path.dirname(destFile), forbiddenRoot)) throw new JournalError("backup-inside-repository");
+    fillReserved(database, bytes);
+    fillReserved(description, Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"));
+  } catch (error) {
+    let undone = true;
+    for (const item of reserved) {
+      try {
+        discardReserved(item);
+      } catch {
+        undone = false;
+      }
+    }
+    if (!undone) throw new JournalError("backup-cleanup-failed");
+    throw error instanceof JournalError ? error : new JournalError("backup-publish-failed");
+  }
+  for (const item of reserved) closeSync(item.fd);
+}
+
+/** Copia o banco para a pasta privada, converte para arquivo único e confere integridade e cabeça. */
+function stageBackup(sourceFile: string, stage: string, head: JournalHead): Buffer {
+  const staged = path.join(stage, "backup.sqlite");
+  const source = openDatabase(sourceFile, false);
+  try {
+    source.prepare("VACUUM INTO ?").run(staged);
+  } catch {
+    throw new JournalError("backup-failed");
+  } finally {
+    source.close();
+  }
+  chmodSync(staged, 0o600);
+  const copy = new DatabaseSync(staged, { allowExtension: false });
+  try {
+    copy.exec("PRAGMA journal_mode = DELETE;");
+  } finally {
+    copy.close();
+  }
+  const verified = verifyDatabase(staged);
+  if (verified.head.seq !== head.seq || verified.head.hash !== head.hash) throw new JournalError("backup-head-mismatch");
+  return readFileSync(staged);
+}
+
+/**
+ * Backup com o runtime PARADO (o bloqueio exclusivo impede abrir o banco em uso). O SQLite nunca
+ * grava no caminho de destino: `VACUUM INTO` vai para uma pasta privada, a cópia é conferida ali e
+ * só então publicada em arquivos novos, 0600, criados com exclusividade. O manifesto leva o SHA-256
+ * dos bytes conferidos e a cabeça da cadeia. Destino existente → recusa (nunca sobrescreve).
+ *
+ * Limite: um processo com a MESMA conta do runtime lê o banco original; nada aqui protege disso. No
+ * Windows, quem lê o backup é quem a ACL herdada da pasta de destino permitir: use uma pasta privada.
  */
 export function backupDatabase(dataDir: string, destFile: string, options: OpenJournalOptions = {}): BackupManifest {
   const now = options.now ?? (() => new Date());
   if (!path.isAbsolute(destFile) || isDevicePathOrUnc(destFile)) throw new JournalError("backup-path-not-absolute");
-  if (existsSync(destFile) || existsSync(manifestPathFor(destFile))) throw new JournalError("backup-exists");
-  try {
-    lstatSync(destFile);
-    throw new JournalError("backup-exists"); // link pendente: existsSync não vê
-  } catch (error) {
-    if (error instanceof JournalError) throw error;
-  }
   if (options.forbiddenRoot !== undefined && isInsideRoot(path.dirname(destFile), options.forbiddenRoot)) throw new JournalError("backup-inside-repository");
   // Backup de diretório sem banco não cria um banco vazio.
   if (!assertPlainFileOrAbsent(path.join(dataDir, JOURNAL_FILE))) throw new JournalError("database-missing");
   const journal = openJournal(dataDir, { now, ...(options.forbiddenRoot === undefined ? {} : { forbiddenRoot: options.forbiddenRoot }) });
   const head = journal.head();
   journal.close();
-  const source = openDatabase(path.join(dataDir, JOURNAL_FILE), false);
+  const stage = createBackupStage(dataDir);
+  let manifest: BackupManifest;
   try {
-    source.prepare("VACUUM INTO ?").run(destFile);
-  } catch {
-    throw new JournalError("backup-failed");
+    const bytes = stageBackup(path.join(dataDir, JOURNAL_FILE), stage, head);
+    manifest = Object.freeze({
+      format: BACKUP_FORMAT,
+      schemaVersion: SCHEMA_VERSION,
+      headSeq: head.seq,
+      headHash: head.hash,
+      sha256: sha256(bytes),
+      bytes: bytes.length,
+      createdAt: now().toISOString(),
+    });
+    publishBackup(destFile, bytes, manifest, options.forbiddenRoot);
   } finally {
-    source.close();
+    // Só a nossa pasta privada, de nome aleatório; `rmSync` não segue links. Se não sair, o erro
+    // aparece: resta uma cópia das conversas no diretório de dados.
+    try {
+      rmSync(stage, { recursive: true, force: true });
+    } catch {
+      throw new JournalError("backup-cleanup-failed");
+    }
   }
-  const copy = new DatabaseSync(destFile, { allowExtension: false });
-  try {
-    copy.exec("PRAGMA journal_mode = DELETE;");
-  } finally {
-    copy.close();
-  }
-  const verified = verifyDatabase(destFile);
-  if (verified.head.seq !== head.seq || verified.head.hash !== head.hash) throw new JournalError("backup-head-mismatch");
-  const bytes = readFileSync(destFile);
-  const manifest: BackupManifest = Object.freeze({
-    format: BACKUP_FORMAT,
-    schemaVersion: SCHEMA_VERSION,
-    headSeq: head.seq,
-    headHash: head.hash,
-    sha256: sha256(bytes),
-    bytes: bytes.length,
-    createdAt: now().toISOString(),
-  });
-  writeFileSync(manifestPathFor(destFile), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
   return manifest;
 }
 
@@ -528,6 +668,8 @@ export function restoreDatabase(backupFile: string, dataDir: string, options: { 
   const temp = path.join(dataDir, `.restore-${randomBytes(8).toString("hex")}.sqlite`);
   copyFileSync(backupFile, temp, 1 /* COPYFILE_EXCL */);
   try {
+    // A cópia herda o modo do backup; um backup antigo (0644) não pode virar um banco legível por outros.
+    chmodSync(temp, 0o600);
     const copied = readFileSync(temp);
     if (copied.length !== manifest.bytes || sha256(copied) !== manifest.sha256) throw new JournalError("backup-checksum-mismatch");
     const verified = verifyDatabase(temp);

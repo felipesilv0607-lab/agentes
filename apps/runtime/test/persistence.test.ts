@@ -7,7 +7,9 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -501,4 +503,232 @@ test("B3 (revisão de persistência): falha na inicialização DEPOIS de abrir o
   const runtime = await start(dir);
   t.after(() => runtime.close());
   assert.ok(runtime.journal !== null, "journal reaberto: a tentativa anterior não deixou o banco travado");
+});
+
+// ---------------------------------------------------------------------------
+// CodeQL 5 (js/file-system-race), 2026-12-28: o backup não pode deixar conversas em caminho que
+// outro processo controle. Antes da correção, um arquivo vazio plantado no destino recebia o banco
+// inteiro, e um hardlink ou link simbólico o levava para fora ANTES de a conferência recusar.
+// O "outro processo" age no ponto exato, trocando a função de `node:fs` por uma que age e delega.
+// ---------------------------------------------------------------------------
+
+const SECRET = "conversa-que-nao-pode-vazar";
+const POSIX = process.platform !== "win32";
+
+/** Diretório de dados com uma conversa cujo título é o segredo procurado depois. */
+function secretData(t: TestContext): string {
+  const dir = tempDir(t);
+  const journal = openJournal(dir);
+  journal.commit([{ op: "conversation", dto: { schemaVersion: "1.0", id: "conv_33333333-3333-4333-8333-333333333333", title: SECRET, createdAt: "2026-12-23T12:00:00Z", updatedAt: "2026-12-23T12:00:00Z", messageCount: 0, lastTaskId: null } }] as never, () => {});
+  journal.close();
+  return dir;
+}
+
+/** Arquivos (recursivo, sem seguir links) que contêm o segredo. */
+function leaks(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return leaks(full);
+    return entry.isFile() && readFileSync(full).includes(SECRET) ? [entry.name] : [];
+  });
+}
+
+const stagesIn = (dir: string): string[] => fs.readdirSync(dir).filter((name) => name.startsWith(".backup-"));
+
+/** Troca funções de `node:fs` durante `run` (os módulos veem a troca por `syncBuiltinESMExports`). */
+function withFs<T>(overrides: Record<string, (...args: never[]) => unknown>, run: () => T): T {
+  const target = fs as unknown as Record<string, unknown>;
+  const saved = Object.fromEntries(Object.keys(overrides).map((name) => [name, target[name]]));
+  Object.assign(target, overrides);
+  syncBuiltinESMExports();
+  try {
+    return run();
+  } finally {
+    Object.assign(target, saved);
+    syncBuiltinESMExports();
+  }
+}
+
+/** Executa `act` uma vez, imediatamente antes de o backup criar `file`. */
+function beforeCreating<T>(file: string, act: () => void, run: () => T): T {
+  const open = fs.openSync;
+  let done = false;
+  return withFs({ openSync: ((...args: Parameters<typeof fs.openSync>) => {
+    if (args[0] === file && !done) {
+      done = true;
+      act();
+    }
+    return open(...args);
+  }) as never }, () => {
+    const result = run();
+    assert.ok(done, "o ataque aconteceu");
+    return result;
+  });
+}
+
+const refusedWith = (code: string) => (error: unknown): boolean => {
+  assert.ok(error instanceof JournalError, String(error));
+  assert.equal(error.code, code);
+  return true;
+};
+
+test("CodeQL 5: destino plantado (vazio, hardlink, link simbólico) nunca recebe um byte das conversas", (t) => {
+  const plants: Record<string, (file: string, external: string) => void> = {
+    "arquivo vazio": (file) => writeFileSync(file, ""),
+    "hardlink para arquivo alheio": (file, external) => (writeFileSync(external, ""), fs.linkSync(external, file)),
+    "link simbólico para arquivo vazio": (file, external) => (writeFileSync(external, ""), symlinkSync(external, file, "file")),
+    "link simbólico pendente": (file, external) => symlinkSync(external, file, "file"),
+  };
+  for (const [name, plant] of Object.entries(plants)) {
+    const data = secretData(t);
+    const shared = tempDir(t, "agentes-bkp-");
+    const outside = tempDir(t, "agentes-alheio-");
+    const dest = path.join(shared, "b.sqlite");
+    let planted = true;
+    const attack = (): void => {
+      try {
+        plant(dest, path.join(outside, "alvo.bin"));
+      } catch (error) {
+        // Windows sem privilégio não cria link simbólico de arquivo; o caso roda no CI (Linux).
+        if (POSIX || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+        planted = false;
+      }
+    };
+    beforeCreating(dest, attack, () => {
+      try {
+        backupDatabase(data, dest);
+      } catch (error) {
+        assert.ok(planted, String(error));
+        refusedWith("backup-exists")(error);
+        return;
+      }
+      assert.equal(planted, false, `${name}: aceito`);
+      rmSync(dest);
+    });
+    if (planted) assert.deepEqual([leaks(shared), leaks(outside), fs.readdirSync(shared)], [[], [], ["b.sqlite"]], name);
+    else t.diagnostic(`${name}: não testado neste Windows (sem privilégio para criar o link)`);
+    assert.deepEqual(stagesIn(data), [], `${name}: preparo removido`);
+  }
+});
+
+test("CodeQL 5: arquivo final trocado ou ligado a outro nome durante a gravação → recusado, e a cópia desviada fica vazia", (t) => {
+  for (const attack of ["troca", "hardlink"] as const) {
+    const data = secretData(t);
+    const shared = tempDir(t, "agentes-bkp-");
+    const dest = path.join(shared, "b.sqlite");
+    const stolen = path.join(shared, "desviado.sqlite");
+    const sync = fs.fsyncSync;
+    let written = false;
+    withFs({ fsyncSync: ((fd: number) => {
+      sync(fd);
+      if (written) return;
+      written = true;
+      assert.ok(readFileSync(dest).includes(SECRET), "os dados já estavam no arquivo: o ataque é no pior momento");
+      if (attack === "hardlink") fs.linkSync(dest, stolen);
+      else {
+        fs.renameSync(dest, stolen);
+        writeFileSync(dest, "do atacante");
+      }
+    }) as never }, () => assert.throws(() => backupDatabase(data, dest), refusedWith("backup-destination-changed")));
+    assert.ok(written);
+    assert.equal(readFileSync(stolen, "utf8"), "", `${attack}: esvaziado pelo descritor`);
+    assert.equal(existsSync(dest) ? readFileSync(dest, "utf8") : null, attack === "troca" ? "do atacante" : null, "só o nosso arquivo é apagado");
+    assert.equal(existsSync(manifestPathFor(dest)), false);
+    assert.deepEqual([leaks(shared), stagesIn(data)], [[], []]);
+  }
+});
+
+test("CodeQL 5: o SQLite só grava na pasta privada; falha do VACUUM, da publicação e do manifesto não deixam dados nem temporários", (t) => {
+  const make = fs.mkdtempSync;
+  const run = (overrides: Record<string, (...args: never[]) => unknown>, code: string, prepare: (dest: string) => void = () => {}): void => {
+    const data = secretData(t);
+    const shared = tempDir(t, "agentes-bkp-");
+    const dest = path.join(shared, "b.sqlite");
+    prepare(dest);
+    const before = fs.readdirSync(shared);
+    withFs(overrides, () => assert.throws(() => backupDatabase(data, dest), refusedWith(code)));
+    assert.deepEqual([fs.readdirSync(shared), leaks(shared), stagesIn(data)], [before, [], []], code);
+  };
+  // VACUUM: o arquivo de preparo já existe e não está vazio.
+  run({ mkdtempSync: ((prefix: string) => {
+    const stage = make(prefix);
+    writeFileSync(path.join(stage, "backup.sqlite"), "ocupado");
+    return stage;
+  }) as never }, "backup-failed");
+  // Publicação: erro de disco depois de gravar os dados.
+  run({ fsyncSync: (() => {
+    throw Object.assign(new Error("disco cheio"), { code: "ENOSPC" });
+  }) as never }, "backup-publish-failed");
+  // Manifesto já existente: o banco reservado antes dele é desfeito.
+  run({}, "backup-exists", (dest) => writeFileSync(manifestPathFor(dest), "de outra pessoa"));
+
+  // Enquanto o SQLite trabalha, a pasta de destino continua vazia e o preparo está nos dados.
+  const data = secretData(t);
+  const shared = tempDir(t, "agentes-bkp-");
+  const dest = path.join(shared, "b.sqlite");
+  beforeCreating(dest, () => {
+    assert.deepEqual(fs.readdirSync(shared), []);
+    assert.equal(stagesIn(data).length, 1);
+    if (POSIX) assert.equal(fs.statSync(path.join(data, stagesIn(data)[0]!)).mode & 0o777, 0o700);
+  }, () => backupDatabase(data, dest));
+  assert.deepEqual(stagesIn(data), []);
+
+  // Limpeza impossível: o erro aparece, nunca silêncio.
+  const stuck = secretData(t);
+  withFs({ rmSync: (() => {
+    throw new Error("preso");
+  }) as never }, () => assert.throws(() => backupDatabase(stuck, path.join(tempDir(t, "agentes-bkp-"), "c.sqlite")), refusedWith("backup-cleanup-failed")));
+});
+
+test("CodeQL 5: o backup final é íntegro e corresponde ao manifesto byte a byte", (t) => {
+  const data = secretData(t);
+  const dest = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  const manifest = backupDatabase(data, dest);
+  const bytes = readFileSync(dest);
+  assert.ok(bytes.includes(SECRET), "o backup contém a conversa");
+  assert.deepEqual([bytes.length, createHash("sha256").update(bytes).digest("hex")], [manifest.bytes, manifest.sha256]);
+  assert.deepEqual(JSON.parse(readFileSync(manifestPathFor(dest), "utf8")), { ...manifest });
+  assert.deepEqual(verifyDatabase(dest).head, { seq: manifest.headSeq, hash: manifest.headHash });
+});
+
+test("CodeQL 5 (POSIX): backup, manifesto e banco restaurado são 0600 com qualquer umask; permissão frouxa é recusada antes dos dados", { skip: POSIX ? false : "o modo POSIX não representa a ACL do Windows" }, (t) => {
+  const mode = (file: string): number => fs.statSync(file).mode & 0o777;
+  const data = secretData(t);
+  const shared = tempDir(t, "agentes-bkp-");
+  const dest = path.join(shared, "b.sqlite");
+  const previous = process.umask(0);
+  try {
+    backupDatabase(data, dest);
+  } finally {
+    process.umask(previous);
+  }
+  assert.deepEqual([mode(dest), mode(manifestPathFor(dest))], [0o600, 0o600]);
+  // Backup antigo, 0644: o banco restaurado não herda o modo.
+  fs.chmodSync(dest, 0o644);
+  const restored = tempDir(t);
+  restoreDatabase(dest, restored);
+  assert.equal(mode(path.join(restored, JOURNAL_FILE)), 0o600);
+
+  // Arquivo final que aparece com 0644 (sistema de arquivos que ignora o modo pedido).
+  const loose = path.join(shared, "frouxo.sqlite");
+  const open = fs.openSync;
+  const write = fs.writeFileSync;
+  let wrote = false;
+  withFs({
+    openSync: ((...args: Parameters<typeof fs.openSync>) => {
+      const fd = open(...args);
+      if (args[0] === loose) fs.fchmodSync(fd, 0o644);
+      return fd;
+    }) as never,
+    writeFileSync: ((...args: Parameters<typeof fs.writeFileSync>) => {
+      wrote = true;
+      write(...args);
+    }) as never,
+  }, () => assert.throws(() => backupDatabase(data, loose), refusedWith("backup-permissions")));
+  assert.deepEqual([wrote, existsSync(loose)], [false, false], "recusado antes de escrever");
+
+  // Diretório de dados gravável por outros: a pasta de preparo poderia ser trocada.
+  fs.chmodSync(data, 0o777);
+  assert.throws(() => backupDatabase(data, path.join(shared, "d.sqlite")), refusedWith("data-dir-permissions"));
+  assert.deepEqual([existsSync(path.join(shared, "d.sqlite")), stagesIn(data)], [false, []]);
 });

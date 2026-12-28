@@ -94,10 +94,14 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   "apps/runtime/src/sandbox/dockerRunner.ts": { "node:child_process": ["spawn"], "node:crypto": ["randomUUID"], "node:fs": ["statSync"], "node:fs/promises": ["mkdtemp"], "node:os": ["tmpdir"], "node:path": ["default:path"] },
   // Workspace Manager (ADR 0005, P4): leitura da árvore Git do commit-base por argumentos fixos, sem shell.
   // Bloco 7 (ADR 0007, proposta): journal SQLite no diretório de dados (fora do repositório),
-  // backup/restauração sem sobrescrever (wx, COPYFILE_EXCL, renomeação; nunca apaga).
+  // backup/restauração sem sobrescrever (wx, COPYFILE_EXCL, renomeação). Só apaga o que criou: a
+  // pasta de preparo do backup e, em falha, o arquivo final que ele mesmo reservou (CodeQL 5).
   "apps/runtime/src/storage/journal.ts": {
     "node:crypto": ["createHash", "randomBytes"],
-    "node:fs": ["copyFileSync", "existsSync", "lstatSync", "mkdirSync", "readFileSync", "realpathSync", "renameSync", "unlinkSync", "writeFileSync"],
+    "node:fs": [
+      "chmodSync", "closeSync", "copyFileSync", "existsSync", "fstatSync", "fsyncSync", "ftruncateSync", "lstatSync", "mkdirSync", "mkdtempSync",
+      "openSync", "readFileSync", "readSync", "realpathSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "writeFileSync",
+    ],
     "node:path": ["default:path"],
     "node:sqlite": ["DatabaseSync"],
   },
