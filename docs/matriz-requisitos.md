@@ -104,7 +104,7 @@ Dois subagentes isolados, somente leitura, sobre `c595921` (provas em diretório
 | RV-A-L3 | Baixa | Caracteres bidi/formatação aceitos em caminhos (falsificação visual na tela de aprovação) | **PROVADO** | 5B-10 | Segmentos só ASCII ou recusar `\p{Cf}` |
 | RV-A-L4 | Baixa (latente) | Exclusões `!` do `writeScope` comparadas com caixa (hoje coberto pela governança, que ignora caixa) | **PROVADO** | ADR 0005 P2 | Parte de negação com `ignoreCase` |
 | RV-A-L6 | Baixa | Heurística do `contentGuard` contornável (escapes JSON, UNC, base64) | **PROVADO** | RQ-08 (defesa em profundidade) | Normalizar antes de comparar; controle real é não enviar conteúdo do repositório |
-| RV-A-I1 | Info | Orquestrador não é fronteira de segurança (`d-e-p-l-o-y`, cirílico) | **PROVADO** | ADR 0003 §7 | Manter a imposição no motor/executor (já é o desenho) |
+| RV-A-I1 | Info | Orquestrador não é fronteira de segurança (`d-e-p-l-o-y`, cirílico). *(2026-12-28: outras escritas e símbolos pedem esclarecimento; variações só com ASCII, como `depl0y`, continuam passando.)* | **PROVADO** | ADR 0003 §7 | Manter a imposição no motor/executor (já é o desenho) |
 | RV-A-I2 | Info | Aviso de governança não dispara por nome de arquivo (`AGENTS.md`) | **PROVADO** (conforme especificação) | ADR 0003 | Acrescentar nomes de arquivos ao vocabulário |
 | RV-A-I3 | Info | Token de leitura é string simples na configuração congelada (escrita já usa `Secret`) | **PROVADO** (`JSON.stringify(config)`) | RQ-03 | Envolver em `Secret` |
 | RV-A-I4 | Info | Event Store em memória: reserva de planejamento esgota em ~45 min de uso contínuo → 503 até reiniciar (falha fechada) | Cálculo | RQ-04, Bloco 7 | Persistência/compactação no Bloco 7 |
@@ -113,3 +113,19 @@ Dois subagentes isolados, somente leitura, sobre `c595921` (provas em diretório
 | RV-B-I3 | Info | `removeOrphanSandboxes` não tem chamador e removeria sandbox de outra instância | Leitura | RQ-63 (I18/I20) | **CORRIGIDO em 2026-12-23** (`41b2ba4` + revisão cruzada B1): rótulos `agentes.instance`/`agentes.run`; `docker container prune` só de parados com ≥ 15 min; Docker real 16/16. Ligar na inicialização continua no 5B-8 |
 
 **Verificado como sólido pelos revisores (resumo):** HTTP/autenticação (Host/Origin, 401/403, pré-voo, cabeçalhos duplicados, caminhos não canônicos, limites, SSE escapado, tokens por `timingSafeEqual`); Permission Engine (negação por padrão, leitura única de propriedades, `..`, ADS, nomes curtos, `.git`, dispositivos, `node_modules`, `.env*`; publicar/executar/rede/modelo sempre negados); orquestrador puro, sem passo executável; ciclo de tarefas só `planned`/`cancelled`; Model Gateway desligado, endpoints fixos, sem redirecionamento, sem rota; nenhum `eval`/`Function`/`import()` dinâmico; `child_process` só no runner Docker e no `gitTree` (fora do grafo de produção); perfil do contêiner e enquadramento por nonce; leitor de tar estrito; changeset sem `fs`; aprovação de uso único; workflow (permissões, SHA, cache, forks, checks obrigatórios); dashboard (sem `innerHTML`/`eval`, CSP, tokens só no servidor, proxy com lista fechada). I18–I20 e I27–I29 confirmados **não implementados**; a "remoção de órfãos testada" cobre a função, não a ligação.
+
+## Rastreabilidade da auditoria de 2026-12-28
+
+Detalhes, prioridades e contagens: [plano §0.10](plano-conclusao.md). Evidência local; CI remoto não executado sobre estes commits.
+
+| Requisito | Implementação | Arquivos | Testes | Evidência | Dependências | Riscos | Estado |
+|---|---|---|---|---|---|---|---|
+| RQ-90 Nenhuma chave privada em arquivo, histórico, snapshot, changeset ou envio a modelo | Mesma expressão em 4 guardas | `scripts/secret-scan.mjs`, `models/contentGuard.ts`, `workspace/changeset.ts`, `publisher/src/scan.ts` | Suítes das 4 guardas | Suítes e varredura do histórico ok | — | Formatos desconhecidos e conteúdo codificado | TESTADO |
+| RQ-91 Texto disfarçado nunca some do plano | `hasSuspiciousToken` | `orchestrator/src/normalize.ts` | `properties.test.ts` | 326/326 | Emenda da ADR 0003 | Variações só com ASCII | TESTADO; texto PROPOSTO |
+| RQ-92 Caminho dentro do repositório nunca passa por externo | `isInsideDir` | `config.ts`, `journal.ts`, `workspaceManager.ts`, `agent-scope-check.mjs` | persistence, workspace, scope-check | Suítes ok | — | — | TESTADO |
+| RQ-93 Cancelar sempre possível, mesmo com o chat em falha | Exceção só para `cancel` | `http/server.ts` | `executionHttp.test.ts` | 6/6 | — | Divide o limite de taxa (PD-10) | TESTADO |
+| RQ-94 Pedido preso não trava a interface | Prazo de 20 s | `RuntimeChatProvider.ts`, `RuntimeExecutionClient.ts` | `chat.test.ts`, `execution.test.ts` | 91/91 | — | — | TESTADO |
+| RQ-95 Leitura do Publisher sem corrida | `readRegular` | `publisher/src/store.ts` | `store.test.ts` | 3 mutações mortas | Linux para o caso FIFO | FIFO não executado no Windows | PARCIAL |
+| RQ-96 S20 fechada | Literal congelado e montagem única | `execution/gate.ts`, `app.ts` | `executionGate.test.ts` | 7/7 | Decisão do usuário | O detector é heurístico | VERIFICADO |
+| RQ-97 Código de aprovação não vaza | Só em TTY; resumo guardado | `execution/announce.ts`, `coordinator.ts` | Suíte do runtime | 361 (359 ok) | Proposta PD-03 | Rolagem do terminal | PARCIAL |
+| RQ-98 Escopo dos agentes coerente com o papel | Motor recusa o excesso | `agents.json`, `governance.ts` | Governança e scope-check | Escopo efetivo medido | Decisão do usuário (PD-05, PD-06) | coordinator igual ao developer | PARCIAL |

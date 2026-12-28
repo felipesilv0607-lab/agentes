@@ -747,6 +747,114 @@ Base: 5A `6aca531` e 5B `cb1a488`. Nada foi enviado; o remoto continua em `c2163
 
 A S20 permanece fechada e a execução real desabilitada até autorização expressa do usuário.
 
+### 0.10 Auditoria completa do comando mestre (2026-12-28) — S20 continua FECHADA
+
+Base: 5A `fd74398` e 5B `f9c4c56`. Nada foi enviado; o remoto continua em `c216307` (#3) e `8b67528` (#4). Este é o estado atual. Os §0.1 a §0.9 e os §1 a §8 ficam como histórico; onde divergirem, vale este.
+
+**Afirmações antigas que não valem mais:**
+- §1 "Bloco 5B BLOQUEADO: ADR 0004 não aceita": a rev. 2 foi aceita em 2026-12-23 e o 5B está implementado, com a S20 fechada.
+- §1.2, passo 8 "Approval Service sem rota": a rota existe atrás de flag e responde 423.
+- §0.9 "corridas do `readRegular` sem teste determinístico": agora têm.
+
+**Correções desta etapa**
+
+| Prioridade | ID | Problema | Evidência | Arquivos | Solução | Teste | Estado |
+|---|---|---|---|---|---|---|---|
+| P1 | AC-01 | Chaves privadas PGP, SSH2, PuTTY, age e PEM de outros tipos passavam nas quatro guardas | Reproduzido | `secret-scan.mjs`, `contentGuard.ts`, `changeset.ts`, Publisher `scan.ts` | Expressão ampliada; a varredura cobre também nomes de arquivo e ignora `replace` e `textconv` do Git | Suítes das quatro guardas; 3 mutações mortas nas opções do Git | TESTADO |
+| P1 | AC-02 | Palavra inteira em outra escrita ou em símbolos sumia do plano | Reproduzido | `normalize.ts` | Vira pedido de esclarecimento | `properties.test.ts` (+17) | TESTADO |
+| P1 | AC-03 | Diretório chamado `..nome` dentro do repositório era tratado como externo | Reproduzido | `config.ts`, `journal.ts`, `workspaceManager.ts`, `agent-scope-check.mjs` | `isInsideDir` compara o primeiro segmento | persistence, workspace, scope-check | TESTADO |
+| P1 | AC-04 | Com o chat em falha fechada, cancelar uma execução respondia 503 | Leitura do código | `http/server.ts` (só 5B) | Só o cancelamento fica liberado | `executionHttp.test.ts` | TESTADO |
+| P2 | AC-05 | Pedido preso ao runtime travava envio, aprovação e cancelamento na tela | Leitura do código | `RuntimeChatProvider.ts`, `RuntimeExecutionClient.ts` | Prazo de 20 s por pedido; o envio continua repetível com a mesma chave | `chat.test.ts`, `execution.test.ts` | TESTADO |
+| P2 | AC-06 | Corridas do `readRegular` sem prova | §0.9 | Publisher `store.ts` | Pontos de observação só para testes | 3 mutações mortas; o caso FIFO **não rodou** (só POSIX) | TESTADO, exceto FIFO |
+| P2 | AC-07 | O detector da S20 não via `JSON.parse`, `Reflect.set`, atribuição nem campo de classe | Sonda com 13 formas, 9 sem alerta | `executionGate.test.ts` | 7 novos controles positivos; o comentário lista o que ele não prova | 7/7 | TESTADO |
+
+**Pendentes**
+
+| Prioridade | ID | Problema | Solução proposta | Depende de | Critério de aceitação | Estado |
+|---|---|---|---|---|---|---|
+| P0 | PD-01 | PRs #3 e #4 sem revisão humana; o remoto não tem estas correções | Push e revisão (guia em `revisao-prs-3-4.md` §7) | Usuário | Aprovação humana registrada | BLOQUEADO |
+| P1 | PD-02 | A #4 não dispara o workflow de CI (`deploy.yml` só reage a `pull_request` para `main`); as execuções dela foram manuais | Incluir a base `feat/block-5a` ou manter o disparo manual | Usuário (`.github/**`) | CI verde no SHA revisado | BLOQUEADO |
+| P1 | PD-03 | Código de aprovação na rolagem do terminal | [`codigo-aprovacao-exposicao.md`](propostas/codigo-aprovacao-exposicao.md) | Usuário, antes da S20 | Alternativa escolhida | PROPOSTO |
+| P1 | PD-04 | Isolamento medido só no Docker Desktop/WSL2 | Rodar `test:sandbox` em Linux nativo; job em `ci-sandbox-docker.md` | Usuário | Suíte completa em Linux | PENDENTE |
+| P1 | PD-05 | `coordinator` e `developer` têm o mesmo `writeScope`; as instruções do coordinator dizem para não implementar ao delegar | Reduzir o do coordinator a documentação | Usuário (catálogo) | Escopo efetivo medido de novo | PROPOSTO |
+| P2 | PD-06 | Catálogo e motor divergem: `apps/runtime/src/**` está no escopo de coordinator e developer, mas é governança e o motor recusa; o qa não alcança as suítes reais (`apps/dashboard/test/**`, `apps/runtime/test/**`), só testes novos em `scripts/` e em `apps/dashboard/src/`, onde não há nenhum | Alinhar o catálogo ao motor e decidir onde o qa escreve | Usuário (ADR 0005, G3 e Z5) | Catálogo igual ao motor | PROPOSTO |
+| P2 | PD-07 | Emenda da ADR 0003 (confusáveis) sem ratificação | Ratificar o texto | Usuário | ADR atualizada | PROPOSTO |
+| P2 | PD-08 | Contrato 404 | `contrato-404-tarefa.patch` | Usuário | Patch aplicado e testado | PROPOSTO |
+| P2 | PD-09 | Persistência em claro, sem retenção | D8 | Usuário | Decisão registrada | PENDENTE |
+| P3 | PD-10 | O cancelamento divide o limite de 30 escritas por minuto com as demais rotas | Cota própria para cancelar | Antes da S20 | Teste com a cota esgotada | PENDENTE |
+| P3 | PD-11 | Duplicações abaixo | Consolidar depois do merge | PD-01 | Sem mudança de comportamento | PENDENTE |
+
+**Os nove agentes** (catálogo, instruções e decisão real do motor sobre os arquivos rastreados)
+
+Comum a todos: recebem tarefa só do coordinator, nenhum publica nem faz commit, e nenhum executa hoje (S20 fechada). Erros e resultados seguem o contrato de `packages/contracts/src/execution.ts`, igual para todos. O campo "Arquivos" conta os existentes que o motor deixaria escrever num workspace isolado.
+
+| Agente | Responsabilidade | Modo | Arquivos | Avaliação |
+|---|---|---|---|---|
+| coordinator | Dividir, delegar, consolidar | workspace-write | 77 | **Incoerente:** mesmo escopo do developer, embora não deva implementar ao delegar (PD-05) |
+| developer | Implementar no escopo definido | workspace-write | 77 | Coerente, exceto `apps/runtime/src/**` sem efeito (PD-06) |
+| code-reviewer | Revisão independente | read-only | 0 | Coerente. A frase "a menos que seja solicitado" sobre corrigir não tem efeito: o motor nega |
+| security-reviewer | 16 categorias da baseline | read-only | 0 | Coerente. Sobrepõe segurança com o code-reviewer, de propósito |
+| architect | Decisões e contratos | read-only | 0 | Coerente. Entrega o texto; o documentation-engineer registra |
+| qa-engineer | Testes e casos negativos | tests-only | 0 | **Limitado:** cria testes novos, não mexe nas suítes existentes (PD-06) |
+| devops-engineer | Workflows de CI | ci-cd-without-publish | 0 | Coerente: `.github/**` exige concessão explícita da tarefa |
+| documentation-engineer | README e docs | docs-only | 18 | Coerente. Escopo contido no do developer |
+| accessibility-ux-reviewer | WCAG 2.1 AA e consistência | read-only | 0 | Coerente |
+
+Sem dono no catálogo: `apps/publisher/**` e `packages/**`. Mudanças ali são humanas ou desta manutenção.
+
+**Duplicações**
+
+| O quê | Onde | Decisão |
+|---|---|---|
+| Padrões de segredo | 4 guardas | **Manter**: camadas independentes; quem muda uma muda as quatro |
+| Contenção de caminho | `isInsideDir` no runtime e `isInside` no scope-check | **Manter**: o verificador não deve depender do código que verifica |
+| Limites | Coordinator e `dockerRunner` | **Manter**: defesa em profundidade |
+| `isInside` | Dois arquivos do Publisher | Consolidar |
+| `samePath` | Catálogo, Workspace Manager e Publisher | Consolidar dentro de cada app |
+| Leitura de flag | `parseFlag` e `parseChatEnabled` | Consolidar |
+| `isoSeconds` | Servidor, Coordinator e gateway | Consolidar |
+| Cabeçalhos de escrita | Rotas de chat e de execução | Consolidar, com os testes das duas |
+| Leitura segura | `readRegular` e `readCatalogFile` | Manter por ora: erros e apps diferentes |
+| Correções repetidas entre branches | Matriz abaixo | Manter: evitá-las exigiria merge ou reescrita |
+
+**Reconciliação 5A × 5B** (nenhum merge ou rebase nesta etapa)
+
+| Correção | Origem | Commit | Destino | Testada? | No HEAD da 5B? |
+|---|---|---|---|---|---|
+| Chaves RSA/OPENSSH na varredura | 5B | `06a8ea8` | 5A `6138607` | Sim | Sim |
+| TOCTOU do `readRegular` | 5B | `8f84e88` | 5A `a8a39c3` | Sim | Sim |
+| `takeOps` | 5B | `5eb6088` | 5A `7017d6e` | Sim | Sim |
+| Relógio que volta | 5B | `eb1cbbd` | 5A `c07ae06` | Sim | Sim |
+| Journal fechado na falha | 5B | `85376ea` | 5A `c8cc9e5` | Sim | Sim |
+| Demais correções da 5A até `6aca531` | 5A | §7.1 do guia | 5B pelos merges `fddff7d` e `cb1a488` | Sim | Sim |
+| AC-02 | 5A | `ad41ea4` | 5B `944417f` | Sim | Sim |
+| AC-03 | 5A | `260f541` | 5B `c46f984` | Sim | Sim |
+| AC-01 | 5A | `e24e486` | 5B `f392a02` | Sim | Sim |
+| AC-06 | 5A | `6eadd3b` | 5B `81d3cf7` | Sim | Sim |
+| AC-05 (chat) | 5A | `fd74398` | 5B `b14af20` | Sim | Sim |
+| AC-04, AC-05 (execução), AC-07 | 5B | `a7e4588`, `76f0304`, `f9c4c56` | Só 5B: o código não existe na 5A | Sim | Sim |
+
+Os pares AC foram levados com `cherry-pick -x`. O próximo merge 5A→5B, quando autorizado, encontra o mesmo conteúdo dos dois lados.
+
+**Verificado (local, Windows 11, Node 24.15):**
+
+| Suíte | 5A `fd74398` | 5B |
+|---|---|---|
+| runtime | 261 (260 ok, 1 pulado) | 361 (359 ok, 2 pulados), sobre `76f0304` |
+| scripts | 257 (255 ok, 2 pulados) | 257 (255 ok, 2 pulados) |
+| orquestrador | 326/326 | 326/326 |
+| dashboard | 80/80 | 91/91 |
+| Publisher | 53 (52 ok, 1 pulado) | 53 (52 ok, 1 pulado) |
+| typecheck, lint | ok | ok |
+| secret-scan com histórico, adaptadores | ok | ok |
+| builds DEMO e PUBLICADO com `check-bundle`; build `runtime` recusado | não executado | ok |
+| `npm audit` (runtime, dashboard) | não executado | 0 vulnerabilidades |
+| Docker real (`test:sandbox`) | não executado | 27/27, sem contêiner restante, sobre `76f0304` |
+
+`f9c4c56` muda só `executionGate.test.ts`: depois dele rodaram esse arquivo (7/7), o typecheck do runtime e o lint.
+
+**Limites desta auditoria:** as ADRs 0001 a 0007, `bloco-5b-preparacao.md`, o roadmap e o project-map foram consultados por busca e por trechos, não lidos por inteiro. A inspeção visual da interface não foi refeita. CI remoto não executado sobre estes commits. Auditoria de IA não é aprovação.
+
 ## 1. Onde o produto está
 
 | Camada | Estado |
