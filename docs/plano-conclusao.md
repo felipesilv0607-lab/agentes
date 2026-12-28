@@ -865,7 +865,7 @@ Sem dono no catálogo: `apps/publisher/**` e `packages/**`. Mudanças ali são h
 | CodeQL 6 e 7 | 5A | `bdba95b` | 5B `ed30564` | Sim | Sim |
 | AC-04, AC-05 (execução), AC-07 | 5B | `a7e4588`, `76f0304`, `f9c4c56` | Só 5B: o código não existe na 5A | Sim | Sim |
 
-Os pares AC foram levados com `cherry-pick -x`. *(Corrigido no §0.12: o merge 5A→5B tem cinco conflitos.)*
+Os pares AC foram levados com `cherry-pick -x`. *(Corrigido no §0.12: o merge 5A→5B teve cinco conflitos.)*
 
 **Verificado (local, Windows 11, Node 24.15):**
 
@@ -927,7 +927,16 @@ A revisão adversarial foi feita pelo mesmo modelo que escreveu o código. **Nã
 | Branch | No GitHub | Local, sem push |
 |---|---|---|
 | `feat/block-5a` (PR #3) | `fd74398` | `04b726e`, `bdba95b`, `9c1fb20`, `173ad6a`, `3c55686` |
-| `feat/block-5b` (PR #4) | `457dbec` | Tudo depois de `457dbec`; código até `71b1cf2` |
+| `feat/block-5b` (PR #4) | `457dbec` | Tudo depois de `457dbec`; código até o merge `a909e99` |
+
+**Merge local da 5A na 5B (PD-16): feito em 2026-12-28, com autorização do usuário e sem push.** Commit `a909e99`, pais `015dbe5` (5B) e `3c55686` (5A). Os HEADs anteriores estão em `backup/pre-merge-5b-20261228` e `backup/pre-merge-5a-20261228`.
+
+| Conflito | Resolução | Conferência |
+|---|---|---|
+| `storage/journal.ts`, `persistence.test.ts`, ADR 0007, `agent-scope-check.mjs` | Versão da 5A | A 5B estava idêntica a `bdba95b`, base da mudança da 5A; o resultado é igual ao arquivo da 5A |
+| `ioBoundary.test.ts` | União das duas listas (a 5A só acrescenta `readdirSync`) | As entradas próprias da 5B continuam |
+
+O resultado difere da 5B anterior exatamente nos 22 arquivos que a 5A mudou, com as mesmas linhas.
 
 As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são rascunhos. O repositório tem **um só colaborador, que é o autor**: hoje ninguém pode dar a aprovação que a `main` exige.
 
@@ -935,10 +944,10 @@ As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são
 
 | Correção | Commit | Branch | Prova |
 |---|---|---|---|
-| Sobras de backup e restauração interrompidos têm limpeza segura | `9c1fb20` | só 5A | Processos mortos no meio; 12 mutações mortas |
-| Restauração interrompida fazia o runtime criar um banco vazio, sem aviso | `9c1fb20` | só 5A | Agora recusa iniciar |
-| Instruções do Codex mandavam usar `check`, que nunca devolve 0 (PD-14) | `173ad6a` | só 5A | Comandos reais num clone descartável |
-| `run` despejava XML do PowerShell no terminal | `3c55686` | só 5A | Teste do verificador |
+| Sobras de backup e restauração interrompidos têm limpeza segura | `9c1fb20` | 5A e 5B | Processos mortos no meio; 12 mutações mortas |
+| Restauração interrompida fazia o runtime criar um banco vazio, sem aviso | `9c1fb20` | 5A e 5B | Agora recusa iniciar |
+| Instruções do Codex mandavam usar `check`, que nunca devolve 0 (PD-14) | `173ad6a` | 5A e 5B | Comandos reais num clone descartável |
+| `run` despejava XML do PowerShell no terminal | `3c55686` | 5A e 5B | Teste do verificador |
 | Cancelar execução dividia a cota de taxa com outras rotas (PD-10) | `a915463` | só 5B | O teste falha no código antigo |
 | Alerta 8 do CodeQL (arquivo de teste) | `865f7c5` | só 5B | Suíte; falta nova análise |
 | Painel de execução aparecia sem estilo | `8e574d4` | só 5B | Visto antes e depois no Edge |
@@ -946,22 +955,22 @@ As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são
 
 O commit `139d92b` foi criado com o teste de custo falhando; `71b1cf2` corrige. Só o conjunto dos dois é válido.
 
-#### Testes sobre `71b1cf2` (5B)
+#### Testes sobre `a909e99` (5B integrada)
 
 | Suíte | Windows 11 | Linux (contêiner descartável) |
 |---|---|---|
-| runtime | 367: 364 ok, 3 pulados | 367 ok |
-| scripts | 196: 194 ok, 2 pulados | 196 ok |
+| runtime | 372: 369 ok, 3 pulados | 372 ok |
+| scripts | 197: 195 ok, 2 pulados | 197 ok |
 | verificador de escopo | 73: 72 ok, 1 pulado | 73 ok |
 | orquestrador | 326 ok | 326 ok |
 | dashboard | 91 ok | 91 ok |
 | Publisher | 53: 52 ok, 1 pulado | 53 ok |
-| Docker (`test:sandbox`) | 27 ok, sobre `a915463` | não executado em Linux nativo |
+| Docker (`test:sandbox`) | 27 ok | não executado em Linux nativo |
 
 - **Pulados no Windows:** link simbólico sem privilégio, FIFO e permissões POSIX. Todos rodaram no Linux.
 - **O Linux rodou sem o seccomp padrão do Docker**, que proíbe os namespaces usados pelo `run`.
 - **Também ok no Windows:** typecheck, lint, builds DEMO e PUBLICADO, `check-bundle`, varredura de segredos (árvore e histórico) e `npm audit`.
-- **5A:** regressão completa no Windows em `9c1fb20`/`173ad6a`; no Linux, só persistência (31) e verificador (73).
+- **5A em `3c55686`:** as mesmas verificações no Windows, sem falha (runtime 271, scripts 195, verificador 73, orquestrador 326, dashboard 80, Publisher 53). No Linux, as mesmas suítes, sem pulados.
 - **Falha intermitente:** `chat-guard.test.ts` do Publisher falhou uma vez, sem mensagem, com outras suítes em paralelo. Passou nas 61 repetições seguintes, 58 delas sob carga. Causa **não comprovada** (PD-19).
 
 #### Interface
@@ -1005,7 +1014,7 @@ Medido com o Permission Engine sobre os 297 arquivos rastreados em `a915463`. **
 | Orquestrador | Testado. É componente do runtime, não um décimo agente | PD-07 |
 | Model Gateway | Testado só com provedores simulados; desligado por padrão, sem rota | Decisão sobre provedores (Z9) |
 | Permission Engine | Testado; consultado antes de cada ferramenta de arquivo | Execução real |
-| Eventos, conversas, idempotência e journal | Testado; persistência desligada por padrão | PD-09, PD-16 |
+| Eventos, conversas, idempotência e journal | Testado; persistência desligada por padrão | PD-09 |
 | Coordinator de execução, aprovação e laço | Testado com simuladores e com Docker | S20 (PD-03, PD-04) |
 | Workspace, changeset e sandbox | Testado no Docker Desktop | PD-04 |
 | Runtime REST/SSE | Testado | PD-08 |
@@ -1023,7 +1032,7 @@ Medido com o Permission Engine sobre os 297 arquivos rastreados em `a915463`. **
 | Falha ou silêncio do sandbox; parada não confirmada; runtime encerrando | `executionCoordinator.test.ts`, `sandboxRunner.test.ts` |
 | Rede, memória, processos, disco e órfãos | `sandbox.docker.ts`, `loopContainer.docker.ts` |
 | Cancelar com o chat em falha ou com as cotas esgotadas | `executionHttp.test.ts` |
-| Falha de armazenamento; processo morto no meio de backup ou restauração | `persistence.test.ts` (parte só na 5A) |
+| Falha de armazenamento; processo morto no meio de backup ou restauração | `persistence.test.ts` |
 
 **Limite:** execuções não são gravadas no journal. Depois de um reinício, a trilha delas se perde (D8).
 
@@ -1046,7 +1055,7 @@ Todos os itens abaixo dependem de você, exceto PD-11 e PD-19.
 | Prioridade | ID | O que falta | Dependência | Arquivos | Critério de aceitação | Estado |
 |---|---|---|---|---|---|---|
 | P0 | PD-01 | Revisão humana das PRs #1, #3 e #4, e um revisor com acesso de escrita que não seja o autor | — | — | Aprovação registrada | BLOQUEADO |
-| P0 | PD-16 | Levar os três commits da 5A à 5B (merge) e enviar as duas branches | Sua autorização | Conflitos abaixo | Regressão verde no resultado | BLOQUEADO |
+| P0 | PD-16 | Enviar as duas branches (o merge local está feito) | Sua autorização de push | — | CI no SHA enviado | BLOQUEADO |
 | P0 | PD-13 | Análise completa do CodeQL na 5A. Causa da lacuna comprovada: [limite de tamanho do diff](propostas/codeql-cobertura.md) | PD-16 | Nenhum | Análise no SHA revisado | PROPOSTO |
 | P0 | PD-12 | Decidir os alertas 3, 9, 10 e 11 | PD-13 | — | Nenhum alerta alto sem decisão | BLOQUEADO |
 | P1 | PD-02 | A PR #4 não dispara o CI sozinha | — | `.github/**` | CI verde no SHA revisado | BLOQUEADO |
@@ -1063,16 +1072,12 @@ Todos os itens abaixo dependem de você, exceto PD-11 e PD-19.
 | P3 | PD-19 | Falha intermitente do `chat-guard.test.ts` | — | Publisher `test/` | Causa encontrada | PENDENTE |
 | P3 | PD-11 | Duplicações do §0.10 | PD-01 | §0.10 | Sem mudança de comportamento | PENDENTE |
 
-Concluídos: PD-10 (5B) e PD-14 (só na 5A).
-
-**Sobre o PD-16.** O §0.10 dizia que o merge 5A→5B não teria divergência; **isso estava errado**. A simulação, sem alterar nenhuma branch, mostra cinco conflitos:
-- em `journal.ts`, `persistence.test.ts`, `agent-scope-check.mjs` e ADR 0007, vale a versão da 5A, porque a 5B não os mudou desde então;
-- em `ioBoundary.test.ts`, a união das duas listas, à mão.
+Concluídos: PD-10, PD-14 e a parte local do PD-16.
 
 #### Antes de integrar
 
-1. Autorizar o PD-16. Conferir a regressão do resultado.
-2. Enviar as duas branches e disparar a análise completa nas duas (`gh workflow run deploy.yml --ref <branch>`).
+1. Revisar o merge local `a909e99` (feito e testado).
+2. Autorizar o push. Enviar as duas branches e disparar a análise completa nas duas (`gh workflow run deploy.yml --ref <branch>`).
 3. Ver se o job do verificador pulou algum teste (PD-17) e decidir os alertas (PD-12).
 4. Revisar e integrar nesta ordem: **#1, #3, #4**. A #3 contém todos os commits da #1. A #4 depende da #3.
 5. Usar merge commit. Squash ou rebase da #1 ou da #3 reescreve os commits e cria conflitos na seguinte.
@@ -1093,10 +1098,10 @@ Concluídos: PD-10 (5B) e PD-14 (só na 5A).
 | Publisher não expõe dado privado | Atendido em ensaio |
 | Interface reflete o runtime | Atendido em inspeção de IA |
 | Persistência e backup com política definida | **Não atendido** (PD-09) |
-| Testes em Windows e Linux | Atendido na 5B; parcial na 5A |
+| Testes em Windows e Linux | Atendido nas duas branches; sandbox só no Docker Desktop |
 | ADRs e código coerentes | **Não atendido** (PD-06, PD-07, PD-15) |
 | CI validado | **Não atendido** para os commits locais |
-| PRs prontas para revisão | **Não atendido** até o PD-16 |
+| PRs prontas para revisão | **Não atendido** até o push e o CI dos commits novos |
 
 **O projeto não está pronto para produção.**
 
