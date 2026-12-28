@@ -30,7 +30,7 @@ import {
   parseTaskUpdatedEvent,
 } from "../../../../../packages/contracts/src/chat.ts";
 import type { MessageDto, TaskDto } from "../../../../../packages/contracts/src/chat.ts";
-import { readTextLimited } from "../observability/http.ts";
+import { LOCAL_REQUEST_TIMEOUT_MS, readTextLimited } from "../observability/http.ts";
 import { ChatStore, initialChatState } from "./types.ts";
 import type { ChatProvider } from "./types.ts";
 
@@ -83,6 +83,8 @@ export interface RuntimeChatOptions {
   uuid?: () => string;
   /** Relógio (ms), para a validade do envio pendente. */
   now?: () => number;
+  /** Prazo de cada pedido (só testes o mudam). Estourar conta como "sem resposta": o envio fica pendente. */
+  requestTimeoutMs?: number;
 }
 
 export class ChatHttpError extends Error {
@@ -187,6 +189,7 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       uuid: options.uuid ?? (() => crypto.randomUUID()),
       // Relógio monotônico: ajuste do relógio do sistema não muda a validade do pendente.
       now: options.now ?? (() => performance.now()),
+      requestTimeoutMs: options.requestTimeoutMs ?? LOCAL_REQUEST_TIMEOUT_MS,
     };
   }
 
@@ -222,7 +225,7 @@ export class RuntimeChatProvider extends ChatStore implements ChatProvider {
       if (init.key) headers["idempotency-key"] = init.key;
       if (init.ifMatch) headers["if-match"] = init.ifMatch;
     }
-    const response = await this.#options.fetch(`${this.#options.baseUrl}${path}`, { method, headers, body, cache: "no-store", credentials: "same-origin" });
+    const response = await this.#options.fetch(`${this.#options.baseUrl}${path}`, { method, headers, body, cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(this.#options.requestTimeoutMs) });
     const text = await readTextLimited(response, MAX_CHAT_JSON_BYTES);
     if (!response.ok) {
       let code: string | null = null;

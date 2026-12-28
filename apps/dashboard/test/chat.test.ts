@@ -278,6 +278,46 @@ test("LOCAL: envio com cabeçalho do dashboard e Idempotency-Key; plano carregad
   provider.stop();
 });
 
+/** Pedido que nunca responde: só termina se o cliente desistir (o intervalo mantém o teste vivo). */
+const hang = (init: RequestInit | undefined): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    const alive = setInterval(() => undefined, 1000);
+    const giveUp = setTimeout(() => (clearInterval(alive), reject(new Error("cliente sem tempo-limite"))), 3000);
+    init?.signal?.addEventListener("abort", () => (clearInterval(alive), clearTimeout(giveUp), reject(new DOMException("tempo", "TimeoutError"))));
+  });
+
+test("auditoria de 2026-12-28: pedido preso estoura o prazo; o envio fica repetível com a mesma chave e o cancelamento destrava", async () => {
+  const runtime = fakeRuntime();
+  let stuck = false;
+  const keys: Array<string | undefined> = [];
+  const provider = new RuntimeChatProvider({
+    ...runtime.options,
+    requestTimeoutMs: 50,
+    fetch: (input, init) => {
+      if (init?.method === "POST") keys.push((init.headers as Record<string, string>)["idempotency-key"]);
+      return stuck ? hang(init) : runtime.fetchImpl(input, init);
+    },
+  });
+  provider.start();
+  await flush();
+  await provider.createConversation();
+  stuck = true;
+  assert.equal(await provider.send("Revise o código do login."), false);
+  assert.deepEqual([provider.getState().sending, provider.getState().error, provider.getState().retryableText], [false, UNCONFIRMED_SEND, "Revise o código do login."]);
+  stuck = false;
+  assert.equal(await provider.retry(), true);
+  assert.equal(keys.at(-1), keys.at(-2), "mesma chave de idempotência");
+  await flush();
+  const task = provider.getState().tasks[0]!;
+  stuck = true;
+  await provider.cancel(task.id);
+  assert.equal(provider.getState().cancelling, null, "o botão volta a funcionar");
+  stuck = false;
+  await provider.cancel(task.id);
+  assert.equal(provider.getState().tasks[0]!.state, "cancelled");
+  provider.stop();
+});
+
 test("LOCAL: sem resposta (rede), repetir usa a MESMA chave e não duplica; recusa do runtime não é repetível", async () => {
   const { runtime, provider } = makeLocal();
   provider.start();

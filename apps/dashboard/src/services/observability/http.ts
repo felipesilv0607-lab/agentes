@@ -4,6 +4,9 @@
  * respostas chunked ou comprimidas). Revisão S-05.
  */
 
+/** Prazo de um pedido ao runtime local (corpo incluído): sem ele, um pedido preso trava os botões da tela. */
+export const LOCAL_REQUEST_TIMEOUT_MS = 20_000;
+
 export class ResponseTooLargeError extends Error {
   constructor() {
     super("resposta grande demais");

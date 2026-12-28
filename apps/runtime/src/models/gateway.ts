@@ -7,7 +7,7 @@
  *
  * O que ele NÃO faz nesta etapa (escopo aprovado):
  * - não lê arquivos nem tem acesso ao workspace;
- * - não é exposto por rota HTTP (o servidor só tem GET de leitura);
+ * - não é exposto por rota HTTP (nenhuma rota, nem as do chat, o aciona);
  * - não é chamado por agentes (nenhum agente executa; o Permission Engine
  *   continua decidindo negar a capacidade `model` para todos os agentes);
  * - não grava prompts nem respostas (nem em log, nem no Event Store).
