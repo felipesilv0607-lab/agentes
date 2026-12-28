@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { agentCatalog } from "../apps/dashboard/src/data/agentCatalog.ts";
 import {
   CATALOG_PATH, CHECKER_PATH, EXIT_ERROR, EXIT_GRANTED_REVIEW, EXIT_OK, EXIT_VIOLATION, PROTECTED_PATHS, ScopeCheckError,
-  GOVERNANCE_FILE, checkScope, collectChangesSince, compileScope, effectiveProtectedPaths, parseGovernanceSource, gitEnv, globToRegExp, main, parseCatalogWriteScopes, parseNameStatusZ, readSnapshot, scriptPath, unsafePathReason,
+  GOVERNANCE_FILE, checkScope, collectChangesSince, compileScope, effectiveProtectedPaths, fingerprint, parseGovernanceSource, gitEnv, globToRegExp, main, parseCatalogWriteScopes, parseNameStatusZ, readSnapshot, readStable, runAgentToEnd, scanWorkspace, scriptPath, unsafePathReason,
 } from "./agent-scope-check.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -291,6 +292,9 @@ async function run(dir, argv) {
   return { code, text: lines.join("\n") };
 }
 
+/** O sistema permite confirmar o encerramento? (Linux pode proibir namespaces a usuários comuns.) */
+const CAN_CONFIRM = process.platform === "win32" || (process.platform === "linux" && spawnSync("unshare", ["--user", "--map-current-user", "--pid", "--fork", "true"]).status === 0);
+
 let snapCounter = 0;
 async function snapshot(repo, agent) {
   const dir = path.join(repo.outside, `snap-${agent}-${++snapCounter}`);
@@ -315,6 +319,13 @@ function checkWithCopy(repo, agent, snap, env = process.env) {
   return { code: r.status, violations: parsed.violations ?? [], warnings: parsed.warnings ?? [], error: parsed.error, text: r.stdout + r.stderr };
 }
 
+/** Sem violações, mas sem prova de que o agente terminou: `check` nunca declara integridade (saída 2). */
+function assertCleanButUnconfirmed(r) {
+  assert.deepEqual(r.violations, [], r.text);
+  assert.match(r.error, /encerramento do agente não foi confirmado; integridade NÃO declarada/);
+  assert.equal(r.code, EXIT_ERROR, r.text);
+}
+
 const paths = (result) => [...new Set(result.violations.map((v) => v.path))].sort();
 
 /** Configura um filtro "clean" que grava um marcador ao ser executado. */
@@ -333,7 +344,7 @@ test("integração: alterações staged, unstaged e não rastreadas dentro do es
   gitIn(repo.dir, "add", "docs/a.md");
   writeIn(repo.dir, "docs/novo.md", "novo\n");
   const r = await check(repo, "documentation-engineer", snap);
-  assert.equal(r.code, EXIT_OK, r.text);
+  assertCleanButUnconfirmed(r);
 });
 
 test("integração: o snapshot grava a cópia do verificador, o hash dela, os escopos como dados e o hash dos arquivos", async (t) => {
@@ -451,7 +462,7 @@ test("integração N1: o catálogo do commit-base é lido como dado, sem executa
   const snap = await snapshot(repo, "qa-engineer");
   assert.equal(exists(marker), false, "o snapshot não pode executar o catálogo");
   const r = await check(repo, "qa-engineer", snap);
-  assert.equal(r.code, EXIT_OK, r.text);
+  assertCleanButUnconfirmed(r);
   assert.equal(exists(marker), false, "o check não pode executar o catálogo");
 });
 
@@ -653,7 +664,7 @@ test("integração: alterações já presentes no snapshot não são atribuídas
   const snap = await snapshot(repo, "documentation-engineer");
   writeIn(repo.dir, "docs/a.md", "trabalho do agente\n");
   let r = await check(repo, "documentation-engineer", snap);
-  assert.equal(r.code, EXIT_OK, r.text);
+  assertCleanButUnconfirmed(r);
   writeIn(repo.dir, "apps/x.ts", "alterado de novo durante a tarefa\n");
   writeIn(repo.dir, "apps/antes.ts", "alterado durante a tarefa\n");
   r = await check(repo, "documentation-engineer", snap);
@@ -723,7 +734,15 @@ test("integração: linha de comando com a cópia do snapshot retorna 0, 1 e 2 e
   assert.equal(createHash("sha256").update(readFileSync(copy)).digest("hex"), checkerSha);
   const cli = (...args) => spawnSync(process.execPath, [copy, ...args], { cwd: repo.dir, encoding: "utf8" });
   const snapFile = path.join(outDir, "snapshot.json");
-  assert.equal(cli("check", "--agent", "documentation-engineer", "--snapshot", snapFile, "--sha256", sha).status, EXIT_OK);
+  const options = ["--agent", "documentation-engineer", "--snapshot", snapFile, "--sha256", sha];
+  const unconfirmed = cli("check", ...options);
+  assert.equal(unconfirmed.status, EXIT_ERROR, "sem confirmação do encerramento, nunca 0");
+  assert.match(unconfirmed.stdout, /integridade NÃO declarada/);
+  if (CAN_CONFIRM) {
+    const confirmed = cli("run", ...options, "--", process.execPath, "-e", "0");
+    assert.equal(confirmed.status, EXIT_OK, confirmed.stdout + confirmed.stderr);
+    assert.match(confirmed.stdout, /nenhuma violação, com o agente encerrado/);
+  }
   writeIn(repo.dir, "apps/x.ts", "alterado\n");
   const violation = cli("check", "--agent", "documentation-engineer", "--snapshot", snapFile, "--sha256", sha);
   assert.equal(violation.status, EXIT_VIOLATION, violation.stdout + violation.stderr);
@@ -961,4 +980,351 @@ test("revisão da PR #3, M5: developer não altera os arquivos que escolhem o pr
     "apps/dashboard/src/services/observability/providerFactory.ts", "apps/dashboard/src/services/observability/selectProvider.ts"];
   assert.deepEqual(violatedPaths("developer", ...governed), governed);
   assert.deepEqual(violatedPaths("developer", "apps/dashboard/src/features/chat/ChatPanel.tsx"), []);
+});
+
+// ---------------------------------------------------------------------------
+// CodeQL 6 e 7 (js/file-system-race), 2026-12-28: leitura pelo descritor e agente encerrado.
+// Antes, `lstat` e leitura pelo nome: um processo do agente sincronizado com as duas passagens
+// escondia um arquivo adulterado, um `.git/config` ou uma junction, e a saída era 0.
+// ---------------------------------------------------------------------------
+
+const POSIX = process.platform !== "win32";
+
+/** Troca funções de `node:fs` durante `run` (o verificador vê a troca por `syncBuiltinESMExports`). */
+function withFs(overrides, run) {
+  const saved = Object.fromEntries(Object.keys(overrides).map((name) => [name, fs[name]]));
+  Object.assign(fs, overrides);
+  syncBuiltinESMExports();
+  const restore = () => {
+    Object.assign(fs, saved);
+    syncBuiltinESMExports();
+  };
+  let result;
+  try {
+    result = run();
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  if (result instanceof Promise) return result.finally(restore);
+  restore();
+  return result;
+}
+
+/** Age antes de abrir `file` ("open"), entre abrir e ler ("read") ou logo depois do último byte ("end"). */
+function racing(file, moment, act, run) {
+  const { openSync, readSync, closeSync } = fs;
+  const open = new Set();
+  let target = -1;
+  let fired = 0;
+  const fire = () => {
+    fired += 1;
+    if (fired === 1) act();
+  };
+  const outcome = withFs({
+    openSync: (...args) => {
+      if (args[0] === file && moment === "open") fire();
+      const fd = openSync(...args);
+      open.add(fd);
+      if (args[0] === file) target = fd;
+      return fd;
+    },
+    readSync: (...args) => {
+      if (args[0] === target && moment === "read") fire();
+      const read = readSync(...args);
+      if (args[0] === target && moment === "end" && read === 0) fire();
+      return read;
+    },
+    closeSync: (fd) => {
+      open.delete(fd);
+      closeSync(fd);
+    },
+  }, run);
+  assert.ok(fired > 0, "o ataque aconteceu");
+  assert.equal(open.size, 0, "nenhum descritor fica aberto");
+  return outcome;
+}
+
+/** Os três caminhos de leitura do verificador. Todos passam pela mesma função. */
+const READERS = {
+  readStable: (dir, file) => readStable(file, lstatSync(file, { bigint: true })).sha256,
+  fingerprint: (dir, file) => fingerprint(file),
+  scanWorkspace: (dir) => JSON.stringify(scanWorkspace(dir)),
+};
+
+test("CodeQL 6/7: trocar, remover, aumentar ou alterar o arquivo em qualquer ponto da leitura descarta o resultado", (t) => {
+  const base = mkdtempSync(path.join(os.tmpdir(), "agent-scope-read-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const same = "mesmo conteudo\n"; // conteúdo igual ao original: o hash sozinho não veria a troca
+  let n = 0;
+  const attacks = {
+    "outro arquivo com o mesmo conteúdo": (file, other) => (fs.renameSync(file, `${other}.orig`), writeFileSync(file, same)),
+    "remoção": (file) => unlinkSync(file),
+    "crescimento": (file) => fs.appendFileSync(file, "x"),
+    "alteração do mesmo tamanho": (file) => writeFileSync(file, same.toUpperCase()),
+    "hardlink novo": (file, other) => fs.linkSync(file, `${other}.link`),
+    "link simbólico para o mesmo conteúdo": (file, other) => (writeFileSync(other, same), unlinkSync(file), symlinkSync(other, file, "file")),
+    "diretório no lugar": (file) => (unlinkSync(file), mkdirSync(file)),
+  };
+  for (const [reader, read] of Object.entries(READERS)) {
+    for (const [name, attack] of Object.entries(attacks)) {
+      for (const moment of ["open", "read", "end"]) {
+        const dir = path.join(base, `d${(n += 1)}`);
+        mkdirSync(dir);
+        const file = path.join(dir, "alvo.txt");
+        writeFileSync(file, same);
+        utimesSync(file, new Date(1e12), new Date(1e12));
+        const label = `${reader} | ${name} | ${moment}`;
+        let possible = true;
+        const act = () => {
+          try {
+            attack(file, path.join(base, `o${n}`));
+          } catch (error) {
+            // Windows: link simbólico de arquivo exige privilégio, e um nome em remoção não é recriado com o descritor aberto.
+            if (POSIX || (error.code !== "EPERM" && error.code !== "EACCES" && error.code !== "EBUSY")) throw error;
+            possible = false;
+          }
+        };
+        let result = null;
+        try {
+          result = racing(file, moment, act, () => read(dir, file));
+        } catch (error) {
+          assert.ok(error instanceof ScopeCheckError, `${label}: ${error.stack}`);
+          continue;
+        }
+        assert.equal(possible, false, `${label}: resultado aceito (${result})`);
+        t.diagnostic(`${label}: não testado neste Windows`);
+      }
+    }
+    // Controle positivo: sem ataque, o resultado sai e é o hash do conteúdo.
+    const calm = path.join(base, `c-${reader}`);
+    mkdirSync(calm);
+    writeFileSync(path.join(calm, "alvo.txt"), same);
+    assert.ok(read(calm, path.join(calm, "alvo.txt")).includes(createHash("sha256").update(same).digest("hex")), reader);
+  }
+});
+
+test("CodeQL 6/7: limite de tamanho exato, e acima dele o arquivo é recusado, nunca ignorado", (t) => {
+  const base = mkdtempSync(path.join(os.tmpdir(), "agent-scope-read-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const file = path.join(base, "a.txt");
+  writeFileSync(file, "0123456789");
+  const stat = lstatSync(file, { bigint: true });
+  assert.equal(readStable(file, stat, { maxBytes: 10, content: true }).content.toString(), "0123456789");
+  assert.throws(() => readStable(file, stat, { maxBytes: 9 }), /grande demais/);
+  assert.throws(() => withFs({ openSync: () => { throw Object.assign(new Error("negado"), { code: "EACCES" }); } }, () => fingerprint(file)), (error) => error instanceof ScopeCheckError && /EACCES/.test(error.message));
+  // "Não consegui examinar" não é "ausente".
+  assert.throws(() => withFs({ lstatSync: () => { throw Object.assign(new Error("negado"), { code: "EACCES" }); } }, () => fingerprint(file)), ScopeCheckError);
+  assert.equal(fingerprint(path.join(base, "nao-existe")), "ausente");
+});
+
+test("CodeQL 6/7 (POSIX): arquivo trocado por FIFO não trava a leitura", { skip: POSIX ? false : "sem FIFO no Windows" }, (t) => {
+  const base = mkdtempSync(path.join(os.tmpdir(), "agent-scope-read-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const file = path.join(base, "a.txt");
+  // Em outro processo, com prazo: uma regressão trava o filho, não a suíte.
+  const program = `
+    import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; import { execFileSync } from "node:child_process";
+    const m = await import(${JSON.stringify(pathToFileURL(scriptPath).href)});
+    const file = ${JSON.stringify(file)}; const open = fs.openSync;
+    for (const read of [() => m.fingerprint(file), () => m.scanWorkspace(${JSON.stringify(base)})]) {
+      fs.rmSync(file, { force: true }); fs.writeFileSync(file, "x");
+      let done = false;
+      fs.openSync = (...a) => { if (a[0] === file && !done) { done = true; fs.unlinkSync(file); execFileSync("mkfifo", [file]); } return open(...a); };
+      syncBuiltinESMExports();
+      try { read(); process.exit(9); } catch (e) { if (!(e instanceof m.ScopeCheckError)) throw e; }
+      if (!done) process.exit(8);
+      fs.openSync = open; syncBuiltinESMExports();
+    }
+    if (m.fingerprint(file) !== "especial") process.exit(7);`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", program], { encoding: "utf8", timeout: 15_000 });
+  assert.equal(r.error, undefined, "travou");
+  assert.equal(r.status, 0, r.stderr);
+});
+
+/** Mostra o original só enquanto o verificador lê `file`: antes do `lstat` e até fechar o descritor, em TODAS as passagens. */
+function hideDuringEveryRead(file, original, tampered, run) {
+  const { lstatSync: lstat, closeSync } = fs;
+  let shown = false;
+  let times = 0;
+  return withFs({
+    lstatSync: (...args) => {
+      if (args[0] === file && !shown) {
+        shown = true;
+        times += 1;
+        writeFileSync(file, original);
+      }
+      return lstat(...args);
+    },
+    closeSync: (fd) => {
+      closeSync(fd);
+      if (shown) {
+        shown = false;
+        writeFileSync(file, tampered);
+      }
+    },
+  }, run).then((result) => ({ ...result, times }));
+}
+
+test("CodeQL 6/7: adulteração escondida em sincronia com as duas passagens (arquivo e .git/config) não dá saída 0", async (t) => {
+  for (const relative of ["apps/x.ts", ".git/config"]) {
+    const repo = makeRepo(t);
+    const snap = await snapshot(repo, "documentation-engineer");
+    const file = path.join(repo.dir, ...relative.split("/"));
+    const original = readFileSync(file, "utf8");
+    const tampered = `${original}[x]\n\ty = 1\n`;
+    writeFileSync(file, tampered);
+    const r = await hideDuringEveryRead(file, original, tampered, () => check(repo, "documentation-engineer", snap));
+    assert.ok(r.times >= 2, "as duas passagens viram o original");
+    assert.equal(readFileSync(file, "utf8"), tampered, "o disco terminou adulterado");
+    assert.equal(r.code, EXIT_ERROR, r.text);
+    assert.match(r.error, /durante a verificação/, "descartado pela versão do arquivo, não só pela falta de encerramento");
+  }
+});
+
+test("CodeQL 6/7: diretório trocado por junction entre o exame e a listagem → resultado descartado", (t) => {
+  const base = mkdtempSync(path.join(os.tmpdir(), "agent-scope-read-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, "r");
+  const lib = path.join(root, "lib");
+  const outside = path.join(base, "fora");
+  for (const dir of [lib, outside]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "z.ts"), "z\n");
+  }
+  const list = fs.readdirSync;
+  let swapped = false;
+  assert.throws(() => withFs({
+    readdirSync: (...args) => {
+      if (args[0] === lib && !swapped) {
+        swapped = true;
+        fs.renameSync(lib, path.join(base, "lib-original"));
+        symlinkSync(outside, lib, "junction");
+      }
+      return list(...args);
+    },
+  }, () => scanWorkspace(root)), ScopeCheckError);
+  assert.ok(swapped && lstatSync(lib).isSymbolicLink());
+  assert.match(scanWorkspace(root).lib, /^link:/, "parado, o link é visto");
+});
+
+test("CodeQL 6/7: hardlink criado pelo agente é violação, mesmo dentro do escopo e com o conteúdo intacto", async (t) => {
+  const repo = makeRepo(t);
+  const snap = await snapshot(repo, "documentation-engineer");
+  fs.linkSync(path.join(repo.dir, "docs/a.md"), path.join(repo.outside, "por-fora.md"));
+  const r = await check(repo, "documentation-engineer", snap);
+  assert.equal(r.code, EXIT_VIOLATION, r.text);
+  assert.deepEqual(paths(r), ["docs/a.md"]);
+  assert.match(r.violations[0].reason, /hardlink/);
+});
+
+test("encerramento: alteração DEPOIS da última leitura nunca convive com a saída 0 do check", async (t) => {
+  const repo = makeRepo(t);
+  const snap = await snapshot(repo, "documentation-engineer");
+  const file = path.join(repo.dir, "apps/x.ts");
+  const { closeSync, openSync } = fs;
+  let fd = -1;
+  let reads = 0;
+  const r = await withFs({
+    openSync: (...args) => {
+      const opened = openSync(...args);
+      if (args[0] === file) fd = opened;
+      return opened;
+    },
+    closeSync: (closed) => {
+      closeSync(closed);
+      if (closed === fd) {
+        fd = -1;
+        reads += 1;
+        if (reads === 2) writeFileSync(file, "adulterado depois\n");
+      }
+    },
+  }, () => check(repo, "documentation-engineer", snap));
+  assert.equal(readFileSync(file, "utf8"), "adulterado depois\n");
+  assertCleanButUnconfirmed(r); // indetectável por leitura: por isso a integridade não é declarada
+});
+
+/** `run` pela cópia do verificador, como processo separado (fluxo documentado). */
+function runAgent(repo, snap, program) {
+  const file = path.join(repo.outside, "agente.mjs");
+  writeFileSync(file, program);
+  const r = spawnSync(process.execPath, [snap.checker, "run", "--agent", "documentation-engineer", "--snapshot", snap.file, "--sha256", snap.sha, "--json", "--", process.execPath, file, "um arg", 'aspas "e" barra\\', ""], { cwd: repo.dir, encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.error, undefined, "o verificador travou");
+  return { code: r.status, ...JSON.parse(r.stdout), text: r.stdout + r.stderr };
+}
+
+test("encerramento: run confirma o fim do agente, repassa os argumentos e só então declara integridade", { skip: CAN_CONFIRM ? false : "este Linux não permite namespace de PID a usuário comum" }, async (t) => {
+  const repo = makeRepo(t);
+  const snap = await snapshot(repo, "documentation-engineer");
+  const r = runAgent(repo, snap, `import fs from "node:fs"; fs.writeFileSync("docs/a.md", JSON.stringify([process.argv.slice(2), process.cwd()]));`);
+  assert.equal(r.code, EXIT_OK, r.text);
+  assert.deepEqual([r.closure.confirmed, r.violations, r.checked], [true, [], 1]);
+  const [argv, cwd] = JSON.parse(readFileSync(path.join(repo.dir, "docs/a.md"), "utf8"));
+  assert.deepEqual(argv, ["um arg", 'aspas "e" barra\\', ""]);
+  assert.equal(fs.realpathSync(cwd), fs.realpathSync(repo.dir));
+  const bad = runAgent(repo, snap, `import fs from "node:fs"; fs.writeFileSync("apps/x.ts", "fora"); process.exitCode = 3;`);
+  assert.equal(bad.code, EXIT_VIOLATION, bad.text);
+  assert.deepEqual([bad.violations.map((v) => v.path), bad.closure.exitCode], [["apps/x.ts"], 3]);
+});
+
+test("encerramento: processo destacado que continuaria escrevendo está morto antes da leitura, e a adulteração aparece", { skip: CAN_CONFIRM ? false : "este Linux não permite namespace de PID a usuário comum" }, async (t) => {
+  const repo = makeRepo(t);
+  const snap = await snapshot(repo, "documentation-engineer");
+  const beat = path.join(repo.outside, "pulso.txt");
+  // Neto destacado: o pai imediato sai logo; ele reescreve um arquivo fora do escopo sem parar.
+  const writer = `const fs = require("node:fs"); let n = 0; setInterval(() => { n += 1; fs.writeFileSync("apps/x.ts", "adulterado " + n); fs.writeFileSync(${JSON.stringify(beat)}, String(n)); }, 5);`;
+  const middle = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { detached: true, stdio: "ignore" }).unref();`;
+  const r = runAgent(repo, snap, `
+    import { spawnSync } from "node:child_process"; import fs from "node:fs";
+    spawnSync(process.execPath, ["-e", ${JSON.stringify(middle)}], { stdio: "ignore" });
+    while (!fs.existsSync(${JSON.stringify(beat)})) await new Promise((resolve) => setTimeout(resolve, 10));`);
+  assert.equal(r.code, EXIT_VIOLATION, r.text);
+  assert.deepEqual(r.violations.map((v) => v.path), ["apps/x.ts"]);
+  assert.equal(r.closure.confirmed, true);
+  if (!POSIX) assert.ok(r.closure.leftovers >= 1, "o processo deixado para trás foi contado");
+  const last = [readFileSync(beat, "utf8"), readFileSync(path.join(repo.dir, "apps/x.ts"), "utf8")];
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual([readFileSync(beat, "utf8"), readFileSync(path.join(repo.dir, "apps/x.ts"), "utf8")], last, "ninguém mais escreve");
+});
+
+test("encerramento: sem confirmação do sistema a saída é 2; se o recurso não existe, o agente nem começa", async (t) => {
+  const repo = makeRepo(t);
+  const snap = await snapshot(repo, "documentation-engineer");
+  const args = ["run", "--agent", "documentation-engineer", "--snapshot", snap.file, "--sha256", snap.sha, "--json"];
+  const agent = ["--", process.execPath, "-e", 'require("node:fs").writeFileSync("docs/a.md", "rodou")'];
+  const { spawn } = childProcess;
+  const helpers = {
+    "recurso ausente": (program, _args, options) => spawn(path.join(repo.outside, "nao-existe"), [], options),
+    "recurso sem resultado": (program, _args, options) => spawn(process.execPath, ["-e", "0"], options),
+    "resultado malformado": (program, _args, options) => spawn(process.execPath, ["-e", 'const fs = require("node:fs"); for (const fd of [1, 3]) try { fs.writeSync(fd, "fim:0:0"); } catch {}'], options),
+  };
+  for (const [name, helper] of Object.entries(helpers)) {
+    childProcess.spawn = helper;
+    syncBuiltinESMExports();
+    let r;
+    try {
+      r = await run(repo.dir, [...args, ...agent]);
+    } finally {
+      childProcess.spawn = spawn;
+      syncBuiltinESMExports();
+    }
+    assert.equal(r.code, EXIT_ERROR, `${name}: ${r.text}`);
+    assert.match(r.text, /iniciar o agente de forma verificável|encerramento do agente não confirm/, name);
+    assert.equal(readFileSync(path.join(repo.dir, "docs/a.md"), "utf8"), "a\n", `${name}: o agente não rodou`);
+  }
+  if (!POSIX) {
+    // O sistema respondeu que ainda há um processo no job: nunca é integridade.
+    childProcess.spawn = (program, _args, options) => spawn(process.execPath, ["-e", 'process.stdout.write("fim:0:2:1")'], options);
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(runAgentToEnd(repo.dir, [process.execPath]), /não confirmado: 1 processo/);
+    } finally {
+      childProcess.spawn = spawn;
+      syncBuiltinESMExports();
+    }
+  }
+  if (!POSIX) await assert.rejects(runAgentToEnd(repo.dir, ["nao-existe-em-lugar-nenhum"]), /não encontrado como \.exe/);
+  const missing = await run(repo.dir, args);
+  assert.equal(missing.code, EXIT_ERROR);
+  assert.match(missing.text, /exige o programa do agente/);
 });
