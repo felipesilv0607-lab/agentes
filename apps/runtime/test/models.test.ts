@@ -264,6 +264,9 @@ test("guarda de saída recusa segredos e caminhos locais (defesa em profundidade
   const leaks = [
     // Cabeçalhos montados em tempo de execução: o literal no repositório liberaria a regra na varredura.
     ["-----BEGIN OPENSSH", "PRIVATE KEY-----\nabc"].join(" "),
+    ["-----BEGIN PGP", "PRIVATE KEY BLOCK-----\nabc"].join(" "),
+    ["---- BEGIN SSH2 ENCRYPTED", "PRIVATE KEY ----\nabc"].join(" "),
+    ["PuTTY-User-Key", "File-3: ssh-ed25519"].join("-"),
     `use a chave ${ANTHROPIC_KEY}`,
     "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
     "AKIAABCDEFGHIJKLMNOP",

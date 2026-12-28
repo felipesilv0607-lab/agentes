@@ -10,7 +10,7 @@
  */
 
 const PATTERNS: ReadonlyArray<[RegExp, string]> = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, "chave privada"],
+  [/-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,5}PRIVATE KEY(?: BLOCK)? ?-{4,5}|\bPuTTY-User-Key-File-\d|\bAGE-SECRET-KEY-1[A-Z0-9]{20,}/, "chave privada"],
   [/\bsk-ant-[A-Za-z0-9_-]{16,}/, "chave de API (Anthropic)"],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/, "chave de API (OpenAI)"],
   [/\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}/, "token do GitHub"],
