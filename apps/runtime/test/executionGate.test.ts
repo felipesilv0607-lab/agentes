@@ -159,10 +159,28 @@ function memberName(node: Node): string | null {
 type SourceFile = import("../../dashboard/node_modules/typescript/lib/typescript.js").SourceFile;
 const GUARDED = new Set(["realExecution", "s20Stage"]);
 
-/** Detector ÚNICO (usado no src e no controle positivo): campos do portão só como literal fechado. */
+/**
+ * Detector ÚNICO (usado no src e no controle positivo): campos do portão só como literal fechado.
+ *
+ * O que ele NÃO prova (auditoria de 2026-12-28): espalhamento de um objeto vindo de fora, chave
+ * computada sem outro campo do portão ao lado e nome montado em pedaços ("real" + "Execution").
+ * É uma guarda contra engano e contra contorno simples, não uma fronteira. A garantia vem de
+ * `gate.ts` (literal congelado) e da montagem única em `app.ts`, conferidas nos testes acima, da
+ * governança desses arquivos e da revisão humana.
+ */
 function scanGateMembers(source: SourceFile, rel: string): string[] {
   const offenders: string[] = [];
   walk(source, (node) => {
+    // Nome do campo dentro de um texto: JSON.parse, Reflect.set, defineProperty, fromEntries, g["..."].
+    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) && [...GUARDED].some((field) => node.text.includes(field))) {
+      const isKey = node.parent !== undefined && (ts.isComputedPropertyName(node.parent) || (ts.isPropertyAssignment(node.parent) && node.parent.name === node));
+      if (!isKey) offenders.push(`${rel}: nome de campo do portão em texto`);
+    }
+    // Atribuição direta: g.realExecution = …
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isPropertyAccessExpression(node.left) && GUARDED.has(node.left.name.text)) {
+      offenders.push(`${rel}: atribuição a ${node.left.name.text}`);
+    }
+    if (ts.isPropertyDeclaration(node) && GUARDED.has(memberName(node) ?? "")) offenders.push(`${rel}: campo de classe com nome do portão`);
     const isMember = ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
     if (!isMember) return;
     const name = memberName(node);
@@ -205,6 +223,13 @@ test("S20 (AST, M2): o MESMO detector pega as formas de contorno apontadas na re
     "const g = { realExecution: false, [`s20Stage`]: `write` };",
     `const k = "s20Stage"; const g = { realExecution: false, [k]: "write" };`,
     `const g = { realExecution: !false, s20Stage: "closed" };`,
+    `const g = JSON.parse('{"realExecution":true}');`,
+    `const g = Object.fromEntries([["realExecution", true]]);`,
+    `Reflect.set(g, "s20Stage", "write");`,
+    `Object.defineProperty(g, "realExecution", { value: true });`,
+    `g.realExecution = true;`,
+    `g["s20Stage"] = "write";`,
+    `class G { realExecution = true; }`,
   ];
   for (const text of bypasses) assert.notDeepEqual(scanGateMembers(ts.createSourceFile("p.ts", text, ts.ScriptTarget.Latest, true), "p.ts"), [], text);
   const closed = `const g = Object.freeze({ realExecution: false as const, s20Stage: "closed" as const });`;
