@@ -23,7 +23,7 @@ import { createConversationStore } from "../src/chat/conversationStore.ts";
 import { ConfigError, DEFAULT_REPO_ROOT, loadConfig } from "../src/config.ts";
 import { createInMemoryEventStore } from "../src/events/eventStore.ts";
 import type { StoredEvent } from "../src/events/eventStore.ts";
-import { backupDatabase, isInsideRoot, JOURNAL_FILE, JournalError, manifestPathFor, openJournal, restoreDatabase, verifyDatabase } from "../src/storage/journal.ts";
+import { backupDatabase, isInsideRoot, JOURNAL_FILE, JournalError, manifestPathFor, openJournal, RESTORE_MARKER, restoreDatabase, verifyDatabase } from "../src/storage/journal.ts";
 import type { JournalCommitter } from "../src/storage/journal.ts";
 import { LEFTOVER_MIN_AGE_MS, sweepLeftovers } from "../src/storage/leftovers.ts";
 import { ChatError, createUnitOfWork } from "../src/storage/unitOfWork.ts";
@@ -868,4 +868,198 @@ test("restauração morta entre as duas renomeações: o runtime recusa abrir em
   assert.deepEqual(summary(data, { remove: true }), ["removed duplicate"]);
   openJournal(data).close();
   assert.equal(fs.readdirSync(data).filter((name) => name.includes(".replaced-")).length, 1, "o banco anterior continua preservado");
+});
+
+/** Backup de `data` com data de três horas atrás: no Windows, a cópia da restauração herda essa data. */
+function agedBackup(t: TestContext, data: string): { backup: string; head: { seq: number; hash: string } } {
+  const backup = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  const { headSeq, headHash } = backupDatabase(data, backup);
+  const old = new Date(Date.now() - 3 * LEFTOVER_MIN_AGE_MS);
+  fs.utimesSync(backup, old, old);
+  return { backup, head: { seq: headSeq, hash: headHash } };
+}
+const headOf = (data: string): { seq: number; hash: string } => {
+  const journal = openJournal(data);
+  try {
+    return journal.head();
+  } finally {
+    journal.close();
+  }
+};
+const hidden = (data: string): string[] => fs.readdirSync(data).filter((name) => name.startsWith("."));
+const COPY = ".restore-0123456789abcdef.sqlite";
+
+test("sobras: cópia recém-criada com data de conteúdo antiga é recente; abandonada de fato, sai", (t) => {
+  const data = secretData(t);
+  const { backup } = agedBackup(t, data);
+  const copy = path.join(data, COPY);
+  fs.copyFileSync(backup, copy);
+  // No Windows a própria cópia já herda a data; no Linux, só com `utimes`.
+  const old = new Date(Date.now() - 3 * LEFTOVER_MIN_AGE_MS);
+  fs.utimesSync(copy, old, old);
+  assert.ok(Date.now() - fs.statSync(copy).mtimeMs > LEFTOVER_MIN_AGE_MS);
+  assert.deepEqual(sweepLeftovers(data, { remove: true }).map((item) => `${item.status} ${item.reason}`), ["kept recent"]);
+  assert.ok(existsSync(copy));
+  assert.deepEqual(summary(data, { remove: true }), ["removed duplicate"]);
+});
+
+test("sobras: arquivo alterado entre a conferência e a remoção fica", (t) => {
+  const data = secretData(t);
+  const copy = path.join(data, COPY);
+  writeFileSync(copy, "");
+  const lstat = fs.lstatSync;
+  let calls = 0;
+  const result = withFs({ lstatSync: ((...args: Parameters<typeof fs.lstatSync>) => {
+    const stats = lstat(...args);
+    // Terceira leitura sem bigint: a do tamanho, que decide "incompleta".
+    if (args[0] === copy && args[1] === undefined && (calls += 1) === 3) writeFileSync(copy, "alguém gravou aqui");
+    return stats;
+  }) as never }, () => summary(data, { remove: true }));
+  assert.deepEqual([calls, result, readFileSync(copy, "utf8")], [3, ["kept unexpected"], "alguém gravou aqui"]);
+});
+
+/** Restauração num processo real, parada antes da N-ésima chamada de `fn`, enquanto `during` roda aqui. */
+async function pausedRestore(t: TestContext, fn: string, nth: number, args: readonly [string, string], during: () => void | Promise<void>): Promise<string> {
+  const go = path.join(tempDir(t, "agentes-sinal-"), "siga");
+  const url = pathToFileURL(path.join(DEFAULT_REPO_ROOT, "apps/runtime/src/storage/journal.ts")).href;
+  const script = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const m = await import(${JSON.stringify(url)}); const real = fs[${JSON.stringify(fn)}], exists = fs.existsSync; let left = ${nth};
+    fs[${JSON.stringify(fn)}] = (...a) => { if (--left === 0) { fs.writeSync(1, "parado;"); while (!exists(process.argv[3])) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } return real(...a); };
+    syncBuiltinESMExports();
+    try { m.restoreDatabase(process.argv[1], process.argv[2], { replace: true }); fs.writeSync(1, "ok"); } catch (error) { fs.writeSync(1, String(error.message)); }`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, ...args, go], { stdio: ["ignore", "pipe", "inherit"] });
+  let said = "";
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  const paused = new Promise<void>((resolve) => child.stdout.on("data", (chunk: Buffer) => {
+    said += chunk.toString("utf8");
+    if (said.startsWith("parado;")) resolve();
+  }));
+  await Promise.race([paused, closed]);
+  try {
+    assert.equal(said, "parado;", "a restauração chegou ao ponto escolhido");
+    await during();
+  } finally {
+    writeFileSync(go, "");
+    await closed;
+  }
+  return said.slice("parado;".length);
+}
+
+// Pontos: cópia criada; cópia conferida, antes de tirar o banco do lugar; sem banco no lugar.
+for (const [fn, nth, where] of [["chmodSync", 1, "cópia recém-criada"], ["renameSync", 1, "antes da troca"], ["renameSync", 2, "sem banco no lugar"]] as const) {
+  test(`restauração em andamento (${where}): limpeza, runtime, backup e outra restauração são recusados, e ela termina`, async (t) => {
+    const data = secretData(t);
+    const { backup, head } = agedBackup(t, data);
+    const outcome = await pausedRestore(t, fn, nth, [backup, data], async () => {
+      const before = fs.readdirSync(data).sort();
+      const busy = /database-locked-or-unavailable|database-missing/;
+      assert.throws(() => sweepLeftovers(data, { ...later, remove: true }), busy);
+      assert.throws(() => sweepLeftovers(data, { remove: true }), busy);
+      assert.throws(() => backupDatabase(data, path.join(tempDir(t, "agentes-bkp-"), "x.sqlite")), busy);
+      assert.throws(() => restoreDatabase(backup, data, { replace: true }), busy);
+      await assert.rejects(start(data), /database-locked-or-unavailable/);
+      assert.deepEqual(fs.readdirSync(data).sort(), before, "nada foi criado nem apagado");
+    });
+    assert.equal(outcome, "ok");
+    assert.deepEqual([headOf(data), hidden(data)], [head, []]);
+  });
+}
+
+test("restauração morta em qualquer ponto: o runtime abre com os dados ou recusa; nunca com um banco vazio", async (t) => {
+  for (const replace of [true, false]) {
+    for (const [fn, nth] of [["copyFileSync", 1], ["chmodSync", 1], ["fsyncSync", 1], ["renameSync", 1], ["renameSync", 2]] as const) {
+      if (!replace && fn === "renameSync" && nth === 2) continue; // sem banco anterior há uma renomeação só
+      const where = `${replace ? "com" : "sem"} banco anterior, ${fn} ${nth}`;
+      const source = secretData(t);
+      const { backup, head } = agedBackup(t, source);
+      const data = replace ? source : tempDir(t);
+      await killedDuring(fn, nth, "m.restoreDatabase(a[0], a[1], { replace: true })", [backup, data]);
+      if (existsSync(path.join(data, JOURNAL_FILE))) {
+        assert.deepEqual(headOf(data), head, where);
+      } else {
+        await assert.rejects(start(data), /restore-interrupted/, where);
+        assert.equal(existsSync(path.join(data, JOURNAL_FILE)), false, `${where}: nada foi criado`);
+      }
+      restoreDatabase(backup, data, { replace: true });
+      assert.deepEqual(headOf(data), head, `${where}: repetir resolve`);
+      assert.ok(!existsSync(path.join(data, RESTORE_MARKER)), where);
+    }
+  }
+});
+
+test("restauração: cópia removida, trocada ou alterada antes da troca é recusada com o banco atual intacto", (t) => {
+  const attacks: Record<string, (copy: string) => void> = {
+    removida: (copy) => fs.unlinkSync(copy),
+    trocada: (copy) => {
+      fs.renameSync(copy, `${copy}.fora`);
+      fs.copyFileSync(`${copy}.fora`, copy);
+    },
+    alterada: (copy) => fs.appendFileSync(copy, "x"),
+  };
+  for (const [name, attack] of Object.entries(attacks)) {
+    const data = secretData(t);
+    const { backup, head } = agedBackup(t, data);
+    // `now` é lido depois da conferência da cópia e antes da troca.
+    const now = (): Date => {
+      attack(path.join(data, hidden(data).find((entry) => entry.endsWith(".sqlite"))!));
+      return new Date();
+    };
+    assert.throws(() => restoreDatabase(backup, data, { replace: true, now }), refusedWith("restore-copy-changed"), name);
+    assert.deepEqual(headOf(data), head, name);
+    assert.ok(!fs.readdirSync(data).some((entry) => entry.includes(".replaced-") || entry === RESTORE_MARKER), name);
+  }
+});
+
+test("restauração: troca que falha é desfeita; se nem isso der, o runtime recusa iniciar e nada é perdido", async (t) => {
+  const rename = fs.renameSync;
+  const failing = (from: number, to: number) => {
+    let calls = 0;
+    return { renameSync: ((...args: Parameters<typeof fs.renameSync>) => {
+      calls += 1;
+      if (calls >= from && calls <= to) throw Object.assign(new Error("preso"), { code: "EPERM" });
+      rename(...args);
+    }) as never };
+  };
+  const data = secretData(t);
+  const { backup, head } = agedBackup(t, data);
+  withFs(failing(2, 2), () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-failed")));
+  assert.deepEqual([headOf(data), hidden(data)], [head, []], "voltou ao estado anterior, sem cópia sobrando");
+
+  // Conteúdo trocado no último instante: a conferência final reprova e o banco anterior volta.
+  let moves = 0;
+  withFs({ renameSync: ((from: string, to: string) => {
+    rename(from, to);
+    if ((moves += 1) === 2) writeFileSync(to, "não é um banco");
+  }) as never }, () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), JournalError));
+  assert.deepEqual([headOf(data), hidden(data)], [head, []]);
+
+  withFs(failing(2, 9), () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-interrupted")));
+  await assert.rejects(start(data), /restore-interrupted/);
+  // Mesmo sem o marcador e sem a cópia, o banco anterior preservado basta para recusar; 0 byte também não vale.
+  for (const name of hidden(data)) fs.unlinkSync(path.join(data, name));
+  await assert.rejects(start(data), /restore-interrupted/);
+  assert.equal(existsSync(path.join(data, JOURNAL_FILE)), false);
+  writeFileSync(path.join(data, JOURNAL_FILE), "");
+  await assert.rejects(start(data), /restore-interrupted/);
+  fs.unlinkSync(path.join(data, JOURNAL_FILE));
+  assert.deepEqual(verifyDatabase(path.join(data, fs.readdirSync(data).find((name) => name.includes(".replaced-"))!)).head, head, "o anterior continua íntegro");
+  restoreDatabase(backup, data);
+  assert.deepEqual(headOf(data), head);
+});
+
+test("restauração que falha num diretório sem banco: o runtime recusa iniciar até uma restauração terminar", async (t) => {
+  const { backup, head } = agedBackup(t, secretData(t));
+  const broken = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
+  fs.copyFileSync(manifestPathFor(backup), manifestPathFor(broken));
+  writeFileSync(broken, readFileSync(backup).subarray(0, 5000));
+  const data = tempDir(t);
+  assert.throws(() => restoreDatabase(broken, data), refusedWith("backup-checksum-mismatch"));
+  await assert.rejects(start(data), /restore-interrupted/);
+  assert.deepEqual([existsSync(path.join(data, JOURNAL_FILE)), hidden(data)], [false, [RESTORE_MARKER]]);
+  restoreDatabase(backup, data);
+  assert.deepEqual([headOf(data), hidden(data)], [head, []]);
+  // Marcador que sobrou com o banco no lugar: não impede o runtime e a limpeza o tira.
+  writeFileSync(path.join(data, RESTORE_MARKER), "");
+  assert.deepEqual(headOf(data), head);
+  assert.deepEqual(summary(data, { remove: true }), ["removed incomplete"]);
 });

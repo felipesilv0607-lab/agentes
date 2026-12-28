@@ -188,6 +188,57 @@ export function prepareDataDir(dir: string, forbiddenRoot?: string): void {
   if (forbiddenRoot !== undefined && isInsideRoot(dir, forbiddenRoot)) throw new JournalError("data-dir-inside-repository");
 }
 
+/** Trava do diretório de dados. Nunca é apagada: sem o nome, dois processos travariam arquivos diferentes. */
+const LOCK_FILE = "maintenance.lock";
+/** Existe do início da restauração até haver de novo um banco conferido no lugar. */
+export const RESTORE_MARKER = ".restore-pending";
+
+/** Cria um arquivo vazio e só nosso; se já existir, exige que seja um arquivo comum. */
+function ensureEmptyFile(file: string): void {
+  if (assertPlainFileOrAbsent(file)) return;
+  try {
+    closeSync(openSync(file, "wx", 0o600));
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "EEXIST") throw new JournalError("data-dir-unavailable");
+  }
+}
+
+/**
+ * Executa `run` com a trava do diretório de dados. Restauração, backup e limpeza a seguram do começo
+ * ao fim; o runtime, só enquanto abre o banco (depois vale o bloqueio do próprio banco). O bloqueio do
+ * banco não basta: na restauração o arquivo troca de nome e, por um instante, não existe.
+ *
+ * É o mesmo bloqueio de arquivo do SQLite que o journal usa: vale entre processos DESTE código na
+ * mesma máquina, e o sistema o solta se o processo morrer. Não impede outro programa de mexer na pasta.
+ */
+export function withDataDirLock<T>(dataDir: string, forbiddenRoot: string | undefined, run: () => T): T {
+  prepareDataDir(dataDir, forbiddenRoot);
+  const file = path.join(dataDir, LOCK_FILE);
+  ensureEmptyFile(file);
+  let lock: DatabaseSync;
+  try {
+    lock = new DatabaseSync(file, { allowExtension: false, timeout: 0 });
+  } catch {
+    throw new JournalError("database-locked-or-unavailable");
+  }
+  try {
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+    } catch {
+      throw new JournalError("database-locked-or-unavailable");
+    }
+    return run();
+  } finally {
+    lock.close();
+  }
+}
+
+/** Identidade e versão de um arquivo: muda se ele for trocado ou alterado. */
+export function fileVersion(file: string): string {
+  const stats = lstatSync(file, { bigint: true });
+  return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":");
+}
+
 function openDatabase(file: string | URL, readOnly: boolean): DatabaseSync {
   let db: DatabaseSync;
   try {
@@ -302,16 +353,21 @@ export interface OpenJournalOptions {
 
 /** Abre (ou cria) o journal em `<dataDir>/runtime.sqlite`, conferindo esquema, integridade e cadeia. */
 export function openJournal(dataDir: string, options: OpenJournalOptions = {}): Journal {
+  return withDataDirLock(dataDir, options.forbiddenRoot, () => openJournalLocked(dataDir, options));
+}
+
+/** `openJournal` para quem JÁ está dentro de `withDataDirLock`. */
+export function openJournalLocked(dataDir: string, options: OpenJournalOptions = {}): Journal {
   const now = options.now ?? (() => new Date());
-  prepareDataDir(dataDir, options.forbiddenRoot);
   const file = path.join(dataDir, JOURNAL_FILE);
   // Revisão adversarial de 2026-12-23 (achado 1): WAL/SHM sem banco seriam reproduzidos pelo
   // SQLite num banco novo (o WAL não identifica o banco) → recusa.
-  if (!assertPlainFileOrAbsent(file)) {
-    if (existsSync(`${file}-wal`) || existsSync(`${file}-shm`)) throw new JournalError("orphan-wal");
-    // Restauração morta entre as duas renomeações: criar um banco vazio aqui esconderia os dados.
-    // Repetir a restauração resolve (o banco anterior está em `.replaced-*`).
-    if (readdirSync(dataDir).some((name) => name.startsWith(".restore-"))) throw new JournalError("restore-interrupted");
+  const exists = assertPlainFileOrAbsent(file);
+  if (!exists && (existsSync(`${file}-wal`) || existsSync(`${file}-shm`))) throw new JournalError("orphan-wal");
+  // Sem banco (ou com um arquivo de 0 byte) e com qualquer rastro de restauração, criar um banco vazio
+  // esconderia os dados. Repetir a restauração resolve (o banco anterior está em `.replaced-*`).
+  if ((!exists || lstatSync(file).size === 0) && readdirSync(dataDir).some((name) => name.startsWith(".restore-") || name.startsWith(`${JOURNAL_FILE}.replaced-`))) {
+    throw new JournalError("restore-interrupted");
   }
   const db = openDatabase(file, false);
   let head: JournalHead;
@@ -613,17 +669,20 @@ export function backupDatabase(dataDir: string, destFile: string, options: OpenJ
   if (options.forbiddenRoot !== undefined && isInsideRoot(path.dirname(destFile), options.forbiddenRoot)) throw new JournalError("backup-inside-repository");
   // Backup de diretório sem banco não cria um banco vazio.
   if (!assertPlainFileOrAbsent(path.join(dataDir, JOURNAL_FILE))) throw new JournalError("database-missing");
-  const journal = openJournal(dataDir, { now, ...(options.forbiddenRoot === undefined ? {} : { forbiddenRoot: options.forbiddenRoot }) });
-  const head = journal.head();
-  journal.close();
-  // Bloqueio exclusivo do banco do preparo até a limpeza: `sweepLeftovers` depende disso para saber
-  // que uma pasta `.backup-*` não tem dono vivo.
-  const source = openDatabase(path.join(dataDir, JOURNAL_FILE), false);
-  try {
-    return stageAndPublish(source, dataDir, destFile, head, now, options.forbiddenRoot);
-  } finally {
-    source.close();
-  }
+  // A trava vai do preparo à limpeza: `sweepLeftovers` depende disso para saber que uma pasta
+  // `.backup-*` não tem dono vivo, e nenhuma restauração troca o banco no meio.
+  return withDataDirLock(dataDir, options.forbiddenRoot, () => {
+    if (!assertPlainFileOrAbsent(path.join(dataDir, JOURNAL_FILE))) throw new JournalError("database-missing");
+    const journal = openJournalLocked(dataDir, { now });
+    const head = journal.head();
+    journal.close();
+    const source = openDatabase(path.join(dataDir, JOURNAL_FILE), false);
+    try {
+      return stageAndPublish(source, dataDir, destFile, head, now, options.forbiddenRoot);
+    } finally {
+      source.close();
+    }
+  });
 }
 
 function stageAndPublish(source: DatabaseSync, dataDir: string, destFile: string, head: JournalHead, now: () => Date, forbiddenRoot: string | undefined): BackupManifest {
@@ -675,11 +734,14 @@ export interface RestoreResult {
 }
 
 /**
- * Restauração com o runtime PARADO. Confere manifesto, SHA-256, integridade e
- * cabeça da cadeia do backup; copia para um arquivo temporário no diretório de
- * dados, confere a cópia e só então troca por renomeação. Banco existente: só com
- * `replace: true`, e o anterior é PRESERVADO com sufixo `.replaced-<data>` (nunca
- * apagado). Qualquer divergência → nada muda.
+ * Restauração com o runtime PARADO, sob a trava do diretório de dados. Confere manifesto, SHA-256,
+ * integridade e cabeça da cadeia do backup; copia para um arquivo temporário no diretório de dados,
+ * confere a cópia e só então troca por renomeação. Banco existente: só com `replace: true`, e o
+ * anterior é PRESERVADO com sufixo `.replaced-<data>` (nunca apagado).
+ *
+ * Falha antes da troca → o banco atual não é tocado. Falha durante a troca → ela é desfeita. Se não
+ * sobrar banco no lugar (não havia um, a volta falhou ou o processo morreu), `RESTORE_MARKER` fica e o
+ * runtime recusa iniciar: nunca cria um banco vazio por cima de uma restauração que não terminou.
  */
 export function restoreDatabase(backupFile: string, dataDir: string, options: { replace?: boolean; now?: () => Date; forbiddenRoot?: string } = {}): RestoreResult {
   const now = options.now ?? (() => new Date());
@@ -687,42 +749,114 @@ export function restoreDatabase(backupFile: string, dataDir: string, options: { 
   if (!assertPlainFileOrAbsent(backupFile)) throw new JournalError("backup-missing");
   if (manifest.schemaVersion > SCHEMA_VERSION) throw new JournalError("schema-newer-or-unknown");
 
-  prepareDataDir(dataDir, options.forbiddenRoot);
-  const target = path.join(dataDir, JOURNAL_FILE);
-  const exists = assertPlainFileOrAbsent(target);
-  if (exists && options.replace !== true) throw new JournalError("target-exists");
-  // Achado 1 (Alta): WAL/SHM órfãos seriam reproduzidos sobre o banco restaurado.
-  if (!exists && (existsSync(`${target}-wal`) || existsSync(`${target}-shm`))) throw new JournalError("orphan-wal");
-  // Achado 4 (TOCTOU): toda a verificação é feita na CÓPIA que será usada, não no original.
-  const temp = path.join(dataDir, `.restore-${randomBytes(8).toString("hex")}.sqlite`);
-  copyFileSync(backupFile, temp, 1 /* COPYFILE_EXCL */);
+  return withDataDirLock(dataDir, options.forbiddenRoot, () => {
+    const target = path.join(dataDir, JOURNAL_FILE);
+    const exists = assertPlainFileOrAbsent(target);
+    if (exists && options.replace !== true) throw new JournalError("target-exists");
+    // Achado 1 (Alta): WAL/SHM órfãos seriam reproduzidos sobre o banco restaurado.
+    if (!exists && (existsSync(`${target}-wal`) || existsSync(`${target}-shm`))) throw new JournalError("orphan-wal");
+
+    const marker = path.join(dataDir, RESTORE_MARKER);
+    ensureEmptyFile(marker);
+    const state = { databaseInPlace: exists };
+    try {
+      const temp = copyVerified(backupFile, dataDir, manifest);
+      const preserved = exists ? `${target}.replaced-${now().toISOString().replace(/[:.]/g, "-")}` : null;
+      swapIn(temp, target, preserved, manifest, state);
+      return Object.freeze({ manifest, preserved });
+    } finally {
+      // Se não sair, não faz mal: com um banco no lugar o runtime abre, e a limpeza o remove depois.
+      if (state.databaseInPlace) rmSync(marker, { force: true });
+    }
+  });
+}
+
+interface VerifiedCopy {
+  readonly file: string;
+  /** `fileVersion` de antes da conferência: igual na hora da troca, é o conteúdo conferido. */
+  readonly version: string;
+}
+
+/** Apaga a cópia só se o nome ainda for o arquivo que criamos. */
+function discardCopy(copy: VerifiedCopy): void {
+  let current: string;
   try {
-    // A cópia herda o modo do backup; um backup antigo (0644) não pode virar um banco legível por outros.
-    chmodSync(temp, 0o600);
-    const copied = readFileSync(temp);
+    current = fileVersion(copy.file);
+  } catch {
+    return; // já não existe
+  }
+  const identity = (version: string): string => version.split(":", 2).join(":");
+  if (identity(current) === identity(copy.version)) unlinkSync(copy.file);
+}
+
+/** Achado 4 (TOCTOU): toda a verificação é feita na CÓPIA que será usada, não no original. */
+function copyVerified(backupFile: string, dataDir: string, manifest: BackupManifest): VerifiedCopy {
+  const file = path.join(dataDir, `.restore-${randomBytes(8).toString("hex")}.sqlite`);
+  copyFileSync(backupFile, file, 1 /* COPYFILE_EXCL */);
+  // A cópia herda o modo do backup; um backup antigo (0644) não pode virar um banco legível por outros.
+  chmodSync(file, 0o600);
+  // No disco antes da troca: uma queda de energia não pode deixar no lugar um banco de 0 byte.
+  const fd = openSync(file, "r+");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  const copy: VerifiedCopy = { file, version: fileVersion(file) };
+  try {
+    const copied = readFileSync(file);
     if (copied.length !== manifest.bytes || sha256(copied) !== manifest.sha256) throw new JournalError("backup-checksum-mismatch");
-    const verified = verifyDatabase(temp);
+    const verified = verifyDatabase(file);
     if (verified.head.seq !== manifest.headSeq || verified.head.hash !== manifest.headHash) throw new JournalError("backup-head-mismatch");
   } catch (error) {
-    unlinkSync(temp);
+    discardCopy(copy);
     throw error;
   }
-  let preserved: string | null = null;
-  if (exists) {
+  return copy;
+}
+
+/** Põe a cópia conferida no lugar do banco. Qualquer falha desfaz as renomeações já feitas. */
+function swapIn(copy: VerifiedCopy, target: string, preserved: string | null, manifest: BackupManifest, state: { databaseInPlace: boolean }): void {
+  const moved: Array<readonly [string, string]> = [];
+  const move = (from: string, to: string): void => {
+    // No POSIX a renomeação sobrescreve em silêncio.
+    if (existsSync(to)) throw new JournalError("restore-destination-exists");
+    renameSync(from, to);
+    moved.push([from, to]);
+  };
+  const before = state.databaseInPlace;
+  try {
     // Conferir que o banco atual não está em uso (bloqueio exclusivo) antes de mexer nele.
+    if (preserved !== null) openDatabase(target, false).close();
+    let unchanged = false;
     try {
-      openDatabase(target, false).close();
-    } catch (error) {
-      unlinkSync(temp);
-      throw error;
+      unchanged = fileVersion(copy.file) === copy.version;
+    } catch {
+      // sumiu
     }
-    preserved = `${target}.replaced-${now().toISOString().replace(/[:.]/g, "-")}`;
-    renameSync(target, preserved);
-    for (const suffix of ["-wal", "-shm"]) if (existsSync(`${target}${suffix}`)) renameSync(`${target}${suffix}`, `${preserved}${suffix}`);
+    if (!unchanged) throw new JournalError("restore-copy-changed");
+    state.databaseInPlace = false;
+    if (preserved !== null) {
+      move(target, preserved);
+      for (const suffix of ["-wal", "-shm"]) if (existsSync(`${target}${suffix}`)) move(`${target}${suffix}`, `${preserved}${suffix}`);
+    }
+    move(copy.file, target);
+    // Conferência final: o banco que o runtime vai abrir tem a cabeça do manifesto.
+    const reopened = verifyDatabase(target);
+    if (reopened.head.seq !== manifest.headSeq || reopened.head.hash !== manifest.headHash) throw new JournalError("restored-head-mismatch");
+    state.databaseInPlace = true;
+  } catch (error) {
+    try {
+      for (const [from, to] of moved.reverse()) {
+        if (existsSync(from)) throw new JournalError("restore-destination-exists");
+        renameSync(to, from);
+      }
+    } catch {
+      // O marcador fica: o runtime recusa iniciar. O banco anterior está em `.replaced-*`.
+      throw new JournalError("restore-interrupted", { cause: error });
+    }
+    state.databaseInPlace = before;
+    discardCopy(copy);
+    throw error instanceof JournalError ? error : new JournalError("restore-failed", { cause: error });
   }
-  renameSync(temp, target);
-  // Conferência final: o banco que o runtime vai abrir tem a cabeça do manifesto.
-  const reopened = verifyDatabase(target);
-  if (reopened.head.seq !== manifest.headSeq || reopened.head.hash !== manifest.headHash) throw new JournalError("restored-head-mismatch");
-  return Object.freeze({ manifest, preserved });
 }
