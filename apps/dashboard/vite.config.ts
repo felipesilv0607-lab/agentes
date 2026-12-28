@@ -65,8 +65,8 @@ function runtimeTarget(raw: string | undefined): string {
  * Proxy do modo `runtime` (fonte LOCAL) (somente `vite` em desenvolvimento, escutando em
  * 127.0.0.1). O token do runtime é lido de `AGENTES_RUNTIME_TOKEN` (SEM prefixo
  * VITE_, portanto nunca exposto ao código do navegador) e injetado aqui, no
- * lado do servidor. O navegador nunca vê o token. O runtime continua
- * recusando qualquer método além de GET (e OPTIONS de preflight).
+ * lado do servidor. O navegador nunca vê o token. Escritas (POST) só passam nas
+ * rotas de chat da lista fechada de `proxyGuard.ts`, com o chat ligado.
  */
 function localRuntimeProxy(): Record<string, ProxyOptions> {
   const token = process.env.AGENTES_RUNTIME_TOKEN;
