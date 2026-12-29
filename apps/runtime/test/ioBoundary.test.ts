@@ -88,7 +88,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   "apps/runtime/src/storage/journal.ts": {
     "node:crypto": ["createHash", "randomBytes"],
     "node:fs": [
-      "chmodSync", "closeSync", "copyFileSync", "existsSync", "fstatSync", "fsyncSync", "ftruncateSync", "lstatSync", "mkdirSync", "mkdtempSync",
+      "chmodSync", "closeSync", "existsSync", "fstatSync", "fsyncSync", "ftruncateSync", "lstatSync", "mkdirSync", "mkdtempSync",
       "openSync", "readdirSync", "readFileSync", "readSync", "realpathSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "writeFileSync",
     ],
     "node:path": ["default:path"],

@@ -24,7 +24,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -136,8 +136,10 @@ export function assertPlainFileOrAbsent(file: string): boolean {
   let stats;
   try {
     stats = lstatSync(file);
-  } catch {
-    return false;
+  } catch (error) {
+    // Só "não existe" é ausência: um erro de permissão ou de disco não pode virar banco novo.
+    if ((error as { code?: unknown }).code === "ENOENT") return false;
+    throw new JournalError("file-unavailable", { cause: error });
   }
   if (stats.isSymbolicLink() || !stats.isFile()) throw new JournalError("not-a-regular-file");
   if (stats.nlink !== 1) throw new JournalError("hardlinked-file");
@@ -190,7 +192,7 @@ export function prepareDataDir(dir: string, forbiddenRoot?: string): void {
 
 /** Trava do diretório de dados. Nunca é apagada: sem o nome, dois processos travariam arquivos diferentes. */
 const LOCK_FILE = "maintenance.lock";
-/** Existe do início da restauração até haver de novo um banco conferido no lugar. */
+/** Existe do início da restauração até haver de novo um banco conferido no lugar (ver `RestoreMarker`). */
 export const RESTORE_MARKER = ".restore-pending";
 
 /** Cria um arquivo vazio e só nosso; se já existir, exige que seja um arquivo comum. */
@@ -218,19 +220,30 @@ export function withDataDirLock<T>(dataDir: string, forbiddenRoot: string | unde
   let lock: DatabaseSync;
   try {
     lock = new DatabaseSync(file, { allowExtension: false, timeout: 0 });
-  } catch {
-    throw new JournalError("database-locked-or-unavailable");
+  } catch (error) {
+    throw new JournalError("lock-file-unavailable", { cause: error });
   }
   try {
     try {
       lock.exec("BEGIN EXCLUSIVE");
-    } catch {
-      throw new JournalError("database-locked-or-unavailable");
+    } catch (error) {
+      // Trava ocupada, trava corrompida e trava inacessível pedem ações diferentes de quem opera.
+      const code = sqliteFailure(error);
+      throw new JournalError(code === "database-corrupt" ? "lock-file-corrupt" : code === "database-unavailable" ? "lock-file-unavailable" : code, { cause: error });
     }
     return run();
   } finally {
     lock.close();
   }
+}
+
+/** Código próprio para cada família de erro do SQLite: "em uso" só quando ele diz que está em uso. */
+function sqliteFailure(error: unknown): "database-locked-or-unavailable" | "database-corrupt" | "database-unavailable" {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  const primary = typeof code === "number" ? code & 0xff : 0;
+  if (primary === 5 || primary === 6) return "database-locked-or-unavailable"; // BUSY, LOCKED
+  if (primary === 11 || primary === 26) return "database-corrupt"; // CORRUPT, NOTADB
+  return "database-unavailable";
 }
 
 /** Identidade e versão de um arquivo: muda se ele for trocado ou alterado. */
@@ -253,9 +266,9 @@ function openDatabase(file: string | URL, readOnly: boolean): DatabaseSync {
       db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       db.exec("BEGIN IMMEDIATE; COMMIT;");
     }
-  } catch {
+  } catch (error) {
     db.close();
-    throw new JournalError("database-locked-or-unavailable");
+    throw new JournalError(sqliteFailure(error), { cause: error });
   }
   return db;
 }
@@ -360,14 +373,15 @@ export function openJournal(dataDir: string, options: OpenJournalOptions = {}): 
 export function openJournalLocked(dataDir: string, options: OpenJournalOptions = {}): Journal {
   const now = options.now ?? (() => new Date());
   const file = path.join(dataDir, JOURNAL_FILE);
-  // Revisão adversarial de 2026-12-23 (achado 1): WAL/SHM sem banco seriam reproduzidos pelo
-  // SQLite num banco novo (o WAL não identifica o banco) → recusa.
-  const exists = assertPlainFileOrAbsent(file);
-  if (!exists && (existsSync(`${file}-wal`) || existsSync(`${file}-shm`))) throw new JournalError("orphan-wal");
-  // Sem banco (ou com um arquivo de 0 byte) e com qualquer rastro de restauração, criar um banco vazio
-  // esconderia os dados. Repetir a restauração resolve (o banco anterior está em `.replaced-*`).
-  if ((!exists || lstatSync(file).size === 0) && readdirSync(dataDir).some((name) => name.startsWith(".restore-") || name.startsWith(`${JOURNAL_FILE}.replaced-`))) {
-    throw new JournalError("restore-interrupted");
+  const present = assertPlainFileOrAbsent(file) && lstatSync(file).size > 0;
+  if (present) settlePendingRestore(dataDir, file);
+  else {
+    // Revisão adversarial de 2026-12-23 (achado 1): WAL/SHM sem banco seriam reproduzidos pelo SQLite
+    // num banco novo (o WAL não identifica o banco) → recusa. Com um banco de 0 byte, ele APAGA o WAL.
+    assertNoOrphans(file);
+    // Sem banco (ou com um arquivo de 0 byte) e com qualquer rastro de restauração, criar um banco vazio
+    // esconderia os dados. Repetir a restauração resolve (o banco anterior está em `.replaced-*`).
+    if (restoreTraces(dataDir).length > 0) throw new JournalError("restore-interrupted");
   }
   const db = openDatabase(file, false);
   let head: JournalHead;
@@ -376,9 +390,12 @@ export function openJournalLocked(dataDir: string, options: OpenJournalOptions =
     checkIntegrity(db);
     migrate(db, false, now);
     ({ ops, head } = readChain(db));
+    // PD-20: banco sem nenhuma linha ao lado de rastros de restauração é o que uma versão antiga do
+    // código cria quando inicia no meio da troca. Os dados estão nos rastros, não aqui.
+    if (head.seq === 0 && restoreTraces(dataDir).length > 0) throw new JournalError("restore-interrupted");
   } catch (error) {
     db.close();
-    throw error instanceof JournalError ? error : new JournalError("open-failed");
+    throw error instanceof JournalError ? error : new JournalError("open-failed", { cause: error });
   }
   const insert = db.prepare("INSERT INTO journal (seq, recorded_at, payload, prev_hash, hash) VALUES (?, ?, ?, ?, ?)");
   let closed = false;
@@ -727,21 +744,210 @@ function readManifest(backupFile: string): BackupManifest {
   return parsed as unknown as BackupManifest;
 }
 
+/** O conteúdo exato de um arquivo de banco parado e sem WAL pendente. */
+interface ContentId {
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+export const MARKER_FORMAT = "agentes-runtime-restore";
+/** A versão 1 era um arquivo vazio (`a3653f5`): não dizia que banco esperar. */
+export const MARKER_VERSION = 2;
+const MARKER_MAX_BYTES = 8192;
+
+/**
+ * Conteúdo de `RESTORE_MARKER` (PD-20). Diz, antes de qualquer arquivo mudar, quais são os DOIS únicos
+ * bancos que podem estar no lugar enquanto a restauração não terminou: o restaurado ou o anterior.
+ *
+ * O banco é identificado pelo SHA-256 dos bytes, não por inode: o inode é reaproveitado, muda quando a
+ * pasta é copiada e não diz nada sobre o conteúdo. A comparação é exata porque nenhum banco é aberto
+ * para escrita por este código enquanto o marcador existe. O andamento da operação não é gravado:
+ * poderia ficar atrasado em relação ao disco. Ele é deduzido do conteúdo que está no lugar.
+ */
+export interface RestoreMarker {
+  readonly format: typeof MARKER_FORMAT;
+  readonly version: typeof MARKER_VERSION;
+  /** Identifica a operação e dá nome à cópia: `.restore-<operation>.sqlite`. */
+  readonly operation: string;
+  readonly startedAt: string;
+  readonly target: typeof JOURNAL_FILE;
+  readonly expected: ContentId & JournalHead;
+  /** Banco que estava no lugar. `trusted: false` = já não se sabia de onde ele vinha: nunca é aceito. */
+  readonly previous: (ContentId & { readonly trusted: boolean; readonly preservedAs: string }) | null;
+}
+
+const isContentId = (value: Record<string, unknown>): boolean => typeof value.sha256 === "string" && HEX64.test(value.sha256) && Number.isSafeInteger(value.bytes) && (value.bytes as number) > 0;
+
+/** Marcador ausente → `null`. Presente e não entendido → erro com o motivo; nunca é tratado como ausente. */
+export function readRestoreMarker(dataDir: string): RestoreMarker | null {
+  const file = path.join(dataDir, RESTORE_MARKER);
+  if (!assertPlainFileOrAbsent(file)) return null;
+  const size = lstatSync(file).size;
+  if (size === 0) throw new JournalError("restore-marker-legacy");
+  let value: unknown;
+  try {
+    value = size > MARKER_MAX_BYTES ? null : JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new JournalError("restore-marker-invalid", { cause: error });
+  }
+  if (!isObject(value) || value.format !== MARKER_FORMAT) throw new JournalError("restore-marker-invalid");
+  if (value.version !== MARKER_VERSION) throw new JournalError("restore-marker-unsupported");
+  const { expected, previous } = value;
+  const valid = hasExactKeys(value, ["format", "version", "operation", "startedAt", "target", "expected", "previous"])
+    && typeof value.operation === "string" && /^[0-9a-f]{16}$/.test(value.operation) && typeof value.startedAt === "string" && value.target === JOURNAL_FILE
+    && isObject(expected) && hasExactKeys(expected, ["sha256", "bytes", "seq", "hash"]) && isContentId(expected)
+    && Number.isSafeInteger(expected.seq) && (expected.seq as number) >= 0 && typeof expected.hash === "string" && HEX64.test(expected.hash)
+    && (previous === null || (isObject(previous) && hasExactKeys(previous, ["sha256", "bytes", "trusted", "preservedAs"]) && isContentId(previous)
+      && typeof previous.trusted === "boolean" && typeof previous.preservedAs === "string"));
+  if (!valid) throw new JournalError("restore-marker-invalid");
+  return value as unknown as RestoreMarker;
+}
+
+/** Arquivos que o SQLite põe ao lado do banco e reproduziria sobre QUALQUER banco com aquele nome. */
+const SIDECARS = ["-wal", "-shm", "-journal"] as const;
+const sidecarsWithData = (file: string, suffixes: readonly string[] = SIDECARS): boolean =>
+  suffixes.some((suffix) => assertPlainFileOrAbsent(`${file}${suffix}`) && lstatSync(`${file}${suffix}`).size > 0);
+
+function assertNoOrphans(file: string): void {
+  if (sidecarsWithData(file)) throw new JournalError("orphan-wal");
+}
+
+/** Tudo o que uma restauração, terminada ou não, deixa no diretório de dados. */
+const restoreTraces = (dataDir: string): string[] => readdirSync(dataDir).filter((name) => name.startsWith(".restore-") || name.startsWith(`${JOURNAL_FILE}.replaced-`));
+
+function contentOf(file: string): ContentId {
+  const data = readFileSync(file);
+  return { sha256: sha256(data), bytes: data.length };
+}
+const sameContent = (a: ContentId, b: ContentId): boolean => a.sha256 === b.sha256 && a.bytes === b.bytes;
+
+/** Qual dos bancos do marcador está no lugar? `unknown` = nenhum deles, ou há dados pendentes ao lado. */
+function databaseInPlace(marker: RestoreMarker, file: string): "restored" | "previous" | "unknown" {
+  // Sem WAL pendente os bytes do arquivo são o banco inteiro; com ele, o arquivo não conta tudo.
+  if (sidecarsWithData(file, ["-wal", "-journal"])) return "unknown";
+  const current = contentOf(file);
+  if (sameContent(current, marker.expected)) return "restored";
+  return marker.previous?.trusted === true && sameContent(current, marker.previous) ? "previous" : "unknown";
+}
+
+/**
+ * Há um banco no lugar. Se há também um marcador, a última restauração não terminou: só segue com a
+ * prova de que o banco é o restaurado ou o anterior intacto. Só então o marcador sai, e antes de o
+ * banco ser aberto para escrita. Sem a prova, nada é tocado e o marcador fica.
+ */
+function settlePendingRestore(dataDir: string, file: string): void {
+  const marker = readRestoreMarker(dataDir);
+  if (marker === null) return;
+  const state = databaseInPlace(marker, file);
+  if (state === "unknown") throw new JournalError("restore-database-unknown");
+  const { head } = verifyDatabase(file, { immutable: true });
+  if (state === "restored" && (head.seq !== marker.expected.seq || head.hash !== marker.expected.hash)) throw new JournalError("restore-database-unknown");
+  // O anterior estava vazio e a restauração não aconteceu: os dados estão no backup, não aqui.
+  if (state === "previous" && head.seq === 0) throw new JournalError("restore-interrupted");
+  if (!removeRestoreMarker(dataDir)) throw new JournalError("restore-marker-stuck");
+}
+
+/** `false` se o sistema não deixou apagar. */
+function removeRestoreMarker(dataDir: string): boolean {
+  try {
+    rmSync(path.join(dataDir, RESTORE_MARKER), { force: true });
+  } catch {
+    return false;
+  }
+  try {
+    syncDirectory(dataDir);
+  } catch {
+    // Já saiu. Se uma queda de energia o trouxer de volta, a próxima abertura confere o banco de novo.
+  }
+  return true;
+}
+
+/** Pede ao sistema para gravar os nomes da pasta. O Windows não oferece isso para diretórios. */
+function syncDirectory(dir: string): void {
+  if (process.platform === "win32") return;
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Cria um arquivo novo (0600 desde o primeiro byte), grava e confere. Falhou → não sobra nada. */
+function writeNewFile(file: string, data: Buffer, failure: string): void {
+  let reserved: ReservedFile | null = null;
+  try {
+    reserved = reserveFile(file);
+    fillReserved(reserved, data);
+  } catch (error) {
+    if (reserved !== null) {
+      try {
+        discardReserved(reserved);
+      } catch {
+        throw new JournalError("restore-cleanup-failed", { cause: error });
+      }
+    }
+    throw new JournalError(failure, { cause: error });
+  }
+  closeSync(reserved.fd);
+}
+
+/**
+ * Põe o marcador no lugar de uma vez (rascunho + renomeação): ou o anterior, ou o novo inteiro. Um
+ * marcador que não entendemos é copiado para `.restore-unknown-<operation>` antes: nunca some.
+ */
+function writeRestoreMarker(dataDir: string, marker: RestoreMarker, archiveCurrent: boolean): void {
+  const file = path.join(dataDir, RESTORE_MARKER);
+  if (archiveCurrent) writeNewFile(path.join(dataDir, `.restore-unknown-${marker.operation}`), readFileSync(file), "restore-marker-unavailable");
+  const draft = path.join(dataDir, `.restore-${marker.operation}.marker`);
+  writeNewFile(draft, Buffer.from(`${JSON.stringify(marker, null, 2)}\n`, "utf8"), "restore-marker-unavailable");
+  try {
+    renameSync(draft, file);
+    syncDirectory(dataDir);
+  } catch (error) {
+    rmSync(draft, { force: true });
+    throw new JournalError("restore-marker-unavailable", { cause: error });
+  }
+}
+
+/** Banco atual parado, consolidado num arquivo só. */
+interface StoredDatabase extends ContentId {
+  readonly version: string;
+}
+
+/** Confere que o banco atual não está em uso, consolida o WAL nele e registra o conteúdo exato. */
+function consolidate(file: string): StoredDatabase {
+  if (lstatSync(file).size === 0) assertNoOrphans(file);
+  openDatabase(file, false).close();
+  if (sidecarsWithData(file, ["-wal", "-journal"])) throw new JournalError("current-wal-not-consolidated");
+  clearSpentSidecars(file);
+  const version = fileVersion(file);
+  return { ...contentOf(file), version };
+}
+
+/** Apaga o que não tem dado: `-wal` e `-journal` vazios e o `-shm`, um índice que o SQLite refaz. */
+function clearSpentSidecars(file: string): void {
+  if (sidecarsWithData(file, ["-wal", "-journal"])) throw new JournalError("orphan-wal");
+  for (const suffix of SIDECARS) rmSync(`${file}${suffix}`, { force: true });
+}
+
 export interface RestoreResult {
   readonly manifest: BackupManifest;
   /** Banco anterior preservado (renomeado), quando havia um e `replace` foi pedido. */
   readonly preserved: string | null;
+  /** `false`: a restauração terminou, mas o marcador não pôde sair; o runtime tenta de novo ao abrir. */
+  readonly markerRemoved: boolean;
 }
 
 /**
  * Restauração com o runtime PARADO, sob a trava do diretório de dados. Confere manifesto, SHA-256,
- * integridade e cabeça da cadeia do backup; copia para um arquivo temporário no diretório de dados,
- * confere a cópia e só então troca por renomeação. Banco existente: só com `replace: true`, e o
- * anterior é PRESERVADO com sufixo `.replaced-<data>` (nunca apagado).
+ * integridade e cabeça da cadeia do backup; grava uma cópia no diretório de dados, confere a cópia e só
+ * então troca por renomeação. Banco existente: só com `replace: true`, e o anterior é PRESERVADO com
+ * sufixo `.replaced-<data>` (nunca apagado).
  *
  * Falha antes da troca → o banco atual não é tocado. Falha durante a troca → ela é desfeita. Se não
- * sobrar banco no lugar (não havia um, a volta falhou ou o processo morreu), `RESTORE_MARKER` fica e o
- * runtime recusa iniciar: nunca cria um banco vazio por cima de uma restauração que não terminou.
+ * sobrar no lugar um banco conhecido, `RESTORE_MARKER` fica e o runtime recusa iniciar: ele só aceita
+ * o banco restaurado ou o anterior, pelo conteúdo (`settlePendingRestore`).
  */
 export function restoreDatabase(backupFile: string, dataDir: string, options: { replace?: boolean; now?: () => Date; forbiddenRoot?: string } = {}): RestoreResult {
   const now = options.now ?? (() => new Date());
@@ -754,21 +960,47 @@ export function restoreDatabase(backupFile: string, dataDir: string, options: { 
     const exists = assertPlainFileOrAbsent(target);
     if (exists && options.replace !== true) throw new JournalError("target-exists");
     // Achado 1 (Alta): WAL/SHM órfãos seriam reproduzidos sobre o banco restaurado.
-    if (!exists && (existsSync(`${target}-wal`) || existsSync(`${target}-shm`))) throw new JournalError("orphan-wal");
+    if (!exists) assertNoOrphans(target);
+    // Um banco vazio ao lado de rastros nunca abre (`openJournalLocked`): recusa antes de mexer.
+    if (manifest.headSeq === 0 && (exists || restoreTraces(dataDir).length > 0)) throw new JournalError("backup-empty");
 
-    const marker = path.join(dataDir, RESTORE_MARKER);
-    ensureEmptyFile(marker);
-    const state = { databaseInPlace: exists };
+    const pending = inspectPending(dataDir, exists ? target : null);
+    const operation = randomBytes(8).toString("hex");
+    const startedAt = now().toISOString();
+    const previous = exists ? consolidate(target) : null;
+    const preserved = exists ? `${target}.replaced-${startedAt.replace(/[:.]/g, "-")}` : null;
+    writeRestoreMarker(dataDir, {
+      format: MARKER_FORMAT,
+      version: MARKER_VERSION,
+      operation,
+      startedAt,
+      target: JOURNAL_FILE,
+      expected: { sha256: manifest.sha256, bytes: manifest.bytes, seq: manifest.headSeq, hash: manifest.headHash },
+      previous: previous === null || preserved === null ? null : { sha256: previous.sha256, bytes: previous.bytes, trusted: pending.trusted, preservedAs: path.basename(preserved) },
+    }, pending.unreadable);
+    const state = { previousInPlace: exists };
     try {
-      const temp = copyVerified(backupFile, dataDir, manifest);
-      const preserved = exists ? `${target}.replaced-${now().toISOString().replace(/[:.]/g, "-")}` : null;
-      swapIn(temp, target, preserved, manifest, state);
-      return Object.freeze({ manifest, preserved });
-    } finally {
-      // Se não sair, não faz mal: com um banco no lugar o runtime abre, e a limpeza o remove depois.
-      if (state.databaseInPlace) rmSync(marker, { force: true });
+      const copy = copyVerified(backupFile, path.join(dataDir, `.restore-${operation}.sqlite`), manifest);
+      swapIn(copy, target, previous, preserved, manifest, state);
+    } catch (error) {
+      // Voltou tudo ao que era: o marcador sai, a não ser que já não se soubesse que banco era aquele.
+      // Se não sair, a próxima abertura confere o banco anterior pelo conteúdo e tenta de novo.
+      if (state.previousInPlace && pending.trusted) removeRestoreMarker(dataDir);
+      throw error;
     }
+    return Object.freeze({ manifest, preserved, markerRemoved: removeRestoreMarker(dataDir) });
   });
+}
+
+/** Restauração anterior sem fim: o banco no lugar é um dos que ela previa? Olhado ANTES de tocar nele. */
+function inspectPending(dataDir: string, target: string | null): { trusted: boolean; unreadable: boolean } {
+  try {
+    const marker = readRestoreMarker(dataDir);
+    return { trusted: marker === null || (target !== null && databaseInPlace(marker, target) !== "unknown"), unreadable: false };
+  } catch (error) {
+    if (error instanceof JournalError && error.code.startsWith("restore-marker-")) return { trusted: false, unreadable: true };
+    throw error;
+  }
 }
 
 interface VerifiedCopy {
@@ -777,7 +1009,7 @@ interface VerifiedCopy {
   readonly version: string;
 }
 
-/** Apaga a cópia só se o nome ainda for o arquivo que criamos. */
+/** Apaga a cópia só se ainda for o arquivo que criamos, com o conteúdo que gravamos. */
 function discardCopy(copy: VerifiedCopy): void {
   let current: string;
   try {
@@ -785,28 +1017,25 @@ function discardCopy(copy: VerifiedCopy): void {
   } catch {
     return; // já não existe
   }
-  const identity = (version: string): string => version.split(":", 2).join(":");
-  if (identity(current) === identity(copy.version)) unlinkSync(copy.file);
+  // Sem a data dos metadados: a renomeação a muda no Linux. Alterada por outro → fica para uma pessoa.
+  const written = (version: string): string => version.split(":", 4).join(":");
+  if (written(current) === written(copy.version)) unlinkSync(copy.file);
 }
 
 /** Achado 4 (TOCTOU): toda a verificação é feita na CÓPIA que será usada, não no original. */
-function copyVerified(backupFile: string, dataDir: string, manifest: BackupManifest): VerifiedCopy {
-  const file = path.join(dataDir, `.restore-${randomBytes(8).toString("hex")}.sqlite`);
-  copyFileSync(backupFile, file, 1 /* COPYFILE_EXCL */);
-  // A cópia herda o modo do backup; um backup antigo (0644) não pode virar um banco legível por outros.
-  chmodSync(file, 0o600);
-  // No disco antes da troca: uma queda de energia não pode deixar no lugar um banco de 0 byte.
-  const fd = openSync(file, "r+");
+function copyVerified(backupFile: string, file: string, manifest: BackupManifest): VerifiedCopy {
+  let data: Buffer;
   try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    data = readFileSync(backupFile);
+  } catch (error) {
+    throw new JournalError("backup-unreadable", { cause: error });
   }
+  if (data.length !== manifest.bytes || sha256(data) !== manifest.sha256) throw new JournalError("backup-checksum-mismatch");
+  // Gravada e sincronizada antes da troca: uma queda de energia não pode deixar no lugar um banco de 0 byte.
+  writeNewFile(file, data, "restore-copy-failed");
   const copy: VerifiedCopy = { file, version: fileVersion(file) };
   try {
-    const copied = readFileSync(file);
-    if (copied.length !== manifest.bytes || sha256(copied) !== manifest.sha256) throw new JournalError("backup-checksum-mismatch");
-    const verified = verifyDatabase(file);
+    const verified = verifyDatabase(file, { immutable: true });
     if (verified.head.seq !== manifest.headSeq || verified.head.hash !== manifest.headHash) throw new JournalError("backup-head-mismatch");
   } catch (error) {
     discardCopy(copy);
@@ -816,7 +1045,7 @@ function copyVerified(backupFile: string, dataDir: string, manifest: BackupManif
 }
 
 /** Põe a cópia conferida no lugar do banco. Qualquer falha desfaz as renomeações já feitas. */
-function swapIn(copy: VerifiedCopy, target: string, preserved: string | null, manifest: BackupManifest, state: { databaseInPlace: boolean }): void {
+function swapIn(copy: VerifiedCopy, target: string, previous: StoredDatabase | null, preserved: string | null, manifest: BackupManifest, state: { previousInPlace: boolean }): void {
   const moved: Array<readonly [string, string]> = [];
   const move = (from: string, to: string): void => {
     // No POSIX a renomeação sobrescreve em silêncio.
@@ -824,10 +1053,21 @@ function swapIn(copy: VerifiedCopy, target: string, preserved: string | null, ma
     renameSync(from, to);
     moved.push([from, to]);
   };
-  const before = state.databaseInPlace;
+  const before = state.previousInPlace;
+  let inUse: DatabaseSync | null = null;
+  const release = (): void => {
+    inUse?.close();
+    inUse = null;
+  };
   try {
-    // Conferir que o banco atual não está em uso (bloqueio exclusivo) antes de mexer nele.
-    if (preserved !== null) openDatabase(target, false).close();
+    if (previous !== null && preserved !== null) {
+      // Uma versão antiga do runtime não conhece a trava do diretório. No POSIX dá para renomear um banco
+      // aberto, e ela gravaria no arquivo preservado: o bloqueio do banco fica conosco até ele sair do
+      // lugar. No Windows, o sistema não renomeia arquivo aberto, nem por nós: a troca falha e é desfeita.
+      inUse = openDatabase(target, false);
+      if (process.platform === "win32") release();
+      if (fileVersion(target) !== previous.version) throw new JournalError("current-database-changed");
+    }
     let unchanged = false;
     try {
       unchanged = fileVersion(copy.file) === copy.version;
@@ -835,27 +1075,35 @@ function swapIn(copy: VerifiedCopy, target: string, preserved: string | null, ma
       // sumiu
     }
     if (!unchanged) throw new JournalError("restore-copy-changed");
-    state.databaseInPlace = false;
+    state.previousInPlace = false;
     if (preserved !== null) {
       move(target, preserved);
-      for (const suffix of ["-wal", "-shm"]) if (existsSync(`${target}${suffix}`)) move(`${target}${suffix}`, `${preserved}${suffix}`);
+      release();
     }
+    // Alguém criou um banco aqui no intervalo? Então o que estiver ao lado é dele.
+    if (existsSync(target)) throw new JournalError("restore-destination-exists");
+    clearSpentSidecars(target);
     move(copy.file, target);
-    // Conferência final: o banco que o runtime vai abrir tem a cabeça do manifesto.
-    const reopened = verifyDatabase(target);
+    syncDirectory(path.dirname(target));
+    // Conferência final: o banco que o runtime vai abrir é, byte a byte, o do manifesto.
+    if (!sameContent(contentOf(target), manifest)) throw new JournalError("restored-content-mismatch");
+    const reopened = verifyDatabase(target, { immutable: true });
     if (reopened.head.seq !== manifest.headSeq || reopened.head.hash !== manifest.headHash) throw new JournalError("restored-head-mismatch");
-    state.databaseInPlace = true;
   } catch (error) {
     try {
+      release();
       for (const [from, to] of moved.reverse()) {
-        if (existsSync(from)) throw new JournalError("restore-destination-exists");
+        // Um `-wal` ao lado do banco novo é de quem o abriu: seria reproduzido sobre o anterior.
+        const foreign = existsSync(target) ? SIDECARS.some((suffix) => existsSync(`${target}${suffix}`)) : sidecarsWithData(target);
+        if (foreign || existsSync(from)) throw new JournalError("restore-destination-exists");
         renameSync(to, from);
       }
+      syncDirectory(path.dirname(target));
     } catch {
       // O marcador fica: o runtime recusa iniciar. O banco anterior está em `.replaced-*`.
       throw new JournalError("restore-interrupted", { cause: error });
     }
-    state.databaseInPlace = before;
+    state.previousInPlace = before;
     discardCopy(copy);
     throw error instanceof JournalError ? error : new JournalError("restore-failed", { cause: error });
   }
