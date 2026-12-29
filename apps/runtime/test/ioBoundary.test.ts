@@ -88,7 +88,7 @@ const ALLOWED_NODE_IMPORTS: Readonly<Record<string, Readonly<Record<string, read
   "apps/runtime/src/storage/journal.ts": {
     "node:crypto": ["createHash", "randomBytes"],
     "node:fs": [
-      "chmodSync", "closeSync", "existsSync", "fstatSync", "fsyncSync", "ftruncateSync", "lstatSync", "mkdirSync", "mkdtempSync",
+      "chmodSync", "closeSync", "constants", "existsSync", "fstatSync", "fsyncSync", "ftruncateSync", "lstatSync", "mkdirSync", "mkdtempSync",
       "openSync", "readdirSync", "readFileSync", "readSync", "realpathSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "writeFileSync",
     ],
     "node:path": ["default:path"],
@@ -143,8 +143,11 @@ const ALLOWED_STATIC_MEMBERS = new Set([
 
 // Valor solto de global permitido: só `undefined` e `Number` como argumento (`.map(Number)`); os demais só em `new`, chamada, `extends`, `instanceof` ou membro listado.
 
-/** Vínculos de `node:*` que podem ser repassados como valor (funções puras, sem E/S), por arquivo; os demais só como chamada. */
-const NODE_BINDING_VALUE_OK = new Set(["apps/runtime/src/chat/chatService.ts#randomUUID"]);
+/**
+ * Vínculos de `node:*` que podem ser repassados como valor (sem E/S), por arquivo; os demais só como chamada:
+ * uma função pura (`randomUUID`) e os números das opções de abertura do marcador (`constants`, CodeQL 14).
+ */
+const NODE_BINDING_VALUE_OK = new Set(["apps/runtime/src/chat/chatService.ts#randomUUID", "apps/runtime/src/storage/journal.ts#constants"]);
 
 /** Especificador relativo aceito: segmentos com [A-Za-z0-9_.-], terminando em .ts (sem %, #, ?, barra invertida, espaço). */
 const RELATIVE_SPEC = /^\.\.?\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.ts$/;

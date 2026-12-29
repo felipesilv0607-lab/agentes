@@ -46,7 +46,7 @@ function withFs<T>(overrides: Fs, run: () => T): T {
 }
 const denied = (code: string): Error => Object.assign(new Error(code), { code });
 /** Troca `fn`: `act` recebe o número da chamada e os argumentos, e age antes da função real. */
-const before = (fn: "renameSync" | "rmSync" | "openSync" | "writeFileSync" | "fsyncSync", act: (call: number, args: unknown[]) => void): Fs => {
+const before = (fn: "renameSync" | "rmSync" | "openSync" | "readFileSync" | "fstatSync" | "writeFileSync" | "fsyncSync", act: (call: number, args: unknown[]) => void): Fs => {
   const real = fs[fn] as (...args: unknown[]) => unknown;
   let calls = 0;
   return { [fn]: ((...args: unknown[]) => {
@@ -257,6 +257,87 @@ test("PD-20: marcador antigo, corrompido, de versão nova ou que não é arquivo
   assert.throws(() => openJournal(s.data), refusedWith("not-a-regular-file"));
   assert.throws(() => restoreDatabase(s.backup, s.data, { replace: true }), refusedWith("not-a-regular-file"));
   assert.ok(fs.statSync(marker(s.data)).isDirectory());
+});
+
+/** Age UMA vez, logo antes de o marcador ser aberto pelo nome (por `openSync` ou por `readFileSync`). */
+function beforeMarkerOpens(dir: string, act: () => void): Fs {
+  let done = false;
+  const once = (_call: number, [file]: unknown[]): void => {
+    if (done || file !== marker(dir)) return;
+    done = true;
+    act();
+  };
+  return { ...before("openSync", once), ...before("readFileSync", once) };
+}
+
+test("CodeQL 14: marcador trocado na hora da abertura é conferido no arquivo aberto, não no anterior", () => {
+  const s = interrupted();
+  const good = readFileSync(marker(s.data), "utf8");
+  assert.ok(readRestoreMarker(s.data), "controle: o marcador original é aceito");
+  // O conteúdo plantado é VÁLIDO: só a conferência do arquivo pode recusar.
+  const plant = (content: string): string => {
+    const file = path.join(tempDir(), "plantado");
+    writeFileSync(file, content);
+    return file;
+  };
+  const cases: Record<string, [() => void, string]> = {
+    "hardlink para arquivo de fora": [() => fs.linkSync(plant(good), marker(s.data)), "hardlinked-file"],
+    "arquivo acima do limite": [() => writeFileSync(marker(s.data), `${good}${" ".repeat(9000)}`), "restore-marker-invalid"],
+    "arquivo vazio": [() => writeFileSync(marker(s.data), ""), "restore-marker-legacy"],
+    diretório: [() => fs.mkdirSync(marker(s.data)), "not-a-regular-file"],
+  };
+  if (POSIX) {
+    cases["link simbólico para arquivo de fora"] = [() => fs.symlinkSync(plant(good), marker(s.data)), "not-a-regular-file"];
+    cases["link simbólico sem destino"] = [() => fs.symlinkSync(path.join(tempDir(), "nada"), marker(s.data)), "not-a-regular-file"];
+  }
+  for (const [name, [swap, code]] of Object.entries(cases)) {
+    let swapped = false;
+    withFs(beforeMarkerOpens(s.data, () => {
+      fs.rmSync(marker(s.data));
+      swap();
+      swapped = true;
+    }), () => assert.throws(() => readRestoreMarker(s.data), refusedWith(code), name));
+    assert.ok(swapped, `${name}: a troca aconteceu`);
+    fs.rmSync(marker(s.data), { recursive: true });
+    writeFileSync(marker(s.data), good);
+  }
+  assert.ok(readRestoreMarker(s.data), "controle: de volta ao original, é aceito");
+});
+
+test("CodeQL 14: marcador presente que não pode ser aberto é recusado, nunca tratado como ausente", () => {
+  const s = interrupted();
+  withFs(before("openSync", (_call, [file]) => {
+    if (file === marker(s.data)) throw denied("EACCES");
+  }), () => assert.throws(() => readRestoreMarker(s.data), refusedWith("restore-marker-invalid")));
+});
+
+test("CodeQL 14 (POSIX): marcador trocado ou apagado depois de aberto é recusado, nunca tratado como ausente", { skip: POSIX ? false : "o Windows pode recusar a troca de um arquivo aberto" }, () => {
+  const s = interrupted();
+  const good = readFileSync(marker(s.data), "utf8");
+  const after: Record<string, () => void> = {
+    // A cópia tem o mesmo conteúdo: só a identidade (dev/ino) a distingue do arquivo aberto.
+    trocado: () => {
+      const copy = path.join(s.data, "copia");
+      writeFileSync(copy, good);
+      fs.renameSync(copy, marker(s.data));
+    },
+    // O original continua existindo com um vínculo só: `nlink` não denuncia, só dev/ino.
+    "trocado, com o original guardado": () => {
+      fs.renameSync(marker(s.data), path.join(s.data, "guardado"));
+      writeFileSync(marker(s.data), good);
+    },
+    apagado: () => fs.rmSync(marker(s.data)),
+  };
+  for (const [name, act] of Object.entries(after)) {
+    let done = false;
+    withFs(before("fstatSync", () => {
+      if (done) return;
+      done = true;
+      act();
+    }), () => assert.throws(() => readRestoreMarker(s.data), (error) => error instanceof JournalError, name));
+    assert.ok(done, `${name}: a troca aconteceu`);
+    writeFileSync(marker(s.data), good);
+  }
 });
 
 test("PD-20 (POSIX): marcador que é link simbólico, hardlink ou FIFO é recusado sem ser lido", { skip: POSIX ? false : "o Windows não tem FIFO, e link simbólico de arquivo exige privilégio" }, () => {

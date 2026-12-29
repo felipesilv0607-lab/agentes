@@ -13,7 +13,10 @@ import type { JournalError } from "../src/storage/journal.ts";
 import { db, headOf, names, preserved, recovers, replacedHeads, scene, tempDir } from "./restoreHelpers.ts";
 import type { Scene } from "./restoreHelpers.ts";
 
-/** Processo real que restaura e morre (SIGKILL) antes ou depois da N-ésima operação de `node:fs`. `at` = 0: só conta. */
+/**
+ * Processo real que restaura e morre (SIGKILL) antes ou depois da N-ésima operação de `node:fs`. `at` = 0: só conta.
+ * Operação que falha também é um ponto: abrir o marcador ausente lança ENOENT (CodeQL 14).
+ */
 function restoreKilledAt(s: Scene, at: number, when: "before" | "after"): Promise<string> {
   const url = pathToFileURL(path.join(DEFAULT_REPO_ROOT, "apps/runtime/src/storage/journal.ts")).href;
   const script = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
@@ -21,7 +24,7 @@ function restoreKilledAt(s: Scene, at: number, when: "before" | "after"): Promis
     const die = (name) => { say(1, name); process.kill(process.pid, "SIGKILL"); for (;;); };
     for (const name of ["openSync", "writeFileSync", "fsyncSync", "closeSync", "renameSync", "rmSync", "unlinkSync"]) {
       const real = fs[name];
-      fs[name] = (...a) => { const hit = (n += 1) === ${at}; if (hit && ${when === "before"}) die(name); const r = real(...a); if (hit) die(name); return r; };
+      fs[name] = (...a) => { const hit = (n += 1) === ${at}; if (hit && ${when === "before"}) die(name); try { return real(...a); } finally { if (hit) die(name); } };
     }
     syncBuiltinESMExports(); m.restoreDatabase(process.argv[1], process.argv[2], { replace: true }); say(1, String(n));`;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script, s.backup, s.data], { stdio: ["ignore", "pipe", "inherit"] });

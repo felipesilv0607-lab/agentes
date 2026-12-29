@@ -757,7 +757,8 @@ test("sobras: backup morto no meio deixa uma cópia em claro; só sai a pedido, 
   const data = secretData(t);
   const dest = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
   // Morre ao criar o arquivo final: a cópia do preparo está completa.
-  await killedDuring("openSync", 1, "m.backupDatabase(a[0], a[1])", [data, dest]);
+  // A primeira abertura é a do marcador de restauração, ausente (CodeQL 14).
+  await killedDuring("openSync", 2, "m.backupDatabase(a[0], a[1])", [data, dest]);
   assert.equal(stagesIn(data).length, 1);
   assert.ok(leaks(path.join(data, stagesIn(data)[0]!)).length === 1, "a sobra contém as conversas");
   const head = verifyDatabase(path.join(data, JOURNAL_FILE)).head;

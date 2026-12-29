@@ -24,7 +24,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync,
+  chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -778,15 +778,51 @@ export interface RestoreMarker {
 
 const isContentId = (value: Record<string, unknown>): boolean => typeof value.sha256 === "string" && HEX64.test(value.sha256) && Number.isSafeInteger(value.bytes) && (value.bytes as number) > 0;
 
+/**
+ * Lê o marcador sem conferir pelo nome e abrir depois (CodeQL 14, js/file-system-race): abre UMA vez e
+ * confere o descritor. O nome só é olhado depois, para recusar link (o Windows não tem `O_NOFOLLOW`) e
+ * arquivo trocado. `O_NONBLOCK` impede que um FIFO trave a abertura. `null` = o nome não existe.
+ */
+function readMarkerFile(file: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    // Link (mesmo sem destino) e diretório também falham aqui: o motivo vem do nome, nunca vira ausência.
+    const present = assertPlainFileOrAbsent(file);
+    if (!present && (error as { code?: unknown }).code === "ENOENT") return null;
+    throw new JournalError("restore-marker-invalid", { cause: error });
+  }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    // Nome comum e com a MESMA identidade do descritor: o arquivo aberto também é comum.
+    if (!assertPlainFileOrAbsent(file)) throw new JournalError("restore-marker-invalid");
+    const named = lstatSync(file, { bigint: true });
+    if (opened.nlink !== 1n || named.dev !== opened.dev || named.ino !== opened.ino) throw new JournalError("restore-marker-invalid");
+    // Um byte além do limite basta para saber que o arquivo é grande demais.
+    const buffer = Buffer.alloc(MARKER_MAX_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, length);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.subarray(0, length);
+  } catch (error) {
+    throw error instanceof JournalError ? error : new JournalError("restore-marker-invalid", { cause: error });
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Marcador ausente → `null`. Presente e não entendido → erro com o motivo; nunca é tratado como ausente. */
 export function readRestoreMarker(dataDir: string): RestoreMarker | null {
-  const file = path.join(dataDir, RESTORE_MARKER);
-  if (!assertPlainFileOrAbsent(file)) return null;
-  const size = lstatSync(file).size;
-  if (size === 0) throw new JournalError("restore-marker-legacy");
+  const data = readMarkerFile(path.join(dataDir, RESTORE_MARKER));
+  if (data === null) return null;
+  if (data.length === 0) throw new JournalError("restore-marker-legacy");
   let value: unknown;
   try {
-    value = size > MARKER_MAX_BYTES ? null : JSON.parse(readFileSync(file, "utf8"));
+    value = data.length > MARKER_MAX_BYTES ? null : JSON.parse(data.toString("utf8"));
   } catch (error) {
     throw new JournalError("restore-marker-invalid", { cause: error });
   }
