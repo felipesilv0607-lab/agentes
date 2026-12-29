@@ -31,7 +31,7 @@ function run(args: readonly string[]): string {
   }
   if (command === "restore" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--replace"))) {
     const result = restoreDatabase(absolute(first), absolute(second), { replace: rest[0] === "--replace", forbiddenRoot: DEFAULT_REPO_ROOT });
-    return `ok: restaurado (${result.manifest.headSeq} linhas)${result.preserved ? "; banco anterior preservado com sufixo .replaced-*" : ""}`;
+    return `ok: restaurado (${result.manifest.headSeq} linhas)${result.preserved ? "; banco anterior preservado com sufixo .replaced-*" : ""}${result.markerRemoved ? "" : "; aviso: .restore-pending não pôde ser apagado (o runtime tenta de novo ao iniciar; ver o runbook)"}`;
   }
   if (command === "leftovers" && (second === undefined || second === "--remove") && rest.length === 0) {
     const found = sweepLeftovers(absolute(first), { remove: second === "--remove", forbiddenRoot: DEFAULT_REPO_ROOT });

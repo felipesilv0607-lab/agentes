@@ -12,15 +12,17 @@
  *   que não usa a trava. A idade vem da data MAIS RECENTE entre conteúdo, metadados e criação, porque
  *   no Windows uma cópia recém-criada herda a data de conteúdo do backup;
  * - não mudou entre a conferência e a remoção;
- * - é uma cópia incompleta, o marcador de uma restauração que já tem banco no lugar ou uma cópia cuja cabeça pertence à cadeia do banco atual. Cópia íntegra
- *   de outra história pode ser a única que existe: fica.
+ * - é uma cópia incompleta, o rascunho de um marcador ou uma cópia cuja cabeça pertence à cadeia do
+ *   banco atual. Cópia íntegra de outra história pode ser a única que existe: fica.
+ * O marcador de restauração não é sobra: abrir o banco o confere, e só segue se provar que banco é
+ * aquele (`settlePendingRestore`). Com marcador que não se explica, a limpeza inteira é recusada.
  * O que não passa é relatado com o motivo e fica para uma pessoa decidir.
  */
 
 import { lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 
-import { assertPlainFileOrAbsent, fileVersion, grantsOthers, isDevicePathOrUnc, JOURNAL_FILE, JournalError, openJournalLocked, RESTORE_MARKER, verifyDatabase, withDataDirLock } from "./journal.ts";
+import { assertPlainFileOrAbsent, fileVersion, grantsOthers, isDevicePathOrUnc, JOURNAL_FILE, JournalError, openJournalLocked, verifyDatabase, withDataDirLock } from "./journal.ts";
 import type { Journal, OpenJournalOptions } from "./journal.ts";
 
 export const LEFTOVER_MIN_AGE_MS = 60 * 60_000;
@@ -42,6 +44,8 @@ export interface Leftover {
 
 const STAGE = /^\.backup-[A-Za-z0-9]{6}$/;
 const RESTORE = /^\.restore-[0-9a-f]{16}\.sqlite$/;
+/** Rascunho do marcador: só hashes e nomes, nenhuma conversa. */
+const MARKER_DRAFT = /^\.restore-[0-9a-f]{16}\.marker$/;
 const STAGED_FILE = "backup.sqlite";
 /** SQLITE_CORRUPT e SQLITE_NOTADB. */
 const DAMAGED = new Set([11, 26]);
@@ -75,14 +79,14 @@ function classify(root: string, name: string, owner: number, nowMs: number, jour
   const full = path.join(root, name);
   const stats = lstatSync(full);
   const isStage = STAGE.test(name);
-  if (stats.uid !== owner || grantsOthers(stats.mode, 0o022) || !(isStage ? stats.isDirectory() : (RESTORE.test(name) || (name === RESTORE_MARKER && stats.size === 0)) && stats.isFile() && stats.nlink === 1)) return nothing;
+  if (stats.uid !== owner || grantsOthers(stats.mode, 0o022) || !(isStage ? stats.isDirectory() : (RESTORE.test(name) || MARKER_DRAFT.test(name)) && stats.isFile() && stats.nlink === 1)) return nothing;
   const files = isStage ? readdirSync(full).map((child) => path.join(full, child)) : [full];
   const versions = files.map(fileVersion);
   const inner = files.map((file) => lstatSync(file));
   if (isStage && (files.some((file) => path.basename(file) !== STAGED_FILE) || inner.some((item) => !item.isFile() || item.nlink !== 1))) return nothing;
   // Relógio que voltou (idade negativa) também conta como recente.
   if (nowMs - Math.max(lastActivityMs(stats), ...inner.map(lastActivityMs)) < LEFTOVER_MIN_AGE_MS) return { reason: "recent", files, versions };
-  return { reason: files.length === 0 ? "incomplete" : inspectCopy(files[0]!, journal), files, versions };
+  return { reason: files.length === 0 || MARKER_DRAFT.test(name) ? "incomplete" : inspectCopy(files[0]!, journal), files, versions };
 }
 
 /** Relata as sobras e, com `remove`, apaga só as que passam em todas as condições do cabeçalho. */

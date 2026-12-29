@@ -857,7 +857,8 @@ test("restauração morta entre as duas renomeações: o runtime recusa abrir em
   const data = secretData(t);
   const backup = path.join(tempDir(t, "agentes-bkp-"), "b.sqlite");
   const { headSeq, headHash } = backupDatabase(data, backup);
-  await killedDuring("renameSync", 2, "m.restoreDatabase(a[0], a[1], { replace: true })", [backup, data]);
+  // Renomeações: 1 = marcador, 2 = banco atual preservado, 3 = cópia no lugar.
+  await killedDuring("renameSync", 3, "m.restoreDatabase(a[0], a[1], { replace: true })", [backup, data]);
   assert.equal(existsSync(path.join(data, JOURNAL_FILE)), false, "o banco atual já tinha saído do lugar");
   assert.throws(() => openJournal(data), refusedWith("restore-interrupted"));
   assert.throws(() => sweepLeftovers(data, { ...later, remove: true }), refusedWith("database-missing"));
@@ -946,7 +947,7 @@ async function pausedRestore(t: TestContext, fn: string, nth: number, args: read
 }
 
 // Pontos: cópia criada; cópia conferida, antes de tirar o banco do lugar; sem banco no lugar.
-for (const [fn, nth, where] of [["chmodSync", 1, "cópia recém-criada"], ["renameSync", 1, "antes da troca"], ["renameSync", 2, "sem banco no lugar"]] as const) {
+for (const [fn, nth, where] of [["writeFileSync", 2, "cópia recém-criada"], ["renameSync", 2, "antes da troca"], ["renameSync", 3, "sem banco no lugar"]] as const) {
   test(`restauração em andamento (${where}): limpeza, runtime, backup e outra restauração são recusados, e ela termina`, async (t) => {
     const data = secretData(t);
     const { backup, head } = agedBackup(t, data);
@@ -967,8 +968,8 @@ for (const [fn, nth, where] of [["chmodSync", 1, "cópia recém-criada"], ["rena
 
 test("restauração morta em qualquer ponto: o runtime abre com os dados ou recusa; nunca com um banco vazio", async (t) => {
   for (const replace of [true, false]) {
-    for (const [fn, nth] of [["copyFileSync", 1], ["chmodSync", 1], ["fsyncSync", 1], ["renameSync", 1], ["renameSync", 2]] as const) {
-      if (!replace && fn === "renameSync" && nth === 2) continue; // sem banco anterior há uma renomeação só
+    for (const [fn, nth] of [["writeFileSync", 1], ["renameSync", 1], ["writeFileSync", 2], ["renameSync", 2], ["renameSync", 3]] as const) {
+      if (!replace && nth === 3) continue; // sem banco anterior há uma renomeação a menos
       const where = `${replace ? "com" : "sem"} banco anterior, ${fn} ${nth}`;
       const source = secretData(t);
       const { backup, head } = agedBackup(t, source);
@@ -999,12 +1000,18 @@ test("restauração: cópia removida, trocada ou alterada antes da troca é recu
   for (const [name, attack] of Object.entries(attacks)) {
     const data = secretData(t);
     const { backup, head } = agedBackup(t, data);
-    // `now` é lido depois da conferência da cópia e antes da troca.
-    const now = (): Date => {
-      attack(path.join(data, hidden(data).find((entry) => entry.endsWith(".sqlite"))!));
-      return new Date();
-    };
-    assert.throws(() => restoreDatabase(backup, data, { replace: true, now }), refusedWith("restore-copy-changed"), name);
+    // A versão da cópia é lida duas vezes: antes da conferência e antes da troca. O ataque vem entre as duas.
+    const lstat = fs.lstatSync;
+    let reads = 0;
+    withFs({ lstatSync: ((...args: Parameters<typeof fs.lstatSync>) => {
+      const file = String(args[0]);
+      if (/\.restore-[0-9a-f]{16}\.sqlite$/.test(file) && args[1]?.bigint === true && existsSync(`${file}.fora`) === false) {
+        reads += 1;
+        // 1 = reserva conferida na gravação; 2 = versão registrada; 3 = conferência antes da troca.
+        if (reads === 3) attack(file);
+      }
+      return lstat(...args);
+    }) as never }, () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-copy-changed"), name));
     assert.deepEqual(headOf(data), head, name);
     assert.ok(!fs.readdirSync(data).some((entry) => entry.includes(".replaced-") || entry === RESTORE_MARKER), name);
   }
@@ -1022,18 +1029,20 @@ test("restauração: troca que falha é desfeita; se nem isso der, o runtime rec
   };
   const data = secretData(t);
   const { backup, head } = agedBackup(t, data);
-  withFs(failing(2, 2), () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-failed")));
+  withFs(failing(3, 3), () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-failed")));
   assert.deepEqual([headOf(data), hidden(data)], [head, []], "voltou ao estado anterior, sem cópia sobrando");
 
   // Conteúdo trocado no último instante: a conferência final reprova e o banco anterior volta.
   let moves = 0;
   withFs({ renameSync: ((from: string, to: string) => {
     rename(from, to);
-    if ((moves += 1) === 2) writeFileSync(to, "não é um banco");
-  }) as never }, () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), JournalError));
-  assert.deepEqual([headOf(data), hidden(data)], [head, []]);
+    if ((moves += 1) === 3) writeFileSync(to, "não é um banco");
+  }) as never }, () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restored-content-mismatch")));
+  // O arquivo que outro alterou não é mais a nossa cópia: fica para uma pessoa olhar.
+  assert.equal(headOf(data).hash, head.hash);
+  assert.deepEqual(hidden(data).map((name) => readFileSync(path.join(data, name), "utf8")), ["não é um banco"]);
 
-  withFs(failing(2, 9), () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-interrupted")));
+  withFs(failing(3, 9), () => assert.throws(() => restoreDatabase(backup, data, { replace: true }), refusedWith("restore-interrupted")));
   await assert.rejects(start(data), /restore-interrupted/);
   // Mesmo sem o marcador e sem a cópia, o banco anterior preservado basta para recusar; 0 byte também não vale.
   for (const name of hidden(data)) fs.unlinkSync(path.join(data, name));
@@ -1058,8 +1067,9 @@ test("restauração que falha num diretório sem banco: o runtime recusa iniciar
   assert.deepEqual([existsSync(path.join(data, JOURNAL_FILE)), hidden(data)], [false, [RESTORE_MARKER]]);
   restoreDatabase(backup, data);
   assert.deepEqual([headOf(data), hidden(data)], [head, []]);
-  // Marcador que sobrou com o banco no lugar: não impede o runtime e a limpeza o tira.
+  // Marcador vazio (formato de `a3653f5`) não diz que banco esperar: ninguém segue e ele não é apagado (PD-20).
   writeFileSync(path.join(data, RESTORE_MARKER), "");
-  assert.deepEqual(headOf(data), head);
-  assert.deepEqual(summary(data, { remove: true }), ["removed incomplete"]);
+  assert.throws(() => headOf(data), refusedWith("restore-marker-legacy"));
+  assert.throws(() => summary(data, { remove: true }), refusedWith("restore-marker-legacy"));
+  assert.deepEqual(hidden(data), [RESTORE_MARKER]);
 });
