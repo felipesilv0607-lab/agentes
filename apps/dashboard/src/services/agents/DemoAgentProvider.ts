@@ -1,4 +1,4 @@
-import { demoAgents } from "../../mocks/agents";
+import { demoAgents } from "../../mocks/agents.ts";
 import type { AgentSnapshot } from "../../types/agent";
 import type { AgentProvider } from "./AgentProvider";
 

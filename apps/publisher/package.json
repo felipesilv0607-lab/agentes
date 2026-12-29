@@ -1,0 +1,16 @@
+{
+  "name": "@agentes/publisher",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Publisher do Agente.s: coleta dados do runtime local, aplica lista de permissao e gera snapshots publicos validados. Modo de ensaio por padrao; nunca executa git nem usa credenciais.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "snapshot": "node src/cli.ts snapshot",
+    "publish:copy": "node src/cli.ts publish",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "node ../dashboard/node_modules/typescript/bin/tsc -p tsconfig.json"
+  }
+}
