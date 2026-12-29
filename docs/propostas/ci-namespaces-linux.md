@@ -12,7 +12,7 @@ Quando o recurso é negado, o `run` recusa com saída 2, que é seguro. Mas os d
 |---|---|
 | Contêiner com namespaces permitidos | 73 de 73, nenhum pulado |
 | Contêiner com namespaces negados | Dos 4 testes de encerramento, 2 passam e 2 são pulados |
-| Runner do GitHub | **Não verificado**: os commits do `run` ainda não foram enviados |
+| Runner do GitHub | **Confirmado em 2026-12-29**: 71 passam e 2 são pulados, nas três execuções (`52536508269`, `52536663930`, `52536596844`) |
 
 ## Opções
 

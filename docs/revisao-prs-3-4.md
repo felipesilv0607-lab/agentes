@@ -277,7 +277,7 @@ Substitui as contagens e os riscos correspondentes de 7.1 e 7.2. **As duas branc
 - A expressão de chave privada, que precisa ser igual nas quatro guardas.
 - A #4 não dispara o CI sozinha: `deploy.yml` só reage a `pull_request` para `main`. As execuções dela foram manuais.
 
-### 7.5 Alertas 5, 6 e 7 do CodeQL (2026-12-28, commits locais, sem push)
+### 7.5 Alertas 5, 6 e 7 do CodeQL (2026-12-28; enviados em 2026-12-29)
 
 Os três entram pela **PR #3**, não só pela #4, como este guia e o plano indicavam. Correção, evidência e riscos: [plano §0.11](plano-conclusao.md).
 
@@ -292,7 +292,9 @@ Os três entram pela **PR #3**, não só pela #4, como este guia e o plano indic
 - `ioBoundary.test.ts`: a lista de funções de arquivo permitidas ao journal cresceu.
 - O check do CodeQL da #3 não cobre 74 arquivos de código: [`codeql-cobertura.md`](propostas/codeql-cobertura.md).
 
-### 7.6 Atualização da finalização (2026-12-28, commits locais, sem push)
+### 7.6 Atualização da finalização (2026-12-28; enviada em 2026-12-29)
+
+**Cabeças atuais:** #3 em `a29ae92`, #4 em `be26e7d`. Resultado do CI, alertas novos (12 e 13) e pendências: plano §0.12.
 
 Lista de commits, evidências, ordem de integração e conflitos: [plano §0.12](plano-conclusao.md).
 

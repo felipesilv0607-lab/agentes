@@ -1,6 +1,6 @@
 # Proposta: cobertura do CodeQL na PR #3
 
-Data: 2026-12-28. Estado: **PROPOSTO**. Nada em `.github/**` foi alterado.
+Data: 2026-12-28. Estado: **opção 1 aplicada em 2026-12-29** no commit `a29ae92` (execução `52536663930`, análise `2507767902`, 5 alertas). Nada em `.github/**` foi alterado.
 
 ## Causa (comprovada)
 
@@ -43,7 +43,7 @@ Dos 123, 74 são código:
 
 ## Impacto
 
-O check "CodeQL" da PR #3 **não** cobre esses 74 arquivos. Se ficasse verde, isso não provaria a ausência de alertas neles. A 5A nunca teve análise completa da branch.
+O check "CodeQL" da PR #3 **não** cobre esses 74 arquivos. Se ficasse verde, isso não provaria a ausência de alertas neles. Até 2026-12-29, a 5A não tinha análise completa da branch.
 
 **Integrar a PR #1 antes não resolve:** a comparação restante ainda omite 54 dos 161 arquivos.
 

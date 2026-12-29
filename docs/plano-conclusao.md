@@ -920,16 +920,32 @@ A revisão adversarial foi feita pelo mesmo modelo que escreveu o código. **Nã
 
 ### 0.12 Finalização: estado atual e plano único (2026-12-28) — S20 continua FECHADA
 
+Atualizado em 2026-12-29, depois do envio das duas branches.
+
 **Este é o estado vigente e o único plano ativo.** Substitui a tabela "Pendentes" do §0.10 e prevalece sobre os §0.1 a §0.11 e §1 a §8, que ficam como histórico.
 
 #### Estado das branches
 
-| Branch | No GitHub | Local, sem push |
+| Branch | No GitHub, desde 2026-12-29 | Antes do envio |
 |---|---|---|
-| `feat/block-5a` (PR #3) | `fd74398` | `04b726e`, `bdba95b`, `9c1fb20`, `173ad6a`, `3c55686`, `a3653f5`, `a29ae92` |
-| `feat/block-5b` (PR #4) | `457dbec` | Tudo depois de `457dbec`; código até o segundo merge, `8fea28b` |
+| `feat/block-5a` (PR #3) | `a29ae92` | `fd74398` |
+| `feat/block-5b` (PR #4) | `be26e7d` | `457dbec` |
 
-**Merge local da 5A na 5B (PD-16): feito em 2026-12-28, com autorização do usuário e sem push.** Commit `a909e99`, pais `015dbe5` (5B) e `3c55686` (5A). Os HEADs anteriores estão em `backup/pre-merge-5b-20261228` e `backup/pre-merge-5a-20261228`.
+Envio normal, sem force, com autorização do usuário. Nenhum merge de PR e nenhum deploy.
+
+#### CI e CodeQL remotos (2026-12-29)
+
+| Execução | Evento | Commit | Jobs |
+|---|---|---|---|
+| [52536508269](https://github.com/felipesilv0607-lab/agentes/actions/runs/52536508269) | PR #3 | `a29ae92` | Todos com sucesso; `deploy` pulado |
+| [52536663930](https://github.com/felipesilv0607-lab/agentes/actions/runs/52536663930) | Manual, 5A | `a29ae92` | Todos com sucesso; `deploy` pulado |
+| [52536596844](https://github.com/felipesilv0607-lab/agentes/actions/runs/52536596844) | Manual, 5B | `be26e7d` | Todos com sucesso; `deploy` pulado |
+
+- **O check separado "CodeQL" falha nas duas PRs:** alertas 3 e 11 na #3; 9 e 10 na #4.
+- **Cobertura:** as análises manuais leram todos os arquivos TypeScript e JavaScript (171 na 5A, 207 na 5B). A análise da PR #3 continua limitada a 119 arquivos do diff.
+- **Testes pulados:** 2 dos 73 do verificador de escopo, nas três execuções. São os que provam o encerramento do agente: o runner não permite namespace de PID (PD-17). Nas demais suítes, nenhum.
+
+**Merge local da 5A na 5B (PD-16): feito em 2026-12-28, com autorização do usuário; enviado em 2026-12-29.** Commit `a909e99`, pais `015dbe5` (5B) e `3c55686` (5A). Os HEADs anteriores estão em `backup/pre-merge-5b-20261228` e `backup/pre-merge-5a-20261228`.
 
 | Conflito | Resolução | Conferência |
 |---|---|---|
@@ -947,7 +963,7 @@ O resultado difere da 5B anterior exatamente nos 22 arquivos que a 5A mudou, com
 | Correção | `a3653f5`: trava do diretório de dados, nova conferência antes da troca, troca desfeita em caso de falha, marcador `.restore-pending` e idade pela data mais recente | `a29ae92`: o teste exige que o terminal do `run` tenha só o que o agente escreveu |
 | Prova | Nove testes novos, todos reprovados pelo código antigo; 11 mutações pontuais mortas; restauração real pausada em três pontos | Sem a correção do `run`, falha com o XML |
 
-**Segundo merge local da 5A na 5B: `8fea28b`**, pais `d62c403` e `a29ae92`, sem conflito e sem push. Mudou só os cinco arquivos das correções, com as mesmas linhas. Referências: `backup/pre-merge2-5b-20261228` e `backup/pre-merge2-5a-20261228`.
+**Segundo merge local da 5A na 5B: `8fea28b`**, pais `d62c403` e `a29ae92`, sem conflito; enviado em 2026-12-29. Mudou só os cinco arquivos das correções, com as mesmas linhas. Referências: `backup/pre-merge2-5b-20261228` e `backup/pre-merge2-5a-20261228`.
 
 As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são rascunhos. O repositório tem **um só colaborador, que é o autor**: hoje ninguém pode dar a aprovação que a `main` exige.
 
@@ -961,7 +977,7 @@ As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são
 | `run` despejava XML do PowerShell no terminal | `3c55686`; teste em `a29ae92` | 5A e 5B | O teste original não provava nada; o novo falha sem a correção |
 | Limpeza podia apagar uma restauração em andamento, e a falha virava banco vazio | `a3653f5` | 5A e 5B | Ver o defeito A, acima |
 | Cancelar execução dividia a cota de taxa com outras rotas (PD-10) | `a915463` | só 5B | O teste falha no código antigo |
-| Alerta 8 do CodeQL (arquivo de teste) | `865f7c5` | só 5B | Suíte; falta nova análise |
+| Alerta 8 do CodeQL (arquivo de teste) | `865f7c5` | só 5B | Suíte; alerta fechado na análise da 5B, ainda aberto na 5A |
 | Painel de execução aparecia sem estilo | `8e574d4` | só 5B | Visto antes e depois no Edge |
 | O Model Gateway aceitava 11 formatos de credencial que a varredura já conhecia; changeset e Publisher, quase o mesmo | `139d92b`, `71b1cf2` | só 5B | Teste de paridade falha com cada guarda antiga |
 
@@ -993,13 +1009,15 @@ Inspecionada no Edge, sem tela visível, com runtime e snapshot reais. DEMO foi 
 - **PUBLICADO:** sem conversas e sem execução.
 - **Não verificado:** leitor de tela, outros navegadores, uso por uma pessoa.
 
-#### Alertas do CodeQL (8 abertos; nenhum dispensado)
+#### Alertas do CodeQL (7 abertos em 2026-12-29; nenhum dispensado)
 
 | Alerta | Severidade | Local | Classificação | Situação |
 |---|---|---|---|---|
-| 5 | Alta | `journal.ts:473` | Real | Corrigido localmente |
-| 6, 7 | Alta | `agent-scope-check.mjs:340`, `385` | Real | Corrigidos localmente; o alerta pode persistir, porque a regra não reconhece a conferência pelo descritor |
-| 8 | Alta | `execution-contract.test.mjs:38` | Teste que só lê o repositório | Corrigido localmente |
+| 5 | Alta | `journal.ts:473` | Real | Corrigido; fechado pela análise |
+| 6, 7 | Alta | `agent-scope-check.mjs:340`, `385` | Real | Corrigidos; fechados pela análise |
+| 8 | Alta | `execution-contract.test.mjs:38` | Teste que só lê o repositório | Fechado na 5B; aberto na 5A (linha 25), porque `865f7c5` só existe na 5B |
+| 13 (novo) | Alta | `journal.ts:807` | Vem de `a3653f5`. Triagem preliminar: mitigado, porque o conteúdo lido é conferido por SHA-256 e a versão do arquivo é conferida de novo antes da troca | Decisão sua |
+| 12 (novo) | Média | `agent-scope-check.test.mjs:1278` (5A), `1280` (5B) | Teste que monta código com um caminho temporário próprio. Triagem preliminar: sem entrada externa | Decisão sua |
 | 3 | Alta | `catalog.ts:61` | Mitigado: `fstat`, mesma identidade, vínculo único | Decisão sua |
 | 11 | Alta | Publisher `store.ts:72` | Mitigado, com testes de corrida | Decisão sua |
 | 10 | Alta | `loopContainer.ts:266` | Mitigado. Residual no Windows: troca dupla de diretório por quem já escreve no código do runtime | Decisão sua |
@@ -1062,16 +1080,15 @@ Medido com o Permission Engine sobre os 297 arquivos rastreados em `a915463`. **
 
 #### Plano único
 
-Todos os itens abaixo dependem de você, exceto PD-11 e PD-19.
+Todos os itens abaixo dependem de você, exceto PD-11, PD-19 e PD-20.
 
 | Prioridade | ID | O que falta | Dependência | Arquivos | Critério de aceitação | Estado |
 |---|---|---|---|---|---|---|
 | P0 | PD-01 | Revisão humana das PRs #1, #3 e #4, e um revisor com acesso de escrita que não seja o autor | — | — | Aprovação registrada | BLOQUEADO |
-| P0 | PD-16 | Enviar as duas branches (o merge local está feito) | Sua autorização de push | — | CI no SHA enviado | BLOQUEADO |
-| P0 | PD-13 | Análise completa do CodeQL na 5A. Causa da lacuna comprovada: [limite de tamanho do diff](propostas/codeql-cobertura.md) | PD-16 | Nenhum | Análise no SHA revisado | PROPOSTO |
-| P0 | PD-12 | Decidir os alertas 3, 9, 10 e 11 | PD-13 | — | Nenhum alerta alto sem decisão | BLOQUEADO |
+| P0 | PD-12 | Decidir os alertas 3, 9, 10, 11, 12 e 13, e se a correção do 8 vai para a 5A | — | — | Nenhum alerta alto sem decisão | BLOQUEADO |
 | P1 | PD-02 | A PR #4 não dispara o CI sozinha | — | `.github/**` | CI verde no SHA revisado | BLOQUEADO |
-| P1 | PD-17 | Os testes de encerramento podem ser [pulados no Ubuntu do CI](propostas/ci-namespaces-linux.md) | PD-16 | `.github/**`, se confirmado | 73 testes sem pulados | PROPOSTO |
+| P1 | PD-20 | Falhas na restauração do journal, achadas em revisão de IA. Confirmadas por leitura: banco não vazio é aceito mesmo com `.restore-pending`; falha na cópia ou no `fsync` deixa `.restore-*`; marcador que não sai faz uma restauração boa terminar em erro. A reproduzir: runtime antigo aberto durante a troca, no Linux; runbook sem instrução para `orphan-wal` e trava corrompida | — | `storage/journal.ts`, runbook | Teste que falha antes e passa depois; antes de ligar a persistência | PENDENTE |
+| P1 | PD-17 | Os testes de encerramento são [pulados no Ubuntu do CI](propostas/ci-namespaces-linux.md) (confirmado em 2026-12-29) | — | `.github/**` | 73 testes sem pulados | PROPOSTO |
 | P1 | PD-15 | [Papel do `run`](propostas/papel-do-run.md) na ADR 0001 | — | ADR 0001 | Decisão registrada | PROPOSTO |
 | P1 | PD-05 | Reduzir a escrita do coordinator a documentação | — | `agents.json` | Escopo medido de novo | PROPOSTO |
 | P1 | PD-06 | Alinhar catálogo e motor; decidir onde o qa escreve | ADR 0005 | `agents.json`, `governance.ts` | Catálogo igual ao motor | PROPOSTO |
@@ -1084,13 +1101,13 @@ Todos os itens abaixo dependem de você, exceto PD-11 e PD-19.
 | P3 | PD-19 | Falha intermitente do `chat-guard.test.ts` | — | Publisher `test/` | Causa encontrada | PENDENTE |
 | P3 | PD-11 | Duplicações do §0.10 | PD-01 | §0.10 | Sem mudança de comportamento | PENDENTE |
 
-Concluídos: PD-10, PD-14 e a parte local do PD-16.
+Concluídos: PD-10, PD-13 (repetir a cada novo SHA a revisar), PD-14 e PD-16.
 
 #### Antes de integrar
 
 1. Revisar os merges locais `a909e99` e `8fea28b` e as correções `a3653f5` e `a29ae92`.
-2. Autorizar o push. Enviar as duas branches e disparar a análise completa nas duas (`gh workflow run deploy.yml --ref <branch>`).
-3. Ver se o job do verificador pulou algum teste (PD-17) e decidir os alertas (PD-12).
+2. Envio e análise completa das duas branches: feitos em 2026-12-29. Repetir a análise se o SHA mudar (`gh workflow run deploy.yml --ref <branch>`).
+3. Decidir os alertas (PD-12), os testes pulados no CI (PD-17) e as falhas da restauração (PD-20).
 4. Revisar e integrar nesta ordem: **#1, #3, #4**. A #3 contém todos os commits da #1. A #4 depende da #3.
 5. Usar merge commit. Squash ou rebase da #1 ou da #3 reescreve os commits e cria conflitos na seguinte.
 6. Depois da #3, mudar a base da #4 para `main`. Aí o CI dela passa a rodar sozinho.
@@ -1100,11 +1117,11 @@ Concluídos: PD-10, PD-14 e a parte local do PD-16.
 
 | Critério | Situação |
 |---|---|
-| Nenhuma vulnerabilidade P0/P1 conhecida sem tratamento | **Atendido localmente**; no GitHub, só depois do push |
-| CodeQL corrigido ou avaliado por você | **Não atendido** (PD-12, PD-13) |
+| Nenhuma vulnerabilidade P0/P1 conhecida sem tratamento | **Não atendido**: PD-20 aberto (persistência desligada por padrão) e alertas altos sem decisão (PD-12) |
+| CodeQL corrigido ou avaliado por você | **Não atendido** (PD-12) |
 | Varredura de segredos | Atendido |
 | Permissões aplicadas | Parcial: decisão testada; sem execução real |
-| Encerramento comprovado de processos | Atendido nos limites do `run`; CI não confirmado |
+| Encerramento comprovado de processos | Atendido nos limites do `run`, em teste local; no CI os dois testes são pulados (PD-17) |
 | Isolamento do sandbox | Parcial: só Docker Desktop |
 | Cancelamento e recuperação | Atendido com simuladores e Docker |
 | Publisher não expõe dado privado | Atendido em ensaio |
@@ -1112,8 +1129,8 @@ Concluídos: PD-10, PD-14 e a parte local do PD-16.
 | Persistência e backup com política definida | **Não atendido** (PD-09) |
 | Testes em Windows e Linux | Atendido nas duas branches; sandbox só no Docker Desktop |
 | ADRs e código coerentes | **Não atendido** (PD-06, PD-07, PD-15) |
-| CI validado | **Não atendido** para os commits locais |
-| PRs prontas para revisão | **Não atendido** até o push e o CI dos commits novos |
+| CI validado | Parcial: jobs com sucesso em `a29ae92` e `be26e7d`; check "CodeQL" falha e 2 testes pulados |
+| PRs prontas para revisão | Código enviado e analisado; falta um revisor (PD-01) |
 
 **O projeto não está pronto para produção.**
 
