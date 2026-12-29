@@ -3,7 +3,7 @@
 // importa antes do aceite da ADR 0004 (Z1) e da autorização por etapa (Z20).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,11 +18,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 test("sem consumidor: nenhum arquivo de apps/ importa o contrato de execução (ADR 0004 não aceita)", () => {
   const offenders = [];
   const walk = (dir) => {
-    for (const name of readdirSync(dir)) {
+    // O tipo vem da própria listagem: nenhuma conferência separada da leitura (CodeQL 8).
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const { name } = entry;
       if (name === "node_modules" || name === "dist") continue;
       const full = path.join(dir, name);
-      if (statSync(full).isDirectory()) walk(full);
-      else if (/\.(ts|tsx|mjs|js)$/.test(name) && /contracts\/src\/execution/.test(readFileSync(full, "utf8"))) offenders.push(path.relative(ROOT, full));
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.(ts|tsx|mjs|js)$/.test(name) && /contracts\/src\/execution/.test(readFileSync(full, "utf8"))) offenders.push(path.relative(ROOT, full));
     }
   };
   walk(path.join(ROOT, "apps"));
