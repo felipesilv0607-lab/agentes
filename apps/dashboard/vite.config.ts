@@ -74,6 +74,8 @@ function localRuntimeProxy(): Record<string, ProxyOptions> {
   // Usado somente nas rotas de chat da lista fechada e no stream; nunca nas demais.
   const writeToken = process.env.AGENTES_RUNTIME_CHAT_ENABLED === "true" ? process.env.AGENTES_RUNTIME_WRITE_TOKEN : undefined;
   guardOptions.chatEnabled = Boolean(writeToken);
+  // 5B.7: rotas de execução só com o chat E o flag próprio (mesmo nome do runtime); ausente = desligado.
+  guardOptions.executionEnabled = guardOptions.chatEnabled && process.env.AGENTES_RUNTIME_EXECUTION_ENABLED === "true";
   const target = runtimeTarget(process.env.AGENTES_RUNTIME_URL);
   if (!token) {
     console.warn("[agentes] AGENTES_RUNTIME_TOKEN ausente: o runtime recusará as requisições do proxy (o dashboard mostrará o aviso).");

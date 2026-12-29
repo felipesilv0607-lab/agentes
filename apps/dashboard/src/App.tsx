@@ -3,6 +3,7 @@ import { navigation } from "./mocks/dashboard";
 import { VirtualOffice } from "./features/virtual-office/VirtualOffice";
 import { ChatPanel } from "./features/chat/ChatPanel";
 import { useChat } from "./services/chat/selectChatProvider.ts";
+import { executionClient, useExecutions } from "./services/execution/selectExecutionClient.ts";
 import { proposedAgentIds, tasksForAgent } from "./services/chat/types.ts";
 import { EventsPanel } from "./features/observability/EventsPanel";
 import { RuntimeHealthPanel } from "./features/observability/RuntimeHealthPanel";
@@ -54,6 +55,7 @@ function App() {
   const isDemo = data.source === "demo";
   const current = isDemo ? panelCopy[activePanel] : { ...panelCopy[activePanel], ...realPanelCopy[activePanel] };
   const chat = useChat();
+  const executions = useExecutions();
   const proposed = useMemo(() => proposedAgentIds(chat), [chat]);
   const agentTasks = useCallback((agentId: string) => tasksForAgent(chat, agentId), [chat]);
   // Pages e builds: sem chat, o item "Conversas" não aparece (H6).
@@ -118,7 +120,7 @@ function App() {
         </div>}
 
         {activePanel === "chat" && <div className="monitoring-stack">
-          <ChatPanel chat={chat} />
+          <ChatPanel chat={chat} execution={{ state: executions, client: executionClient }} />
           {chat.availability !== "unavailable" && <VirtualOffice data={data} proposedAgentIds={proposed} agentTasks={chatActive ? agentTasks : undefined} chatPlanning={chatActive} />}
         </div>}
 

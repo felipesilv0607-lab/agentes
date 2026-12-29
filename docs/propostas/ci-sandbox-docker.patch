@@ -1,0 +1,105 @@
+diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml
+index 3fd8e52..4de8dbd 100644
+--- a/.github/workflows/deploy.yml
++++ b/.github/workflows/deploy.yml
+@@ -327,6 +327,100 @@ jobs:
+         with:
+           category: /language:javascript-typescript
+ 
++  # Integração REAL do Sandbox Runner com Docker (`npm run test:sandbox`: sandbox de comandos E laço em contêiner, ADR 0004/0006).
++  # OPCIONAL: fora do `needs` do deploy e fora dos checks obrigatórios (mesma política do
++  # scope-checker-tests); uma falha fica visível sem bloquear a publicação. Sem secrets, sem
++  # permissões além de `contents: read`, sem token persistido. A imagem é obtida SOMENTE pelo
++  # digest fixado no próprio teste (SANDBOX_TEST_IMAGE), conferido depois do pull; nenhuma tag
++  # mutável. A limpeza remove só contêineres com o rótulo agentes.sandbox=1 (nunca prune global).
++  # CI verde aqui NÃO libera execução real (S20 continua fechada).
++  sandbox-docker-tests:
++    runs-on: ubuntu-latest
++    timeout-minutes: 25
++    permissions:
++      contents: read
++
++    steps:
++      - name: Checkout repository
++        # actions/checkout v7.0.1 (Node 24)
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
++        with:
++          persist-credentials: false
++
++      - name: Setup Node.js (no cache)
++        # actions/setup-node v7.1.0 (Node 24), sem cache compartilhado.
++        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
++        with:
++          node-version: 24
++          package-manager-cache: false
++
++      - name: Resolve pinned sandbox image from the test
++        # Fonte única: o digest declarado em apps/runtime/test/fixtures/sandboxImage.ts (fonte única dos testes Docker). Exatamente uma
++        # referência nome@sha256:<64 hex>; qualquer outra forma falha (fail closed).
++        id: image
++        run: |
++          set -euo pipefail
++          refs="$(grep -oE 'SANDBOX_TEST_IMAGE = "[a-z0-9._/-]+@sha256:[0-9a-f]{64}"' apps/runtime/test/fixtures/sandboxImage.ts | sed -E 's/^SANDBOX_TEST_IMAGE = "(.*)"$/\1/' | sort -u)"
++          count="$(printf '%s\n' "$refs" | grep -c . || true)"
++          if [ "$count" != "1" ] || ! [[ "$refs" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
++            echo "::error title=Imagem do sandbox::referencia fixada por digest nao encontrada ou ambigua."
++            exit 1
++          fi
++          echo "ref=$refs" >> "$GITHUB_OUTPUT"
++
++      - name: Docker environment (diagnostics)
++        # Só leitura: versões, cgroup, armazenamento e Yama (o wrapper recusa ptrace_scope 0).
++        run: |
++          set -euo pipefail
++          docker version
++          docker info --format 'cgroup={{.CgroupVersion}} driver={{.Driver}} root={{.DockerRootDir}} security={{json .SecurityOptions}}'
++          echo "ptrace_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo absent)"
++
++      - name: Pull sandbox image by digest and verify
++        timeout-minutes: 5
++        env:
++          IMAGE: ${{ steps.image.outputs.ref }}
++        run: |
++          set -euo pipefail
++          docker pull --quiet "$IMAGE"
++          # O motor precisa registrar exatamente o digest pedido; sem volumes declarados
++          # (sandboxAvailable recusa imagem com VOLUME).
++          if ! docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" | grep -Fxq "$IMAGE"; then
++            echo "::error title=Imagem do sandbox::digest obtido nao confere com $IMAGE."
++            exit 1
++          fi
++          volumes="$(docker image inspect --format '{{json .Config.Volumes}}' "$IMAGE")"
++          if [ "$volumes" != "null" ]; then
++            echo "::error title=Imagem do sandbox::imagem declara volumes ($volumes)."
++            exit 1
++          fi
++          echo "Imagem conferida: $IMAGE"
++
++      - name: Install runtime dev dependencies
++        # Somente @types/node (desenvolvimento); scripts de instalação desativados.
++        working-directory: apps/runtime
++        run: npm ci --ignore-scripts
++
++      - name: Sandbox integration tests (real Docker)
++        timeout-minutes: 15
++        working-directory: apps/runtime
++        run: npm run test:sandbox
++
++      - name: Remove sandbox containers (label agentes.sandbox=1 only)
++        # Sempre executa. Remove SÓ contêineres com o rótulo do sandbox; nunca prune global,
++        # nunca imagens, volumes ou redes de outros recursos.
++        if: always()
++        run: |
++          set -euo pipefail
++          ids="$(docker ps --all --quiet --no-trunc --filter 'label=agentes.sandbox=1')"
++          if [ -n "$ids" ]; then
++            echo "Removendo contêineres do sandbox remanescentes:"
++            printf '%s\n' "$ids"
++            printf '%s\n' "$ids" | xargs docker rm --force --volumes
++          else
++            echo "Nenhum contêiner do sandbox remanescente."
++          fi
++
+   deploy:
+     needs: [verify-and-build, build-pages-artifact]
+     # Só executa se a verificação passou (success() explícito) e se a execução

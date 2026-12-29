@@ -193,9 +193,12 @@ test("LOCAL: queda do runtime → offline com último estado conhecido; reconex�
   const timers = manualTimers();
   const provider = new RuntimeAgentProvider({ baseUrl: "/runtime-api", fetch: runtime.fetchImpl, setTimer: timers.setTimer, clearTimer: timers.clearTimer, heartbeatTimeoutMs: 45_000 });
   const seen = track(provider);
+  const opened: string[] = [];
+  provider.subscribeChatEvents((event) => void (event.name === "stream.opened" && opened.push(event.name)));
   provider.start();
   await flush();
   assert.equal(provider.getState().connection, "online");
+  assert.equal(opened.length, 1, "abertura do stream avisada aos assinantes (F4)");
 
   runtime.setMode("down");
   timers.fire((ms) => ms === 45_000); // watchdog: sem batimento → aborta o stream
@@ -220,6 +223,7 @@ test("LOCAL: queda do runtime → offline com último estado conhecido; reconex�
   assert.equal(state.message, null);
   assert.ok(seen.some((s) => s.connection === "reconnecting"));
   assert.equal(runtime.streams(), 2);
+  assert.equal(opened.length, 2, "reconexão avisada: quem guarda estado relê (F4)");
   provider.stop();
   assert.equal(timers.pending.size, 0, "stop limpa os temporizadores");
 });

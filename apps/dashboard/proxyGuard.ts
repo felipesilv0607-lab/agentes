@@ -13,8 +13,15 @@
  *   do próprio servidor, não derivados do `Host` recebido), em POST `Origin` e
  *   `Sec-Fetch-Site: same-origin` obrigatórios, `Content-Type: application/json`,
  *   `Content-Length` ≤ 32 KiB e sem `Transfer-Encoding`; injeta o token de ESCRITA.
+ * - execução (5B.7; ADR 0004 rev. 2 aceita em 2026-12-23): só com o chat E
+ *   `executionEnabled` (flag próprio, `AGENTES_RUNTIME_EXECUTION_ENABLED=true` no
+ *   processo do Vite; ausente = desligado). Lista fechada (preparar/ler por tarefa, ler,
+ *   aprovar, cancelar), mesmas regras do POST de chat e corpo ≤ 4 KiB. O espaço
+ *   `/api/executions` é reservado: fora da lista ou com o flag desligado, recusado (nunca
+ *   vira observabilidade com o token de leitura). Aprovar exige o código de uso único
+ *   mostrado SÓ no terminal do runtime (Z22): uma página não consegue aprovar sozinha.
  * O token de escrita nunca vai para rotas de observabilidade; o de leitura nunca vai
- * para rotas de chat. Não existe rota de aprovação nem de execução na lista.
+ * para rotas de chat nem de execução.
  * Processos locais (ex.: curl) continuam podendo forjar os cabeçalhos: risco
  * aceito no modelo de máquina de um único usuário (ADR 0003, H2/M8).
  */
@@ -25,6 +32,8 @@ export const DASHBOARD_REQUEST_HEADER = "x-agentes-dashboard";
 export const LOCAL_PROXY_PREFIX = "/runtime-api";
 /** Mesmo limite do runtime (ADR 0003, seção 5.4). */
 export const MAX_CHAT_BODY_BYTES = 32 * 1024;
+/** Mesmo limite das rotas de execução do runtime (`executionRoutes.ts`). */
+export const MAX_EXECUTION_BODY_BYTES = 4 * 1024;
 
 export interface ProxyRequestLike {
   method?: string | undefined;
@@ -37,6 +46,8 @@ export interface ProxyGuardOptions {
   chatEnabled: boolean;
   /** Porta em que o servidor de desenvolvimento escuta (K9); `undefined` recusa o chat. */
   port: number | undefined;
+  /** Rotas de execução do 5B (exige também `chatEnabled`). Ausente = desligado. */
+  executionEnabled?: boolean;
 }
 
 export type ProxyDecision = { allowed: false } | { allowed: true; token: "read" | "write"; chat: boolean };
@@ -64,6 +75,20 @@ function chatRouteMethods(path: string): readonly ChatMethod[] | null {
   return null;
 }
 
+const EXECUTION_ID = /^exec_[0-9a-f]{32}$/;
+
+/** Lista fechada das rotas de execução (5B.7). */
+function executionRouteMethods(path: string): readonly ChatMethod[] | null {
+  const parts = path.split("/");
+  if (parts[1] !== "api") return null;
+  // /api/conversations/:cid/tasks/:tid/executions
+  if (parts.length === 7 && parts[2] === "conversations" && isConversationId(parts[3] ?? "") && parts[4] === "tasks" && isTaskId(parts[5] ?? "") && parts[6] === "executions") return ["GET", "POST"];
+  if (parts[2] !== "executions" || !EXECUTION_ID.test(parts[3] ?? "")) return null;
+  if (parts.length === 4) return ["GET"];
+  if (parts.length === 5 && (parts[4] === "approve" || parts[4] === "cancel")) return ["POST"];
+  return null;
+}
+
 /**
  * Caminho do runtime (sem o prefixo e sem consulta), ou `null` se o prefixo não for exato.
  * Caminho não canônico também é `null` (B-1): o http-proxy do Vite normaliza `//` e `\`
@@ -80,7 +105,7 @@ function runtimePath(url: string | undefined): { path: string; hasQuery: boolean
 
 /** Prefixos reservados ao chat: fora da lista fechada, são recusados (nunca observabilidade). */
 function isChatNamespace(path: string): boolean {
-  return path === "/api/conversations" || path.startsWith("/api/conversations/") || path === "/api/tasks" || path.startsWith("/api/tasks/");
+  return path === "/api/conversations" || path.startsWith("/api/conversations/") || path === "/api/tasks" || path.startsWith("/api/tasks/") || path === "/api/executions" || path.startsWith("/api/executions/");
 }
 
 function isJsonContentType(value: string | undefined): boolean {
@@ -101,7 +126,9 @@ export function classifyProxyRequest(req: ProxyRequestLike, options: ProxyGuardO
   const target = runtimePath(req.url);
   // Caminho não canônico ou fora do prefixo: recusado (nem leitura).
   if (target === null) return DENY;
-  const chatMethods = chatRouteMethods(target.path);
+  const executionMethods = options.executionEnabled === true ? executionRouteMethods(target.path) : null;
+  const chatMethods = executionMethods ?? chatRouteMethods(target.path);
+  const maxBody = executionMethods !== null ? MAX_EXECUTION_BODY_BYTES : MAX_CHAT_BODY_BYTES;
   const expectedHost = options.port === undefined ? null : `127.0.0.1:${options.port}`;
   const expectedOrigin = expectedHost === null ? null : `http://${expectedHost}`;
   if (chatMethods === null) {
@@ -139,7 +166,7 @@ export function classifyProxyRequest(req: ProxyRequestLike, options: ProxyGuardO
   if (!isJsonContentType(single(headers["content-type"]))) return DENY;
   if (headers["transfer-encoding"] !== undefined) return DENY;
   const length = single(headers["content-length"]);
-  if (length === undefined || !/^(0|[1-9][0-9]{0,5})$/.test(length) || Number(length) > MAX_CHAT_BODY_BYTES) return DENY;
+  if (length === undefined || !/^(0|[1-9][0-9]{0,5})$/.test(length) || Number(length) > maxBody) return DENY;
   if (target.hasQuery) return DENY;
   return { allowed: true, token: "write", chat: true };
 }

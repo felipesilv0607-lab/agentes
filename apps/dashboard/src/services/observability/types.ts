@@ -92,3 +92,10 @@ export interface DashboardDataProvider {
   start(): void;
   stop(): void;
 }
+
+/**
+ * Evento LOCAL (nunca vem do servidor: o provedor só repassa os nomes do contrato) emitido aos
+ * assinantes de eventos do chat a cada abertura do stream SSE, inclusive reconexões e reinício
+ * do runtime. Quem guarda estado relê do runtime (revisão de frontend, F4).
+ */
+export const STREAM_OPENED_EVENT = "stream.opened";

@@ -1,7 +1,7 @@
 # ADR 0006 — Sandbox de execução com Docker, transporte por tar e fundações da 5B (Approval Service, Workspace Manager, changeset)
 
 **Status:** **proposta (2026-12-17)**, não aceita. O aceite e qualquer liberação de execução real são decisões humanas. Nenhum código de produção chama o Sandbox Runner, o Approval Service ou o Workspace Manager; `isolationEnabled` continua `false`; não há rota HTTP nova.
-**Relacionado:** ADR 0004 (proposta, branch local `docs/adr-0004-execucao-5b`; S1–S20, seção 6, I01–I30), ADR 0005 (P3/P4, R-02/R-03), ADR 0001 (Arquitetura B).
+**Relacionado:** ADR 0004 (**aceita** em 2026-12-23, revisão 2, com a S20 atrás de portão próprio; `docs/architecture/adr-0004-bloco-5b-execucao-controlada.md`; S1–S20, seção 6, I01–I30), ADR 0005 (P3/P4, R-02/R-03), ADR 0001 (Arquitetura B).
 **Natureza:** redigida pelo mesmo modelo que implementou o código. Não é revisão independente e não substitui decisão humana.
 
 Legenda: **IMPLEMENTADO** (código existe), **TESTADO** (teste automatizado executado com evidência), **PENDENTE**, **HIPÓTESE**.

@@ -4,7 +4,9 @@
  * - Nada executa sem aprovação HUMANA explícita por tarefa.
  * - A aprovação fica vinculada ao hash canônico de TODOS os parâmetros (tarefa,
  *   hash do plano, agente, commit-base, ferramentas, rede, limites, concessões
- *   de caminhos restritos): qualquer mudança invalida a aprovação.
+ *   de caminhos restritos e, desde o aceite da ADR 0004 em 2026-12-23, digest da
+ *   imagem, lista exata de comandos e orçamento: Z21, RV-B-M2 a). A forma canônica
+ *   é a do contrato (`canonicalExecutionBinding`): qualquer mudança invalida a aprovação.
  * - Uso único (consumida atomicamente), validade curta (15 min por padrão).
  * - Aprovador precisa ser humano: agente do catálogo, orquestrador ou o próprio
  *   runtime nunca aprovam (S2). O registro guarda só metadados (sem conteúdo).
@@ -23,6 +25,8 @@
 
 import { createHash, randomUUID } from "node:crypto";
 
+import { canonicalExecutionBinding, DEFAULT_EXECUTION_BUDGET } from "../../../../packages/contracts/src/execution.ts";
+import type { ExecutionBudget } from "../../../../packages/contracts/src/execution.ts";
 import { RESTRICTED_WRITE_GLOBS } from "../permissions/engine.ts";
 import { EXECUTION_LIMIT_KEYS, validExecutionLimits } from "../sandbox/limits.ts";
 import type { ExecutionLimits } from "../sandbox/limits.ts";
@@ -71,6 +75,39 @@ export interface ApprovalRequest {
   readonly limits: ExecutionLimits;
   /** Globs de caminhos restritos concedidos à tarefa (ex.: `.github/workflows/**`); exige revisão de segurança. */
   readonly restrictedGrants: readonly string[];
+  /** `sha256:<64 hex>` da imagem do sandbox (Z21). */
+  readonly imageDigest: string;
+  /** Lista EXATA de comandos fixos (argv) que a execução pode rodar no sandbox (Z21; Z15: vazia na v1). */
+  readonly commands: readonly (readonly string[])[];
+  /** Orçamento do laço (Z23); nunca acima da diretriz; sem teto de tokens = nenhum modelo. */
+  readonly budget: ExecutionBudget;
+}
+
+/** No máximo 16 comandos de até 32 argumentos de até 256 caracteres imprimíveis. */
+const MAX_COMMANDS = 16;
+const ARG = /^[\x20-\x7e]{1,256}$/;
+const BUDGET_KEYS = ["modelTokens", "sandboxRounds", "steps", "toolCalls", "wallClockMs"] as const;
+
+function validCommands(commands: unknown): commands is readonly (readonly string[])[] {
+  if (!Array.isArray(commands) || commands.length > MAX_COMMANDS) return false;
+  if (!commands.every((argv) => Array.isArray(argv) && argv.length >= 1 && argv.length <= 32 && argv.every((arg) => typeof arg === "string" && ARG.test(arg)))) return false;
+  return new Set(commands.map((argv: string[]) => JSON.stringify(argv))).size === commands.length;
+}
+
+/**
+ * Orçamento dentro da diretriz Z23: cada teto é inteiro positivo e no máximo o da
+ * diretriz (um orçamento menor é permitido; maior, nunca). `modelTokens` precisa ser
+ * `null` enquanto o teto de tokens estiver pendente (Z9/Z23): nenhum modelo.
+ */
+function validBudget(budget: unknown): budget is ExecutionBudget {
+  if (budget === null || typeof budget !== "object" || Array.isArray(budget)) return false;
+  const record = budget as Record<string, unknown>;
+  if (canonical(Object.keys(record).sort()) !== canonical([...BUDGET_KEYS])) return false;
+  if (record.modelTokens !== null) return false;
+  return (["steps", "toolCalls", "sandboxRounds", "wallClockMs"] as const).every((key) => {
+    const value = record[key];
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= DEFAULT_EXECUTION_BUDGET[key];
+  });
 }
 
 export interface Approver {
@@ -132,7 +169,7 @@ export function normalizeRequest(input: ApprovalRequest, agentIds: ReadonlySet<s
     return fail();
   }
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) fail();
-  const keys = ["agentId", "baseCommit", "limits", "network", "planHash", "restrictedGrants", "taskId", "tools"];
+  const keys = ["agentId", "baseCommit", "budget", "commands", "imageDigest", "limits", "network", "planHash", "restrictedGrants", "taskId", "tools"];
   if (canonical(Object.keys(raw).sort()) !== canonical(keys)) fail();
   if (typeof raw.taskId !== "string" || !ID.test(raw.taskId)) fail();
   if (typeof raw.planHash !== "string" || !SHA256.test(raw.planHash)) fail();
@@ -150,6 +187,9 @@ export function normalizeRequest(input: ApprovalRequest, agentIds: ReadonlySet<s
   if (canonical(Object.keys(limits).sort()) !== canonical([...EXECUTION_LIMIT_KEYS].sort())) fail();
   // RV-B-M2 (c): mesmos tetos e regras do Sandbox Runner (fonte única).
   if (!validExecutionLimits(limits as unknown as ExecutionLimits)) fail();
+  if (typeof raw.imageDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(raw.imageDigest)) fail();
+  if (!validCommands(raw.commands)) fail();
+  if (!validBudget(raw.budget)) fail();
   return Object.freeze({
     taskId: raw.taskId,
     planHash: raw.planHash,
@@ -159,10 +199,15 @@ export function normalizeRequest(input: ApprovalRequest, agentIds: ReadonlySet<s
     network: "none",
     limits: Object.freeze({ cpus: raw.limits.cpus, memoryMiB: raw.limits.memoryMiB, pids: raw.limits.pids, timeoutSeconds: raw.limits.timeoutSeconds, workspaceMiB: raw.limits.workspaceMiB }),
     restrictedGrants: Object.freeze([...raw.restrictedGrants].sort()),
+    imageDigest: raw.imageDigest,
+    // A ordem dos comandos é preservada (é a sequência aprovada); cada argv é exato.
+    commands: Object.freeze(raw.commands.map((argv) => Object.freeze([...argv]))),
+    budget: Object.freeze({ steps: raw.budget.steps, toolCalls: raw.budget.toolCalls, sandboxRounds: raw.budget.sandboxRounds, wallClockMs: raw.budget.wallClockMs, modelTokens: null }),
   });
 }
 
-export const paramsHashOf = (request: ApprovalRequest): string => createHash("sha256").update(canonical(request), "utf8").digest("hex");
+/** SHA-256 da forma canônica do CONTRATO (`canonicalExecutionBinding`): a mesma que a tela de aprovação mostra. */
+export const paramsHashOf = (request: ApprovalRequest): string => createHash("sha256").update(canonicalExecutionBinding(request), "utf8").digest("hex");
 
 export interface ApprovalService {
   approve(request: ApprovalRequest, approver: Approver): ApprovalRecord;

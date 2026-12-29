@@ -9,6 +9,8 @@ import { formatDateTime } from "../../services/observability/mapping.ts";
 import { chatProvider } from "../../services/chat/selectChatProvider.ts";
 import { conversationLabel } from "../../services/chat/types.ts";
 import type { ChatState } from "../../services/chat/types.ts";
+import type { ExecutionClient, ExecutionState } from "../../services/execution/types.ts";
+import { ExecutionPanel } from "./ExecutionPanel";
 import { PlanCard } from "./PlanCard";
 import { DEMO_SEAL, TASK_STATE_LABELS } from "./labels";
 import "./ChatPanel.css";
@@ -69,7 +71,8 @@ function MessageBubble({ message, sourceLabel }: { message: MessageDto; sourceLa
 /** Alvo de foco para "a conversa que for criada". */
 const NEW_CONVERSATION = "#nova";
 
-export function ChatPanel({ chat }: { chat: ChatState }) {
+/** `execution`: só a fonte LOCAL (5B.7); ausente, o chat continua só de planejamento. */
+export function ChatPanel({ chat, execution }: { chat: ChatState; execution?: { state: ExecutionState; client: ExecutionClient } }) {
   // Rascunho por conversa (N10): texto pensado para A nunca é enviado em B.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = chat.activeConversationId ?? "";
@@ -337,6 +340,7 @@ export function ChatPanel({ chat }: { chat: ChatState }) {
                     cancelling={chat.cancelling === task.id}
                     onCancel={() => void chatProvider.cancel(task.id)}
                   />
+                  {chat.kind === "local" && execution !== undefined && <ExecutionPanel task={task} state={execution.state} client={execution.client} />}
                   {!chat.plans[task.id] && chat.kind === "local" && (
                     <button type="button" className="button-secondary" onClick={() => void chatProvider.loadPlan(task.id)}>Carregar plano</button>
                   )}

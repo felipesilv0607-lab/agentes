@@ -1,0 +1,188 @@
+diff --git a/apps/dashboard/src/services/execution/RuntimeExecutionClient.ts b/apps/dashboard/src/services/execution/RuntimeExecutionClient.ts
+index d637038..64f99ce 100644
+--- a/apps/dashboard/src/services/execution/RuntimeExecutionClient.ts
++++ b/apps/dashboard/src/services/execution/RuntimeExecutionClient.ts
+@@ -64,6 +64,8 @@ export function executionErrorMessage(error: unknown): string {
+       return "Esta execução não está mais aguardando aprovação.";
+     case "task-not-planned":
+       return "O plano não está mais ativo (cancelado ou alterado): não pode ser executado.";
++    case "task-not-found":
++      return "Conversa ou tarefa não encontrada no runtime (pode ter sido removida). Nada foi preparado.";
+     case "capacity":
+       return "Capacidade de execuções pendentes atingida. Cancele uma pendente ou aguarde expirar.";
+     case "approval-refused":
+diff --git a/apps/dashboard/test/execution.test.ts b/apps/dashboard/test/execution.test.ts
+index 456c808..c474d49 100644
+--- a/apps/dashboard/test/execution.test.ts
++++ b/apps/dashboard/test/execution.test.ts
+@@ -257,6 +257,8 @@ test("cliente: rotas desligadas (proxy/runtime sem código) → 'disabled'; erro
+     const text = executionErrorMessage(new ExecutionHttpError(409, code));
+     assert.ok(text.length > 20 && !text.includes(code), code);
+   }
++  // Contrato 404: tarefa inexistente tem texto próprio (não "Execução não encontrada" nem o genérico).
++  assert.match(executionErrorMessage(new ExecutionHttpError(404, "task-not-found")), /^Conversa ou tarefa não encontrada/);
+   assert.match(executionErrorMessage(new Error("<script>")), /^Falha ao falar/);
+ });
+ 
+diff --git a/apps/runtime/src/app.ts b/apps/runtime/src/app.ts
+index aaf115d..bffe945 100644
+--- a/apps/runtime/src/app.ts
++++ b/apps/runtime/src/app.ts
+@@ -18,6 +18,7 @@ import type { RuntimeCatalog } from "./catalog.ts";
+ import { createApprovalService } from "./approval/approvalService.ts";
+ import { createChatService } from "./chat/chatService.ts";
+ import { createExecutionCoordinator, planHashOf } from "./execution/coordinator.ts";
++import { readTaskInfo } from "./execution/taskInfo.ts";
+ import type { ExecutionCoordinator } from "./execution/coordinator.ts";
+ import { S20_GATE } from "./execution/gate.ts";
+ import { resolveCommit } from "./workspace/gitTree.ts";
+@@ -167,14 +168,12 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
+       engine: permissions,
+       accessModeOf: (agentId) => catalog.get(agentId)?.accessMode,
+       gate: S20_GATE,
+-      taskInfo: (conversationId, taskId) => {
+-        try {
++      // Proposta do contrato 404: só "não existe" vira 404; falha de armazenamento continua 409.
++      taskInfo: (conversationId, taskId) =>
++        readTaskInfo(() => {
+           const task = chatService.getTask(conversationId, taskId);
+           return { state: task.state, agentIds: task.agentIds, planHash: planHashOf(chatService.getPlan(conversationId, taskId)) };
+-        } catch {
+-          return null;
+-        }
+-      },
++        }),
+       baseCommit: () => resolveCommit(config.repoRoot, "HEAD"),
+       workspace: (agentId, baseCommit) => exportWorkspaceFiles({ repoRoot: config.repoRoot, baseCommit, engine: permissions, agentId }),
+       launcher: null,
+diff --git a/apps/runtime/src/execution/coordinator.ts b/apps/runtime/src/execution/coordinator.ts
+index e8debe2..8cb865e 100644
+--- a/apps/runtime/src/execution/coordinator.ts
++++ b/apps/runtime/src/execution/coordinator.ts
+@@ -123,6 +123,7 @@ export interface CoordinatorOptions {
+   readonly engine: PermissionEngine;
+   readonly accessModeOf: (agentId: string) => string | undefined;
+   readonly gate: ExecutionGate;
++  /** `null` = a conversa ou a tarefa NÃO existe (404); tarefa existente fora de `planned` volta com o estado dela. */
+   readonly taskInfo: (conversationId: string, taskId: string) => ExecutionTaskInfo | null;
+   readonly baseCommit: () => string;
+   readonly workspace: (agentId: string, baseCommit: string) => { readonly files: readonly SelectedFile[]; readonly manifest: WorkspaceManifest };
+@@ -143,6 +144,7 @@ export type ExecutionErrorCode =
+   | "invalid-request"
+   | "not-found"
+   | "task-not-planned"
++  | "task-not-found"
+   | "capacity"
+   | "execution-gate-closed"
+   | "execution-not-awaiting"
+@@ -159,6 +161,7 @@ const STATUS_OF: Readonly<Record<ExecutionErrorCode, number>> = {
+   "invalid-request": 400,
+   "not-found": 404,
+   "task-not-planned": 409,
++  "task-not-found": 404,
+   capacity: 503,
+   "execution-gate-closed": 423,
+   "execution-not-awaiting": 409,
+@@ -609,7 +612,9 @@ export function createExecutionCoordinator(options: CoordinatorOptions): Executi
+       for (const value of [conversationId, taskId, agentId]) if (typeof value !== "string" || !SAFE_ID.test(value)) throw new ExecutionError("invalid-request");
+       if (closing) throw new ExecutionError("runtime-closing");
+       const info = options.taskInfo(conversationId, taskId);
+-      if (info === null || info.state !== "planned") throw new ExecutionError("task-not-planned");
++      // Contrato (proposta 404): tarefa inexistente é 404, não 409; existente fora de `planned` segue 409.
++      if (info === null) throw new ExecutionError("task-not-found");
++      if (info.state !== "planned") throw new ExecutionError("task-not-planned");
+       // Só um agente do plano da tarefa (o orquestrador escolheu; o cliente não inventa).
+       if (!info.agentIds.includes(agentId)) throw new ExecutionError("invalid-request");
+       // Vencidas saem da contagem antes de qualquer decisão (revisão, achado 3).
+diff --git a/apps/runtime/src/execution/taskInfo.ts b/apps/runtime/src/execution/taskInfo.ts
+new file mode 100644
+index 0000000..874889a
+--- /dev/null
++++ b/apps/runtime/src/execution/taskInfo.ts
+@@ -0,0 +1,19 @@
++/**
++ * Leitura da tarefa para o Coordinator (proposta do contrato 404). Só "não existe" (404 do chat)
++ * vira `null` (→ 404 `task-not-found`). Qualquer outra falha, como armazenamento indisponível ou
++ * inconsistente, devolve uma tarefa em estado "unavailable" (→ 409 `task-not-planned`): falha
++ * fechada, nunca 404 (o cliente não deve concluir que a tarefa foi removida).
++ */
++import { ChatError } from "../storage/unitOfWork.ts";
++import type { ExecutionTaskInfo } from "./coordinator.ts";
++
++export const UNAVAILABLE_TASK: ExecutionTaskInfo = Object.freeze({ state: "unavailable", agentIds: Object.freeze([]), planHash: "" });
++
++export function readTaskInfo(read: () => ExecutionTaskInfo): ExecutionTaskInfo | null {
++  try {
++    return read();
++  } catch (error) {
++    if (error instanceof ChatError && error.status === 404) return null;
++    return UNAVAILABLE_TASK;
++  }
++}
+diff --git a/apps/runtime/test/executionCoordinator.test.ts b/apps/runtime/test/executionCoordinator.test.ts
+index a692f26..33b7916 100644
+--- a/apps/runtime/test/executionCoordinator.test.ts
++++ b/apps/runtime/test/executionCoordinator.test.ts
+@@ -17,6 +17,8 @@ import { DEFAULT_REPO_ROOT } from "../src/config.ts";
+ import { createExecutionCoordinator, ExecutionError, MAX_CODE_ATTEMPTS, STOP_CONFIRM_MS } from "../src/execution/coordinator.ts";
+ import type { CoordinatorOptions, ExecutionGate, SandboxPort } from "../src/execution/coordinator.ts";
+ import { accessModesForStage, gateAllows, S20_GATE, S20_STAGES } from "../src/execution/gate.ts";
++import { readTaskInfo, UNAVAILABLE_TASK } from "../src/execution/taskInfo.ts";
++import { ChatError } from "../src/storage/unitOfWork.ts";
+ import type { LoopHandle, LoopIsolation, LoopLauncher } from "../src/execution/loopProcess.ts";
+ import { createPermissionEngine } from "../src/permissions/engine.ts";
+ import type { PermissionEngine } from "../src/permissions/engine.ts";
+@@ -243,6 +245,8 @@ test("5B.3: plano alterado entre a preparação e a aprovação cancela a execu
+   // Tarefa cancelada na 5A não pode ser preparada.
+   s.tasks.set("task-2", { ...s.tasks.get("task-2")!, state: "cancelled" });
+   assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-2", "code-reviewer")), "task-not-planned:409");
++  // Contrato 404: tarefa que não existe não é "não planejada".
++  assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-9", "code-reviewer")), "task-not-found:404");
+ });
+ 
+ test("prazo de aprovação vencido (relógio monotônico): expired", async () => {
+@@ -846,3 +850,15 @@ test("revisão da PR #4, P1: etapa reduzida entre a aprovação e o lançamento
+   const after = s.coordinator.get(dto.executionId);
+   assert.equal(after.state, "failed");
+ });
++
++test("proposta 404: falha de ARMAZENAMENTO na leitura da tarefa continua 409 task-not-planned, nunca 404", () => {
++  const planned = { state: "planned", agentIds: ["code-reviewer"], planHash: sha("p") };
++  assert.deepEqual(readTaskInfo(() => planned), planned);
++  assert.equal(readTaskInfo(() => { throw new ChatError("not-found", 404); }), null, "só o 404 do chat significa que não existe");
++  for (const error of [new ChatError("storage-inconsistent", 503), new ChatError("storage-unavailable", 503), new Error("disco"), "texto"]) {
++    assert.equal(readTaskInfo(() => { throw error; }), UNAVAILABLE_TASK, String(error));
++  }
++  const s = setup({ taskInfo: (_conversation, task) => (task === "task-1" ? readTaskInfo(() => { throw new ChatError("storage-inconsistent", 503); }) : null) });
++  assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-1", "code-reviewer")), "task-not-planned:409");
++  assert.equal(errorCode(() => s.coordinator.prepare("conv-1", "task-9", "code-reviewer")), "task-not-found:404");
++});
+diff --git a/apps/runtime/test/executionHttp.test.ts b/apps/runtime/test/executionHttp.test.ts
+index 9e5b717..90f546f 100644
+--- a/apps/runtime/test/executionHttp.test.ts
++++ b/apps/runtime/test/executionHttp.test.ts
+@@ -91,6 +91,12 @@ test("SR-1 + S20: preparação a partir de tarefa real; token de leitura recusad
+     const { cid, tid, agentId } = await plannedTask(port);
+     const route = `/api/conversations/${cid}/tasks/${tid}/executions`;
+     assert.equal((await get(port, route)).status, 404, "nenhuma execução ainda");
++    // Contrato 404: conversa ou tarefa inexistente → 404 task-not-found (não 409 task-not-planned).
++    for (const missing of [`/api/conversations/${cid}/tasks/${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}/executions`, `/api/conversations/${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}/tasks/${tid}/executions`, `/api/conversations/${cid}/tasks/fora-do-formato/executions`]) {
++      const response = await post(port, missing, { agentId });
++      assert.equal(response.status, 404, missing);
++      assert.equal(JSON.parse(response.body).error, "task-not-found");
++    }
+     // Só o token de escrita; token de leitura → 403; sem token → 401.
+     assert.equal((await post(port, route, { agentId }, auth(TEST_TOKEN))).status, 403);
+     assert.equal((await rawRequest(port, route, { method: "POST", body: "{}", headers: { "Content-Type": "application/json", "Content-Length": "2" } })).status, 401);
+diff --git a/docs/operacao-runbook.md b/docs/operacao-runbook.md
+index f9a2854..97dfc7d 100644
+--- a/docs/operacao-runbook.md
++++ b/docs/operacao-runbook.md
+@@ -45,6 +45,7 @@ Fonte das variáveis: os cabeçalhos de `apps/runtime/src/config.ts`, `apps/runt
+ | 503 `runtime-closing` | O runtime está encerrando. | Aguarde e inicie de novo. |
+ | 409 `binding-changed` / `task-not-planned` | O plano ou os parâmetros mudaram desde que foram exibidos. | Confira e prepare de novo. |
+ | Terminal: "código de aprovação … OMITIDO" | A saída do runtime não é um terminal interativo (redirecionada para arquivo, serviço ou pipe). O código nunca vai para log (Z22). | Para aprovar, inicie o runtime num terminal interativo. |
++| 404 `task-not-found` | A conversa ou a tarefa não existe no runtime. | Recarregue a conversa; a tarefa pode ter sido removida. |
+ 
+ ## 3. Parada não confirmada: verificação manual
+ 

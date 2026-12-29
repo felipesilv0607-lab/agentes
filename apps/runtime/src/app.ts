@@ -3,9 +3,10 @@
  * estado dos agentes e API HTTP.
  *
  * INFRAESTRUTURA FUNCIONAL, NÃO AGENTES AUTÔNOMOS: nesta etapa o runtime não
- * executa ferramentas, não escreve em disco e não roda tarefas. Ele expõe o
- * catálogo, o estado (todos os agentes em repouso), os eventos e o status, e
- * decide permissões que ainda nenhum executor consulta. O Model Gateway existe
+ * executa ferramentas nem roda tarefas (S20 fechada), e só escreve em disco com
+ * `AGENTES_RUNTIME_DATA_DIR` (journal, ADR 0007, proposta). Ele expõe o catálogo,
+ * o estado (todos os agentes em repouso), os eventos e o status, e decide
+ * permissões que nenhuma execução real exercitou. O Model Gateway existe
  * (desativado por padrão), mas nenhuma rota HTTP e nenhum agente o aciona.
  */
 
@@ -15,7 +16,13 @@ import type { AddressInfo } from "node:net";
 import { createOrchestrator } from "../../../packages/orchestrator/src/index.ts";
 import { loadRuntimeCatalog } from "./catalog.ts";
 import type { RuntimeCatalog } from "./catalog.ts";
+import { createApprovalService } from "./approval/approvalService.ts";
 import { createChatService } from "./chat/chatService.ts";
+import { createExecutionCoordinator, planHashOf } from "./execution/coordinator.ts";
+import type { ExecutionCoordinator } from "./execution/coordinator.ts";
+import { S20_GATE } from "./execution/gate.ts";
+import { resolveCommit } from "./workspace/gitTree.ts";
+import { exportWorkspaceFiles } from "./workspace/workspaceManager.ts";
 import { createConversationStore } from "./chat/conversationStore.ts";
 import { createCursorCodec } from "./chat/cursor.ts";
 import { createIdempotencyStore } from "./chat/idempotency.ts";
@@ -45,6 +52,8 @@ export interface StartRuntimeOptions {
   /** `fetch` substituto para os provedores (somente testes). */
   modelFetch?: FetchLike;
   now?: () => Date;
+  /** Z22: mostra o código de aprovação SÓ no terminal do runtime (main.ts); padrão: descarta. */
+  announceExecutionCode?: (executionId: string, code: string) => void;
 }
 
 export interface RunningRuntime {
@@ -65,6 +74,8 @@ export interface RunningRuntime {
    * (padrão). Expostos para testes (por exemplo, falha fechada injetada).
    */
   chat: Omit<ChatHttpDependencies, "writeToken"> | null;
+  /** Execution Coordinator do 5B, ou `null` sem `AGENTES_RUNTIME_EXECUTION_ENABLED=true`. Portão da S20 sempre fechado. */
+  execution: ExecutionCoordinator | null;
   /** Streams SSE abertos (observabilidade e testes). */
   activeStreams(): number;
   /** Bloco 7: journal durável, ou `null` sem `AGENTES_RUNTIME_DATA_DIR` (só memória). */
@@ -146,7 +157,47 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     }));
     chat = { service, limiter: createRateLimiter(), cursors: createCursorCodec(), unitOfWork, conversations, idempotency, writeToken: config.writeToken.reveal() };
   }
-  const http = guarded(() => createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat }));
+  // 5B (ADR 0004 rev. 2, aceita): rotas de preparação/aprovação/cancelamento atrás do flag.
+  // Portão da S20 FECHADO, sem lançador do laço, sem sandbox e sem comandos (Z15): nenhuma
+  // execução real acontece. `executionGate.test.ts` confere esta montagem.
+  let execution: ExecutionCoordinator | null = null;
+  if (chat !== null && config.executionEnabled) {
+    const chatService = chat.service;
+    execution = guarded(() => createExecutionCoordinator({
+      approvals: createApprovalService(catalog.ids),
+      engine: permissions,
+      accessModeOf: (agentId) => catalog.get(agentId)?.accessMode,
+      gate: S20_GATE,
+      taskInfo: (conversationId, taskId) => {
+        try {
+          const task = chatService.getTask(conversationId, taskId);
+          return { state: task.state, agentIds: task.agentIds, planHash: planHashOf(chatService.getPlan(conversationId, taskId)) };
+        } catch {
+          return null;
+        }
+      },
+      baseCommit: () => resolveCommit(config.repoRoot, "HEAD"),
+      workspace: (agentId, baseCommit) => exportWorkspaceFiles({ repoRoot: config.repoRoot, baseCommit, engine: permissions, agentId }),
+      launcher: null,
+      sandbox: null,
+      announceCode: options.announceExecutionCode ?? (() => {}),
+      now,
+    }));
+    // Tarefa cancelada ou alterada no chat: execuções dela que não valem mais são encerradas já.
+    const coordinator = execution;
+    chatService.subscribe((event) => {
+      if (event.name === "task.updated") coordinator.taskChanged(event.data.conversationId, event.data.task.id);
+    });
+    // Recuperação da inicialização (Adendo 3): fail-closed. Execuções vivem só em memória
+    // (nada a retomar; ADR 0007 pendente); sem sandbox, nada a remover. Falha deixa o
+    // Coordinator recusando aprovações (`recovery-pending`) — nunca retoma nada.
+    try {
+      await execution.recover();
+    } catch {
+      // registrado pelo estado do Coordinator; o runtime sobe sem aceitar aprovações
+    }
+  }
+  const http = guarded(() => createRuntimeHttpServer({ config, catalog, events, state, startedAt, modelGateway: models, now, chat, execution }));
 
   http.server.listen({ host: config.host, port: config.port, exclusive: true });
   try {
@@ -168,11 +219,13 @@ export async function startRuntime(config: RuntimeConfig, options: StartRuntimeO
     state,
     models,
     chat: chat === null ? null : (({ writeToken: _writeToken, ...rest }) => Object.freeze(rest))(chat),
+    execution,
     journal,
     activeStreams: () => http.activeStreams(),
     openConnections: () =>
       new Promise<number>((resolve, reject) => http.server.getConnections((error, count) => (error ? reject(error) : resolve(count)))),
     async close(): Promise<void> {
+      await execution?.shutdown();
       http.closeStreams();
       const closed = once(http.server, "close");
       http.server.close();

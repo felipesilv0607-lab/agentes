@@ -977,7 +977,9 @@ test("2026-12-23 (achado 2): nomes curtos 8.3, ':', dispositivos, ponto/espaço 
 
 test("revisão da PR #3, M5: developer não altera os arquivos que escolhem o provedor do dashboard; continua alterando o resto do dashboard", () => {
   const governed = ["apps/dashboard/src/services/chat/selectChatProvider.ts", "apps/dashboard/src/services/chat/RuntimeChatProvider.ts",
-    "apps/dashboard/src/services/observability/providerFactory.ts", "apps/dashboard/src/services/observability/selectProvider.ts"];
+    "apps/dashboard/src/services/observability/providerFactory.ts", "apps/dashboard/src/services/observability/selectProvider.ts",
+    // 5B: idem para o cliente de execução (decide se as chamadas de execução existem no bundle).
+    "apps/dashboard/src/services/execution/RuntimeExecutionClient.ts", "apps/dashboard/src/services/execution/selectExecutionClient.ts"];
   assert.deepEqual(violatedPaths("developer", ...governed), governed);
   assert.deepEqual(violatedPaths("developer", "apps/dashboard/src/features/chat/ChatPanel.tsx"), []);
 });

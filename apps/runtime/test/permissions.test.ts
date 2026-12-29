@@ -116,6 +116,12 @@ test("escopos dos papéis restritos (com isolamento ativo)", () => {
     ["qa-engineer", "scripts/secret-scan-allow.sha256", false],
     // Guarda "sem consumidor" do contrato de execução do 5B (ADR 0004 não aceita).
     ["qa-engineer", "scripts/execution-contract.test.mjs", false],
+    // 5B: guardas do portão da S20, do Coordinator e do laço (inclusive os programas de teste).
+    ["developer", "apps/runtime/test/executionGate.test.ts", false],
+    ["developer", "apps/runtime/test/executionCoordinator.test.ts", false],
+    ["coordinator", "apps/runtime/test/fixtures/loopReport.ts", false],
+    ["developer", "apps/runtime/src/execution/gate.ts", false],
+    ["developer", "apps/runtime/test/outro.test.ts", true],
     ["developer", "scripts/secret-scan.mjs", false],
     ["qa-engineer", "scripts/novo.test.mjs", true],
     ["developer", "apps/runtime/test/novo.test.ts", true],

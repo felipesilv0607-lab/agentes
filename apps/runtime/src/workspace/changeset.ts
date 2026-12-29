@@ -77,10 +77,20 @@ const SECRET_PATTERNS: readonly [string, RegExp][] = [
   ["private-key", /-{4,5} ?BEGIN (?:[A-Z0-9]+ ){0,5}PRIVATE KEY(?: BLOCK)? ?-{4,5}|\bPuTTY-User-Key-File-\d|\bAGE-SECRET-KEY-1[A-Z0-9]{20,}/],
   ["aws-access-key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ["github-token", /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b/],
-  ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],
+  ["slack-token", /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/],
   ["anthropic-key", /\bsk-ant-[A-Za-z0-9_-]{20,}\b/],
-  ["openai-key", /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/],
+  ["openai-key", /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b/],
+  // Mesmos formatos de `scripts/secret-scan.mjs`; a paridade é conferida em `scripts/secret-scan.test.mjs`.
+  ["gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/],
+  ["huggingface-token", /\bhf_[A-Za-z0-9]{30,}\b/],
   ["google-api-key", /\bAIza[0-9A-Za-z_-]{35}\b/],
+  ["slack-webhook", /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/],
+  ["sendgrid-api-key", /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/],
+  ["stripe-live-key", /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
+  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/],
+  ["azure-storage-key", /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/],
+  ["jwt", /\beyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10}/],
+  ["url-with-password", /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:[^\s/@]{6,512}@[^\s/]/i],
 ];
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });

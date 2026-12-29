@@ -6,3 +6,7 @@
 packages/agent-catalog/** text eol=lf
 .codex/agents/*.toml text eol=lf
 apps/dashboard/src/data/agentCatalog.ts text eol=lf
+
+# Patches de proposta (docs/propostas): aplicados com `git apply`; a conversão CRLF do
+# core.autocrlf no checkout os corromperia. Sempre LF.
+docs/propostas/*.patch text eol=lf
