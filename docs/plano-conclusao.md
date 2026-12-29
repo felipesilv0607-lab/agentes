@@ -920,7 +920,7 @@ A revisão adversarial foi feita pelo mesmo modelo que escreveu o código. **Nã
 
 ### 0.12 Finalização: estado atual e plano único (2026-12-28) — S20 continua FECHADA
 
-Atualizado em 2026-12-29, depois do envio das duas branches.
+Atualizado em 2026-12-29, depois do envio das duas branches e da correção local da PD-20.
 
 **Este é o estado vigente e o único plano ativo.** Substitui a tabela "Pendentes" do §0.10 e prevalece sobre os §0.1 a §0.11 e §1 a §8, que ficam como histórico.
 
@@ -932,6 +932,31 @@ Atualizado em 2026-12-29, depois do envio das duas branches.
 | `feat/block-5b` (PR #4) | `be26e7d` | `457dbec` |
 
 Envio normal, sem force, com autorização do usuário. Nenhum merge de PR e nenhum deploy.
+
+**Commits locais, sem push:**
+
+| Branch | Commits |
+|---|---|
+| `feat/block-5a` | `446334a`, `8efb849`, `e8b1d9b` (PD-20) |
+| `feat/block-5b` | `d1cea5a` (documentos), `dbb56ed` (merge da 5A, pais `d1cea5a` e `e8b1d9b`, sem conflito) e o commit que traz este texto |
+
+Referências anteriores: `backup/pre-merge3-5a-20261229` e `backup/pre-merge3-5b-20261229`.
+
+#### PD-20: restauração do journal (corrigida localmente em 2026-12-29)
+
+| Defeito | Causa | Correção |
+|---|---|---|
+| Banco errado era aceito com restauração pendente | O marcador era um arquivo vazio, e só se conferia se o banco existia com mais de 0 byte | O marcador registra o SHA-256 do banco restaurado e do anterior; qualquer outro é recusado |
+| Falha ao restaurar por cima de um banco desconhecido o tornava aceito | O marcador saía sempre que havia um banco no lugar | O marcador registra que o banco não era conhecido e fica |
+| Versão antiga criava banco vazio sem marcador, e a nova o aceitava | Só a ausência de banco era olhada | Banco com zero linhas ao lado de rastros de restauração é recusado |
+| Desfazer a troca podia pôr o banco anterior ao lado do WAL de outro, ou apagar dados gravados por versão antiga | A volta não olhava o WAL, e a cópia era apagada só pelo inode | A volta para se houver WAL alheio; cópia alterada fica |
+| No Linux, versão antiga aberta na janela da troca gravava no banco preservado | A trava do banco era solta antes de renomear | A trava é mantida até o banco sair do lugar |
+| WAL de um banco de 0 byte era apagado pelo SQLite | Só banco ausente era conferido | `orphan-wal` também nesse caso |
+| Cópia `.restore-*` abandonada e, por instantes, com o modo do backup | Falhas fora do trecho que limpava; cópia criada antes de ajustar o modo | Criada 0600 e removida em qualquer falha |
+| Restauração boa terminava em erro se o marcador não saísse | Erro da limpeza substituía o resultado | Termina bem, com aviso; a próxima abertura confere e tenta de novo |
+| "Em uso" para banco ou trava corrompidos e falta de acesso | Um código só para todos os erros | Um código por causa, com procedimento no runbook |
+
+**Provas:** 24 testes novos. Um roteiro que não depende da ordem interna das operações reproduziu oito defeitos em `a29ae92` no Windows e nove no Linux; com a correção, nenhum. O WAL alheio na volta foi provado por teste e mutação no Linux. As 27 mutações pontuais foram mortas; três delas só no Linux, porque testam comportamento POSIX. Um processo real foi morto antes e depois de cada operação de arquivo do Node: 92 pontos no Windows e 128 no Linux, nenhum com banco errado. Ensaio com o código real de `fd74398` e `a29ae92` no Windows.
 
 #### CI e CodeQL remotos (2026-12-29)
 
@@ -983,11 +1008,11 @@ As PRs #1, #3 e #4 estão abertas, sem nenhuma revisão humana. A #3 e a #4 são
 
 O commit `139d92b` foi criado com o teste de custo falhando; `71b1cf2` corrige. Só o conjunto dos dois é válido.
 
-#### Testes sobre `8fea28b` (5B integrada)
+#### Testes sobre `dbb56ed` (5B integrada)
 
 | Suíte | Windows 11 | Linux (contêiner descartável) |
 |---|---|---|
-| runtime | 381: 378 ok, 3 pulados | 381 ok |
+| runtime | 405: 399 ok, 6 pulados | 405 ok |
 | scripts | 197: 195 ok, 2 pulados | 197 ok |
 | verificador de escopo | 73: 72 ok, 1 pulado | 73 ok |
 | orquestrador | 326 ok | 326 ok |
@@ -998,7 +1023,7 @@ O commit `139d92b` foi criado com o teste de custo falhando; `71b1cf2` corrige. 
 - **Pulados no Windows:** link simbólico sem privilégio, FIFO e permissões POSIX. Todos rodaram no Linux.
 - **O Linux rodou sem o seccomp padrão do Docker**, que proíbe os namespaces usados pelo `run`.
 - **Também ok no Windows:** typecheck, lint, builds DEMO e PUBLICADO, `check-bundle`, varredura de segredos (árvore e histórico) e `npm audit`.
-- **5A em `a29ae92`:** as mesmas verificações no Windows, sem falha (runtime 280, scripts 195, verificador 73, orquestrador 326, dashboard 80, Publisher 53). No Linux, as mesmas suítes, sem pulados.
+- **5A em `e8b1d9b`:** no Windows, sem falha (runtime 304, scripts 195, orquestrador 326, dashboard 80, Publisher 53). No Linux, só as suítes de persistência e restauração. O verificador de escopo não mudou desde `a29ae92` e não foi repetido na 5A.
 - **Falha intermitente:** `chat-guard.test.ts` do Publisher falhou uma vez, sem mensagem, com outras suítes em paralelo. Passou nas 61 repetições seguintes, 58 delas sob carga. Causa **não comprovada** (PD-19).
 
 #### Interface
@@ -1016,7 +1041,7 @@ Inspecionada no Edge, sem tela visível, com runtime e snapshot reais. DEMO foi 
 | 5 | Alta | `journal.ts:473` | Real | Corrigido; fechado pela análise |
 | 6, 7 | Alta | `agent-scope-check.mjs:340`, `385` | Real | Corrigidos; fechados pela análise |
 | 8 | Alta | `execution-contract.test.mjs:38` | Teste que só lê o repositório | Fechado na 5B; aberto na 5A (linha 25), porque `865f7c5` só existe na 5B |
-| 13 (novo) | Alta | `journal.ts:807` | Vem de `a3653f5`. Triagem preliminar: mitigado, porque o conteúdo lido é conferido por SHA-256 e a versão do arquivo é conferida de novo antes da troca | Decisão sua |
+| 13 (novo) | Alta | `journal.ts:807` | Vem de `a3653f5`. Mitigado: conteúdo conferido por SHA-256, também depois da troca | O trecho foi reescrito em `446334a`; falta nova análise |
 | 12 (novo) | Média | `agent-scope-check.test.mjs:1278` (5A), `1280` (5B) | Teste que monta código com um caminho temporário próprio. Triagem preliminar: sem entrada externa | Decisão sua |
 | 3 | Alta | `catalog.ts:61` | Mitigado: `fstat`, mesma identidade, vínculo único | Decisão sua |
 | 11 | Alta | Publisher `store.ts:72` | Mitigado, com testes de corrida | Decisão sua |
@@ -1080,14 +1105,14 @@ Medido com o Permission Engine sobre os 297 arquivos rastreados em `a915463`. **
 
 #### Plano único
 
-Todos os itens abaixo dependem de você, exceto PD-11, PD-19 e PD-20.
+Todos os itens abaixo dependem de você, exceto PD-11 e PD-19.
 
 | Prioridade | ID | O que falta | Dependência | Arquivos | Critério de aceitação | Estado |
 |---|---|---|---|---|---|---|
 | P0 | PD-01 | Revisão humana das PRs #1, #3 e #4, e um revisor com acesso de escrita que não seja o autor | — | — | Aprovação registrada | BLOQUEADO |
 | P0 | PD-12 | Decidir os alertas 3, 9, 10, 11, 12 e 13, e se a correção do 8 vai para a 5A | — | — | Nenhum alerta alto sem decisão | BLOQUEADO |
 | P1 | PD-02 | A PR #4 não dispara o CI sozinha | — | `.github/**` | CI verde no SHA revisado | BLOQUEADO |
-| P1 | PD-20 | Falhas na restauração do journal, achadas em revisão de IA. Confirmadas por leitura: banco não vazio é aceito mesmo com `.restore-pending`; falha na cópia ou no `fsync` deixa `.restore-*`; marcador que não sai faz uma restauração boa terminar em erro. A reproduzir: runtime antigo aberto durante a troca, no Linux; runbook sem instrução para `orphan-wal` e trava corrompida | — | `storage/journal.ts`, runbook | Teste que falha antes e passa depois; antes de ligar a persistência | PENDENTE |
+| P1 | PD-20 | Enviar e revisar a correção da restauração do journal (feita localmente) | Sua autorização de push | `storage/journal.ts` | CI e CodeQL no SHA enviado; revisão humana | CORRIGIDO E TESTADO LOCALMENTE |
 | P1 | PD-17 | Os testes de encerramento são [pulados no Ubuntu do CI](propostas/ci-namespaces-linux.md) (confirmado em 2026-12-29) | — | `.github/**` | 73 testes sem pulados | PROPOSTO |
 | P1 | PD-15 | [Papel do `run`](propostas/papel-do-run.md) na ADR 0001 | — | ADR 0001 | Decisão registrada | PROPOSTO |
 | P1 | PD-05 | Reduzir a escrita do coordinator a documentação | — | `agents.json` | Escopo medido de novo | PROPOSTO |
@@ -1105,9 +1130,9 @@ Concluídos: PD-10, PD-13 (repetir a cada novo SHA a revisar), PD-14 e PD-16.
 
 #### Antes de integrar
 
-1. Revisar os merges locais `a909e99` e `8fea28b` e as correções `a3653f5` e `a29ae92`.
-2. Envio e análise completa das duas branches: feitos em 2026-12-29. Repetir a análise se o SHA mudar (`gh workflow run deploy.yml --ref <branch>`).
-3. Decidir os alertas (PD-12), os testes pulados no CI (PD-17) e as falhas da restauração (PD-20).
+1. Revisar os merges `a909e99`, `8fea28b` e `dbb56ed` e as correções `a3653f5`, `a29ae92` e `446334a`.
+2. Autorizar o push da PD-20 e repetir a análise completa nas duas branches: a de 2026-12-29 cobre `a29ae92` e `be26e7d` (`gh workflow run deploy.yml --ref <branch>`).
+3. Decidir os alertas (PD-12) e os testes pulados no CI (PD-17).
 4. Revisar e integrar nesta ordem: **#1, #3, #4**. A #3 contém todos os commits da #1. A #4 depende da #3.
 5. Usar merge commit. Squash ou rebase da #1 ou da #3 reescreve os commits e cria conflitos na seguinte.
 6. Depois da #3, mudar a base da #4 para `main`. Aí o CI dela passa a rodar sozinho.
@@ -1117,7 +1142,7 @@ Concluídos: PD-10, PD-13 (repetir a cada novo SHA a revisar), PD-14 e PD-16.
 
 | Critério | Situação |
 |---|---|
-| Nenhuma vulnerabilidade P0/P1 conhecida sem tratamento | **Não atendido**: PD-20 aberto (persistência desligada por padrão) e alertas altos sem decisão (PD-12) |
+| Nenhuma vulnerabilidade P0/P1 conhecida sem tratamento | **Não atendido**: PD-20 corrigido só localmente; alertas altos sem decisão (PD-12) |
 | CodeQL corrigido ou avaliado por você | **Não atendido** (PD-12) |
 | Varredura de segredos | Atendido |
 | Permissões aplicadas | Parcial: decisão testada; sem execução real |
@@ -1129,7 +1154,7 @@ Concluídos: PD-10, PD-13 (repetir a cada novo SHA a revisar), PD-14 e PD-16.
 | Persistência e backup com política definida | **Não atendido** (PD-09) |
 | Testes em Windows e Linux | Atendido nas duas branches; sandbox só no Docker Desktop |
 | ADRs e código coerentes | **Não atendido** (PD-06, PD-07, PD-15) |
-| CI validado | Parcial: jobs com sucesso em `a29ae92` e `be26e7d`; check "CodeQL" falha e 2 testes pulados |
+| CI validado | Parcial: jobs com sucesso em `a29ae92` e `be26e7d`; check "CodeQL" falha e 2 testes pulados. Commits da PD-20 ainda sem CI |
 | PRs prontas para revisão | Código enviado e analisado; falta um revisor (PD-01) |
 
 **O projeto não está pronto para produção.**
@@ -1139,8 +1164,8 @@ Concluídos: PD-10, PD-13 (repetir a cada novo SHA a revisar), PD-14 e PD-16.
 - Um processo com a mesma conta do usuário lê o banco e pode atacar o verificador.
 - O `run` não alcança trabalho entregue a outros serviços (Agendador de Tarefas, WMI, systemd, Docker).
 - Com a persistência ligada, as conversas ficam em claro no disco. No Windows, a permissão da pasta define quem lê.
-- Processo morto entre a troca do banco e a do arquivo `-wal` na restauração: o runtime recusa iniciar e o conserto é manual.
-- A trava do diretório de dados só vale entre processos deste código na mesma máquina. Outro programa, ou uma versão antiga do código, não a respeita; contra a versão antiga resta a idade mínima de 1 hora.
+- Versão antiga do código não conhece o marcador nem, antes de `a3653f5`, a trava: iniciada sobre um banco desconhecido, ela o abre. No POSIX, um banco vazio que ela crie no instante entre conferir o destino e renomear seria sobrescrito.
+- A trava do diretório de dados só vale entre processos deste código na mesma máquina. Outro programa não a respeita. Pasta de rede montada com letra não é detectada nem suportada.
 - Queda de energia no meio da restauração: a ordem das renomeações no disco depende do sistema de arquivos. Não testado.
 - As guardas de credencial só pegam formatos conhecidos e sem codificação.
 

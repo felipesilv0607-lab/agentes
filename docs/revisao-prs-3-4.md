@@ -294,7 +294,7 @@ Os três entram pela **PR #3**, não só pela #4, como este guia e o plano indic
 
 ### 7.6 Atualização da finalização (2026-12-28; enviada em 2026-12-29)
 
-**Cabeças atuais:** #3 em `a29ae92`, #4 em `be26e7d`. Resultado do CI, alertas novos (12 e 13) e pendências: plano §0.12.
+**Cabeças no GitHub:** #3 em `a29ae92`, #4 em `be26e7d`. Há commits locais posteriores (7.7). Resultado do CI, alertas novos (12 e 13) e pendências: plano §0.12.
 
 Lista de commits, evidências, ordem de integração e conflitos: [plano §0.12](plano-conclusao.md).
 
@@ -308,3 +308,15 @@ Lista de commits, evidências, ordem de integração e conflitos: [plano §0.12]
 - `storage/journal.ts` (5A): o backup segura o banco com exclusividade do preparo à limpeza.
 - `chat/rateLimit.ts` (5B): os limites do chat não podem ter mudado.
 - As três guardas de credencial (5B): falso positivo recusa um changeset ou um envio a modelo.
+
+### 7.7 PD-20: restauração do journal (2026-12-29, commits locais, sem push)
+
+- **PR #3:** `446334a` (correção), `8efb849` (testes), `e8b1d9b` (ADR 0007, ainda proposta). **PR #4:** os mesmos, pelo merge local `dbb56ed`, sem conflito.
+- **O que muda:** ADR 0007, item 12. Evidências e riscos: [plano §0.12](plano-conclusao.md). Procedimentos: runbook, seção 4.
+
+**Confira com atenção, em `storage/journal.ts`:**
+- `settlePendingRestore` e `databaseInPlace`: únicos pontos que decidem se um banco é aceito com restauração pendente.
+- `swapIn`: ordem da troca, trava no POSIX e as condições para desfazer.
+- `clearSpentSidecars` e `discardCopy`: apagam arquivos. Veja o que provam antes.
+- `restoreDatabase`: quando o marcador sai depois de uma falha (`pending.trusted`).
+- Mudança de uso: pasta com `.restore-pending` vazio, criada por `a3653f5`, agora é recusada até restaurar de novo.
